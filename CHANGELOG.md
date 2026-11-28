@@ -19,7 +19,7 @@ versions follow [SemVer](https://semver.org/).
   DirectPlay imports to it (`dplay32.h`). Taken from X-Wing vs. TIE
   Fighter's (xvt-recomp, the lobby path); enumeration and `Open`, player data,
   wide names and the IDirectPlay interface came with Star Wars: Galactic
-  Battlegrounds, whose LAN skirmish it carries between two machines.
+  Battlegrounds, whose LAN skirmish it carries between two machines (#208).
 - `tools/drm/steamstub.py`: SteamStub 3.x's 0xD0-byte header (signature
   0xC0DEC0DE, 32-bit fields), its layout read from the stub's code and the
   steamdrm.dll it carries, and the unoptimized stub's header copy (a byte loop
