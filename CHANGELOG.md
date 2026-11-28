@@ -7,6 +7,19 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- native32: `dplay32.c`, a DirectPlay for lifted games over TCP on the LAN,
+  in place of Windows' `dplayx.dll` (an optional feature now, whose session
+  enumeration between machines never answers). IDirectPlay and
+  IDirectPlay2/3/4 (A and W), the lobby's addresses and connection settings,
+  `DirectPlayEnumerateA` and `EnumConnections` (one service provider,
+  TCP/IP), `EnumSessions` (asked on UDP: the LAN broadcast, 127.0.0.1, the
+  game's own address and `PCRECOMP_DPLAY_HOST`) and `Open`, players and
+  groups with their names and data, the session description, `Send`/`SendEx`
+  and `Receive` with DirectPlay's system messages. A host binds the game's
+  DirectPlay imports to it (`dplay32.h`). Taken from X-Wing vs. TIE
+  Fighter's (xvt-recomp, the lobby path); enumeration and `Open`, player data,
+  wide names and the IDirectPlay interface came with Star Wars: Galactic
+  Battlegrounds, whose LAN skirmish it carries between two machines.
 - `tools/drm/steamstub.py`: SteamStub 3.x's 0xD0-byte header (signature
   0xC0DEC0DE, 32-bit fields), its layout read from the stub's code and the
   steamdrm.dll it carries, and the unoptimized stub's header copy (a byte loop
