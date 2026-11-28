@@ -7,6 +7,14 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- `tools/drm/emu_unpack.py`: Shrinker (Blink Inc) stubs, which map their own
+  file (`GetModuleFileNameA`, `CreateFileA`, `CreateFileMappingA`,
+  `MapViewOfFile`, `GlobalAlloc`...) and decompress over their own section:
+  `--stop-at ADDR` takes the first instruction run at or above the stub as the
+  OEP. A fenced fetch of a lone `ret` (TAC's "can I call the image" probe) is
+  stepped over instead of taken for the OEP. MechWarrior 2's three launchers
+  and GTA2 unpack bit-identically to their branches; The Movies unchanged
+  (#212).
 - lift16: `Lifter.vectored_ints`, INT numbers lowered to `int_handler()`
   through the vector table instead of the runtime's direct BIOS/DOS call, so a
   program that hooks INT 16h reaches its own handler (opt-in, empty by
