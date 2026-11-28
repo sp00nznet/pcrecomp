@@ -7,6 +7,21 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- `runtime/present/`: one window for every title, in place of the presenter
+  copied into about fifteen game repos. Direct3D 11 with five scalings
+  (sharp-bilinear, smooth, CRT, nearest, integer), GDI without it, SDL2 on
+  Linux, macOS and the browser; a resizable, per-monitor DPI aware window
+  letterboxed to the picture's shape; F11/Alt+Enter borderless fullscreen,
+  F12 scaling, F9 vivid color, an F10 menu the title extends; the mouse
+  mapped back to the picture (absolute, or captured for games that read
+  motion); the XInput pad and a `controller.ini` key mapper; settings in an
+  ini beside the exe, the command line winning. A dos32 title calls
+  `present_run()` with hooks; a native32 title's DirectDraw shim calls
+  `present_show()` at each flip. `present_test` draws every scaling offscreen
+  to BMPs. `cmake/pcrecomp_present.cmake` links it; `docs/PRESENT.md` lists
+  the fixes collected from the copies. Opt-in: a title links it. Theme Park
+  (present-test BMPs byte-identical to its own presenter's, conformance 6/6)
+  and GTA are on it (#213).
 - lift32: fcmovcc (fcmovb/nb/e/ne/be/nbe/u/nu), st(i) to st(0) on the
   condition of the matching jcc, almost always straight after `fucomip`; they
   lifted as `UNIMPLEMENTED`. Serious Sam HD's float min/max/clamp is nothing
