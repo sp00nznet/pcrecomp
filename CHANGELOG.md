@@ -7,6 +7,11 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- lift32: fcmovcc (fcmovb/nb/e/ne/be/nbe/u/nu), st(i) to st(0) on the
+  condition of the matching jcc, almost always straight after `fucomip`; they
+  lifted as `UNIMPLEMENTED`. Serious Sam HD's float min/max/clamp is nothing
+  else: 6,088 sites in SamHD.exe and 6,215 in SamHD_TSE.exe.
+  `test_fcmov.py` (#215).
 - `tools/drm/emu_unpack.py`: Shrinker (Blink Inc) stubs, which map their own
   file (`GetModuleFileNameA`, `CreateFileA`, `CreateFileMappingA`,
   `MapViewOfFile`, `GlobalAlloc`...) and decompress over their own section:
