@@ -127,6 +127,17 @@ extern void (*dos32_cd_play)(int track, uint32_t offset, uint32_t count);
  * into the program, as a sound driver's interrupt would. May be NULL. */
 extern void (*dos32_on_poll)(void);
 
+/* A device's interrupt request, IRQ n (0-15), from host code on the guest
+ * thread (dos32_on_poll): the program's handler runs now. 1 if it ran; 0 if
+ * it can't yet (interrupts off, the line masked at the PIC, one in progress);
+ * -1 if the program has no handler for it. */
+int dos32_irq(int n);
+
+/* Ports an emulated device takes (sb.c): called for every port dos32 does not
+ * answer itself; 1 if the port was the device's. May be NULL. */
+extern int (*dos32_port_in)(uint32_t port, uint8_t* v);
+extern int (*dos32_port_out)(uint32_t port, uint8_t v);
+
 /* A cdecl call into the program, from host code on the guest thread (an
  * override, or dos32_on_poll): `n` dword arguments; returns its eax. The
  * registers are as they were after. */

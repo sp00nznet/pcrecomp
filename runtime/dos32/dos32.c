@@ -190,6 +190,8 @@ double dos32_speed = 1.0;
 volatile int dos32_quit;
 void (*dos32_on_retrace)(void);
 void (*dos32_on_poll)(void);
+int (*dos32_port_in)(uint32_t port, uint8_t* v);
+int (*dos32_port_out)(uint32_t port, uint8_t v);
 
 /* ---- layout ------------------------------------------------------------- */
 #define HEAP_LO      0x01000000u
@@ -461,6 +463,14 @@ static void irq(int v) {
     call_guest(pmvec[v].off, 1);
     in_irq--;
     restore(&s);
+}
+
+int dos32_irq(int n) {
+    int v = n < 8 ? 8 + n : 0x70 + (n - 8);
+    if (!vec_hooked(v)) return -1;
+    if (!g_if || in_irq || (pic_mask[n >> 3] >> (n & 7) & 1) || (n >= 8 && (pic_mask[0] & 4))) return 0;
+    irq(v);
+    return 1;
 }
 
 /* A cdecl call into the guest from host code on the guest thread (an override, or
@@ -1562,6 +1572,8 @@ static uint8_t in8(uint32_t port) {
         if (++spin > 200) { spin = 0; dos32_poll(); SwitchToThread(); }
         return v ? 0x09 : 0x00; }
     }
+    uint8_t dv;
+    if (dos32_port_in && dos32_port_in(port, &dv)) return dv;   /* an emulated device's (sb.c) */
     if ((port >= 0x220 && port <= 0x22F) || (port >= 0x330 && port <= 0x331) || (port >= 0x388 && port <= 0x38B))
         return 0xFF;    /* no sound card on the bus */
     once("in", port, 0);
@@ -1607,6 +1619,7 @@ static void out8(uint32_t port, uint8_t v) {
     case 0x3D5: crtc[crtc_idx & 31] = v; return;
     case 0x3C0: case 0x3C2: case 0x3B4: case 0x3B5: return;
     }
+    if (dos32_port_out && dos32_port_out(port, v)) return;
     if ((port >= 0x220 && port <= 0x22F) || (port >= 0x330 && port <= 0x331) || (port >= 0x388 && port <= 0x38B))
         return;
     once("out", port, v);
