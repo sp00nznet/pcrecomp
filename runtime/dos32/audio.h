@@ -28,3 +28,7 @@ void audio_loop(int id, int loop);
 void audio_pause(int id, int paused);
 void audio_stop_all(void);
 void audio_master(int vol);
+/* With no device (headless, or muted), the mix pulled at the clock's pace on a thread of its
+ * own, as a device would pull it, so voices end and generators run (sb.c's card); written to
+ * `wav` (16-bit stereo) when that is given. With a device it does nothing. */
+void audio_pump(const char* wav);

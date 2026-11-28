@@ -19,6 +19,7 @@
 #include <SDL.h>
 #endif
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -323,3 +324,56 @@ void audio_stop_all(void) {
 }
 
 void audio_master(int vol) { master = vol < 0 ? 0 : vol > 127 ? 127 : vol; }
+
+#ifndef __3DS__
+/* ---- with no device: the mix at the clock's pace, and a WAV of it ---------------------------- */
+
+static FILE* pump_wav;
+static uint32_t pump_bytes;
+
+static void pump_header(void) {                    /* RIFF, WAVE, fmt (PCM, 2 ch, 16-bit), data */
+    uint32_t v[11] = { 0x46464952u, 36 + pump_bytes, 0x45564157u, 0x20746D66u, 16, 0x00020001u,
+                       RATE, RATE * 4, 0x00100004u, 0x61746164u, pump_bytes };
+    fseek(pump_wav, 0, SEEK_SET);
+    fwrite(v, 4, 11, pump_wav);
+    fseek(pump_wav, 0, SEEK_END);
+    fflush(pump_wav);
+}
+
+static void pump_close(void) {
+    EnterCriticalSection(&lock);
+    if (pump_wav) { pump_header(); fclose(pump_wav); pump_wav = NULL; }
+    LeaveCriticalSection(&lock);
+}
+
+static DWORD WINAPI pump_thread(LPVOID unused) {
+    static int16_t mix[2 * BLOCK];
+    LARGE_INTEGER f, t0, t;
+    double mixed = 0;
+    (void)unused;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
+    for (;;) {
+        QueryPerformanceCounter(&t);
+        for (double s = (double)(t.QuadPart - t0.QuadPart) / (double)f.QuadPart; mixed + (double)BLOCK / RATE <= s;
+             mixed += (double)BLOCK / RATE) {
+            audio_render(mix, BLOCK);
+            EnterCriticalSection(&lock);
+            if (pump_wav) {
+                fwrite(mix, 4, BLOCK, pump_wav);
+                if (((pump_bytes += 4 * BLOCK) / (4 * BLOCK)) % 43 == 0) pump_header();   /* about a second */
+            }
+            LeaveCriticalSection(&lock);
+        }
+        Sleep(5);
+    }
+    return 0;
+}
+
+void audio_pump(const char* wav) {
+    static int started;
+    if (live || started++) return;
+    if (wav && (pump_wav = fopen(wav, "wb"))) { pump_header(); atexit(pump_close); }
+    CloseHandle(CreateThread(NULL, 0, pump_thread, NULL, 0, NULL));
+}
+#endif

@@ -127,6 +127,29 @@ That grain is coarser than hardware's and is what makes it safe.
   cursor back itself (Theme Park) needs it; the host captures the pointer to
   feed it.
 
+## Sound
+
+Two ways, by what the program does:
+
+- **It calls a sound library** (the Miles Sound System, HMI SOS): the host answers the
+  library's API, `mss.c` (Miles' digital API) and `mss_xmidi.c` (its XMIDI music, on an
+  emulated OPL3), mapped in `run_lift.py` OVERRIDES. The library's real-mode drivers never run.
+- **It drives the card itself, or through drivers lifted with it** (X-COM's own sound code;
+  Sierra's SCI drivers, `ADL.DRV` and `DACBLAST.DRV`): `sb.c` puts a Sound Blaster Pro on
+  the bus. Its DSP plays 8-bit DMA (single-cycle, auto-init, high-speed and the SB16's 8-bit
+  commands) through the 8237's channels 0-3 and raises the card's IRQ; its FM chip, an OPL3
+  on ymfm (OPL2 programs see an OPL2's registers), answers at 388h-38Bh, base+0..3 and
+  base+8..9. A host links `sb.c`, `opl3.cpp` and ymfm, opens the mixer and calls
+  `sb_init(port, irq, dma)` with what the program expects (its setup file, or a driver's
+  defaults). The card plays as the mixer pulls it: a block ends, and its interrupt is raised,
+  when the mixer has taken its last byte; FM writes are stamped and played at their place in
+  the mix, a block late. `SB_LOG=1` traces the DSP's commands, the interrupts and the FM
+  writes a second (`2`: every FM write).
+
+With no sound device (`--headless`, a muted run), `audio_pump(wav)` pulls the mix at the
+clock's pace, so a card's blocks still end and a program waiting on them goes on; given a
+path, it writes the mix as a WAV.
+
 ## Video
 
 Mode 13h reads the window at `0xA0000`. VESA 640x400 to 1024x768 at 8 bpp,
@@ -228,8 +251,9 @@ Deliberate shortcuts, each with what would lift it:
 - Implicit es (`stos`, `movs` destination) is flat; only explicit `es:` has a base.
 - No unchained VGA (mode X) and no planar EGA: reported once if a program
   turns chain-4 off.
-- No sound hardware on the bus: Sound Blaster, MPU-401 and AdLib ports read
-  0xFF. Sound belongs at the program's sound-library API (HMI SOS, MSS), in
-  the game's host.
+- Sound hardware on the bus only with `sb.c` (a Sound Blaster Pro and its FM
+  chip); otherwise the Sound Blaster, MPU-401 and AdLib ports read 0xFF. No
+  MPU-401, Gravis or 16-bit DMA. A program that calls a sound library is
+  better answered at the library's API (Sound, above).
 - No real-mode code: DPMI `0300h` runs the host's own int handlers in real-mode
   form; `0301h`/`0302h` far calls are reported, not run.
