@@ -801,6 +801,10 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- isextract: a file split across two volumes of an InstallShield set is
+  joined from both parts, which the volume headers locate; it was read whole
+  from one volume and took the next file's bytes as its own (GTA1's
+  Track8.wav came out headerless, with Track9's RIFF header inside) (#214).
 - lift16: `repnz` on movs/stos/ins/outs repeats like `rep` (the CPU ignores
   ZF for them); MSC 5.1's `strcpy` is `repnz movsw`, and lifted as one move it
   cut Stunts' driver name short. The recomp16 CPU has `ret_ip`, which lift16
