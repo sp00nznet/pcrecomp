@@ -786,6 +786,12 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- lift16: `repnz` on movs/stos/ins/outs repeats like `rep` (the CPU ignores
+  ZF for them); MSC 5.1's `strcpy` is `repnz movsw`, and lifted as one move it
+  cut Stunts' driver name short. The recomp16 CPU has `ret_ip`, which lift16
+  writes for an iret with `iret_frame`: every DOS16 title's fresh lift failed
+  to build without it (Wing Commander, Corridor 7, Mario Is Missing, Stunts)
+  (#209).
 - lift32 (`dos=True`): a function that loads ds (`mov ds`, `pop ds`, `lds`)
   takes its default-ds operands and string sources through `DS_BASE`, and its
   ds loads set ds's base (`recomp_set_seg(3)`); dos32 keeps `g_ds_base`.
