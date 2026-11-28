@@ -7,6 +7,11 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- recomp32: `g_cpuid_ebx7`, a mask ANDed into CPUID leaf 7 (subleaf 0) ebx
+  beside the leaf 1 and 0x80000001 ones, so a host can hide AVX2, BMI and SHA
+  from MSVC 14 CRTs and crypto code that dispatch on them (all ones by
+  default: nothing changes). Found on Sven Co-op, whose modules carry
+  `sha256rnds2` and `vpxor` paths (#217).
 - dos32: the Miles Sound System's music (AIL 3.x MDI and XMIDI sequence API) answered by
   the host, `runtime/dos32/mss_xmidi.c`: XMIDI played on an emulated OPL3 (ymfm,
   `third_party/ymfm`, BSD-3-Clause) with the game's own Global Timbre Library, as one mixer
