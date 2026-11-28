@@ -7,6 +7,13 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- lift16: `Lifter.vectored_ints`, INT numbers lowered to `int_handler()`
+  through the vector table instead of the runtime's direct BIOS/DOS call, so a
+  program that hooks INT 16h reaches its own handler (opt-in, empty by
+  default). recomp16: `bda_kbd.h`, the BIOS keyboard buffer where the BIOS
+  keeps it (0040:17 shift flags, 1A/1C head and tail, the ring and its AT
+  bounds), for programs that read or empty it themselves; header-only, with a
+  selftest. Found on MechWarrior (1989) (#210).
 - native32: `dplay32.c`, a DirectPlay for lifted games over TCP on the LAN,
   in place of Windows' `dplayx.dll` (an optional feature now, whose session
   enumeration between machines never answers). IDirectPlay and
