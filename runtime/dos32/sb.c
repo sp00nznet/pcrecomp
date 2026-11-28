@@ -134,6 +134,12 @@ static void reply(uint8_t v) { dsp.q[dsp.qw++ & 63] = v; }
 static void start(int mode, uint32_t len, int is_signed, int stereo) {
     dsp.mode = mode; dsp.len = dsp.left = len ? len : 1; dsp.stop_after = 0; dsp.paused = 0;
     dsp.is_signed = is_signed; dsp.stereo = stereo;
+    /* A block shorter than 2 ms ends at once: a driver finding its IRQ plays a byte and waits
+       less than the mixer takes to come round (DACBLAST.DRV: 2048 turns of a loop). */
+    if (mode == SINGLE && dsp.rate > 0 && dsp.len * 500u < (uint32_t)dsp.rate) {
+        while (dsp.left && dma_read(dma_ch) >= 0) dsp.left--;
+        dsp.mode = IDLE; dsp.irq = 1;
+    }
 }
 
 static void run(void) {
@@ -273,12 +279,16 @@ static void render(int16_t* out, int frames, void* user) {
 }
 
 /* The card's interrupt, on the guest thread: once a block has ended, until it is taken. */
-static void poll(void) {
+static void take_irq(void) {
     if (dsp.irq) {
         int r = dos32_irq(irq_line);
         if (trace && r) fprintf(stderr, "[sb] IRQ %d: %s\n", irq_line, r > 0 ? "taken" : "no handler");
         if (r) dsp.irq = 0;
     }
+}
+
+static void poll(void) {
+    take_irq();
     if (trace) {
         static double last;
         double t = clock_s();
@@ -323,6 +333,9 @@ static int port_out(uint32_t p, uint8_t v) {
     else if (p == (uint32_t)base + 0x05) dsp.mix[dsp.mix_idx] = v;
     else if (!(p >= (uint32_t)base && p <= (uint32_t)base + 0x0F)) r = 0;
     LeaveCriticalSection(&lock);
+    /* F2h's interrupt comes at once, as the card's does: a driver finding its IRQ hooks the
+       candidates, sends it, waits a moment and puts the vectors back (DACBLAST.DRV) */
+    if (p == (uint32_t)base + 0x0C) take_irq();
     return r;
 }
 

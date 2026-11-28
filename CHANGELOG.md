@@ -13,7 +13,7 @@ versions follow [SemVer](https://semver.org/).
   `dos32_port_in`/`dos32_port_out` let a device take ports dos32 does not answer, and
   `dos32_irq` raises a device's interrupt from host code; `audio_pump` pulls the mix with no
   sound device (and writes it as a WAV). Opt-in: a host links `sb.c` and calls `sb_init`.
-  Pilots: X-COM (its own sound code), Gabriel Knight (Sierra's ADL.DRV and DACBLAST.DRV) (#SB).
+  Pilots: X-COM (its own sound code), Gabriel Knight (Sierra's ADL.DRV and DACBLAST.DRV) (#220).
 - `runtime/present`: the pad mapper can be the mouse. `pointer = left_stick` (or `right_stick`)
   in `controller.ini` moves the pointer, faster the further the stick is pushed
   (`pointer_speed`), and `MOUSE1`-`MOUSE3` are its buttons, for games played with the mouse
