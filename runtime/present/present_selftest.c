@@ -48,6 +48,15 @@ static const char* note(void) { return note_text; }
 static int keys_down, mute_calls;
 static void key(int sc, int down) { (void)sc; keys_down += down ? 1 : -1; }
 static void mute(int on) { (void)on; mute_calls++; }
+#ifdef _WIN32
+static int game_keys;               /* what reached a present_attach'd window's own procedure */
+static LPARAM game_mouse;
+static LRESULT CALLBACK game_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == WM_KEYDOWN) game_keys++;
+    if (m == WM_MOUSEMOVE) game_mouse = lp;
+    return DefWindowProcA(h, m, wp, lp);
+}
+#endif
 
 present_hooks present_title = { .name = "Selftest", .section = "display", .scale = PRESENT_INTEGER,
                                 .frame = frame, .key = key, .note = note, .mute = mute };
@@ -183,6 +192,35 @@ int main(int argc, char** argv) {
         check("the pointer: a stick, the mouse's buttons", present_pad_line(l3, 3) && present_pad_pointer == 1 &&
               present_pad_line(l4, 4) && present_pad_mapped("a") == VK_LBUTTON && !present_pad_line(l5, 5));
         remove(ini);
+    }
+    /* present_attach: a window the game draws itself (hidden, as a --headless run's is) */
+    {
+        WNDCLASSA wc = { 0 };
+        wc.lpfnWndProc = game_proc;
+        wc.lpszClassName = "present_selftest_game";
+        RegisterClassA(&wc);
+        HWND h = CreateWindowExA(0, wc.lpszClassName, "game", WS_POPUP, 0, 0, 640, 480, NULL, NULL, NULL, NULL);
+        g_present.fullscreen = 0;
+        present_attach(h);
+        check("attach: the presenter's window, its style a window's, still hidden",
+              present_window() == h && (GetWindowLongA(h, GWL_STYLE) & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW &&
+              !IsWindowVisible(h));
+        MSG f11 = { h, WM_KEYDOWN, VK_F11, 0 }, f12 = { h, WM_KEYDOWN, VK_F12, 0 }, f9 = { h, WM_KEYDOWN, VK_F9, 0 };
+        check("attach: F11 is ours, F9 and F12 the game's", present_takes_message(&f11) && !present_takes_message(&f12) &&
+              !present_takes_message(&f9));
+        SendMessageA(h, WM_KEYDOWN, VK_F12, 0);
+        SendMessageA(h, WM_MOUSEMOVE, 0, MAKELPARAM(600, 400));
+        check("attach: F12 and the mouse reach the game's procedure, the mouse unmapped",
+              game_keys == 1 && game_mouse == MAKELPARAM(600, 400));
+        SetWindowLongA(h, GWL_STYLE, WS_POPUP);   /* as a game's own fullscreen toggle (the SDK's) makes it */
+        present_set_fullscreen(1);
+        present_set_fullscreen(0);
+        RECT wr;
+        GetWindowRect(h, &wr);
+        check("attach: F11 twice from the game's popup gives back a window, at a size",
+              (GetWindowLongA(h, GWL_STYLE) & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW &&
+              wr.right - wr.left >= 320 && wr.bottom - wr.top >= 240);
+        DestroyWindow(h);
     }
 #endif
 

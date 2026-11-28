@@ -132,6 +132,15 @@ void present_close(void);
  * nothing could be drawn, and the title draws it the old way. */
 int present_show(void* hwnd, const present_frame* f);
 
+/* Windows: the game's own window, which the game draws itself through its
+ * own device (a Direct3D 8 or 9 game: Crazy Taxi). Taken over as present_show
+ * does, for the presenter's keys, menu, fullscreen, place and pad, but with
+ * nothing drawn: the picture's settings (F9 color, F12 scaling) are the
+ * game's keys, the menu has neither, and the mouse is the game's, unmapped.
+ * The window keeps its visibility. The title follows the window's size
+ * itself (its WM_SIZE). Call once, on the window's thread. */
+void present_attach(void* hwnd);
+
 /* What a lifted game's window calls need, once present_show has its window:
  * the game's own moves, sizes and styles for it are to be ignored; a message
  * (MSG*) out of the game's PeekMessage that is the presenter's alone (F9-F12,

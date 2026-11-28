@@ -27,13 +27,15 @@
 #include "present_int.h"
 
 static HWND s_wnd;                  /* our own, or the game's */
-static int s_adopted;               /* the game's (present_show) */
+static int s_adopted;               /* the game's (present_show, present_attach) */
+static int s_attached;              /* ... which the game draws itself (present_attach) */
 static WNDPROC s_game_proc;         /* ... and its own procedure, under ours */
 int g_present_owns_window;
 static present_frame s_frame = { NULL, 320, 200, 32, 0, NULL, 4, 3 };
 static present_rect s_dst;          /* where the picture is drawn in the client area */
 static int s_cw, s_ch;
 static WINDOWPLACEMENT s_placed = { sizeof s_placed };   /* the window before fullscreen */
+static int s_have_placed;                                 /* ... if it was a window then */
 static int s_buttons, s_enter_taken;
 static POINT s_last;                /* captured: where the pointer was, client pixels */
 static volatile int s_closing;
@@ -138,7 +140,10 @@ static int on_bars(LPARAM lp) {
     return !PtInRect(&d, p);
 }
 
-static int menu_click(LPARAM lp) { return !present_captured && (present_title.menu_anywhere || on_bars(lp)); }
+/* A drawn-by-the-game window has no bars: its right-click is the game's. */
+static int menu_click(LPARAM lp) {
+    return !present_captured && (present_title.menu_anywhere || (!s_attached && on_bars(lp)));
+}
 
 /* ---- the window's place -------------------------------------------------- */
 
@@ -189,14 +194,18 @@ void present_set_fullscreen(int on) {
     DWORD st = GetWindowLongA(s_wnd, GWL_STYLE);
     if (on) {   /* on the window's own monitor */
         MONITORINFO mi = { sizeof mi };
-        if (st & WS_OVERLAPPEDWINDOW) GetWindowPlacement(s_wnd, &s_placed);
+        if (st & WS_OVERLAPPEDWINDOW) s_have_placed = GetWindowPlacement(s_wnd, &s_placed);
         GetMonitorInfoA(MonitorFromWindow(s_wnd, MONITOR_DEFAULTTONEAREST), &mi);
         SetWindowLongA(s_wnd, GWL_STYLE, st & ~WS_OVERLAPPEDWINDOW);
         SetWindowPos(s_wnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
                      mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     } else if (!(st & WS_OVERLAPPEDWINDOW)) {
         SetWindowLongA(s_wnd, GWL_STYLE, st | WS_OVERLAPPEDWINDOW);
-        SetWindowPlacement(s_wnd, &s_placed);
+        if (s_have_placed) SetWindowPlacement(s_wnd, &s_placed);
+        else {   /* it went fullscreen from a style of the game's own: its last place, else centered */
+            RECT r = first_place(0, 0);
+            SetWindowPos(s_wnd, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOOWNERZORDER);
+        }
         SetWindowPos(s_wnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     }
     g_present.fullscreen = on;
@@ -288,8 +297,11 @@ static void menu_at(int sx, int sy) {
         AppendMenuA(m, MF_STRING, ID_GAMEMENU, present_title.menu_label ? present_title.menu_label : "The game's menu");
         AppendMenuA(m, MF_SEPARATOR, 0, NULL);
     }
-    AppendMenuA(m, MF_POPUP, (UINT_PTR)sc, gk & PRESENT_KEY_F12 ? "Scaling" : "Scaling\tF12");
-    AppendMenuA(m, MF_STRING | (g_present.look ? MF_CHECKED : 0), ID_VIVID, gk & PRESENT_KEY_F9 ? "Vivid color" : "Vivid color\tF9");
+    if (s_attached) DestroyMenu(sc);   /* the game draws: no picture of ours to scale or color */
+    else {
+        AppendMenuA(m, MF_POPUP, (UINT_PTR)sc, gk & PRESENT_KEY_F12 ? "Scaling" : "Scaling\tF12");
+        AppendMenuA(m, MF_STRING | (g_present.look ? MF_CHECKED : 0), ID_VIVID, gk & PRESENT_KEY_F9 ? "Vivid color" : "Vivid color\tF9");
+    }
     AppendMenuA(m, MF_STRING | (g_present.fullscreen ? MF_CHECKED : 0), ID_FULL,
                 gk & PRESENT_KEY_F11 ? "Fullscreen\tAlt+Enter" : "Fullscreen\tF11");
     if (present_title.mute) AppendMenuA(m, MF_STRING | (g_present.muted ? MF_CHECKED : 0), ID_MUTE, "Mute");
@@ -324,6 +336,8 @@ static void menu_at(int sx, int sy) {
 
 static void menu_at_picture(void) {
     POINT p = { (s_dst.left + s_dst.right) / 2, (s_dst.top + s_dst.bottom) / 2 };
+    RECT c;
+    if (s_attached && GetClientRect(s_wnd, &c)) p.x = c.right / 2, p.y = c.bottom / 2;
     ClientToScreen(s_wnd, &p);
     menu_at(p.x, p.y);
 }
@@ -335,9 +349,10 @@ static void menu_at_mouse(void) {
 }
 
 /* The presenter's keys: F9, F10, F11, F12 and Alt+Enter, less any the title
- * leaves to its game (Warcraft's F9). */
+ * leaves to its game (Warcraft's F9), and the picture's (F9, F12) when the
+ * game draws its window itself. */
 static int is_ours(WPARAM vk, LPARAM lp) {
-    int gk = present_title.game_keys;
+    int gk = present_title.game_keys | (s_attached ? PRESENT_KEY_F9 | PRESENT_KEY_F12 : 0);
     return (vk == VK_F9 && !(gk & PRESENT_KEY_F9)) || vk == VK_F10 || (vk == VK_F11 && !(gk & PRESENT_KEY_F11)) ||
            (vk == VK_F12 && !(gk & PRESENT_KEY_F12)) || (vk == VK_RETURN && (lp & (1 << 29)));
 }
@@ -519,8 +534,11 @@ static LRESULT CALLBACK adopted_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_EXITSIZEMOVE:
         remember_place();
         break;
+    case WM_SIZE:
+        if (s_attached) s_cw = LOWORD(lp), s_ch = HIWORD(lp);   /* present_client's */
+        break;
     }
-    if (m >= WM_MOUSEFIRST && m <= WM_XBUTTONDBLCLK && m != WM_MOUSEWHEEL) {
+    if (!s_attached && m >= WM_MOUSEFIRST && m <= WM_XBUTTONDBLCLK && m != WM_MOUSEWHEEL) {
         POINT p = to_frame(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
         lp = MAKELPARAM(p.x, p.y);
     }
@@ -538,6 +556,24 @@ static void adopt(HWND h) {
     s_game_proc = (WNDPROC)SetWindowLongPtrA(h, GWLP_WNDPROC, (LONG_PTR)adopted_proc);
     fprintf(stderr, "[present] the game's window: scaling %s (F10 settings, F11 fullscreen, F12 scaling, F9 color)\n",
             present_scale_name(g_present.scale));
+    if (g_present.fullscreen) present_set_fullscreen(1);
+}
+
+void present_attach(void* hwnd) {
+    HWND h = (HWND)hwnd;
+    RECT cr = { 0, 0, 0, 0 };
+    if (!h || h == s_wnd) return;
+    s_wnd = h;
+    s_adopted = s_attached = 1;
+    g_present_owns_window = 1;
+    GetClientRect(h, &cr);
+    s_cw = cr.right, s_ch = cr.bottom;
+    SetWindowLongA(h, GWL_EXSTYLE, GetWindowLongA(h, GWL_EXSTYLE) & ~WS_EX_TOPMOST);
+    SetWindowLongA(h, GWL_STYLE, WS_OVERLAPPEDWINDOW | (GetWindowLongA(h, GWL_STYLE) & WS_VISIBLE));
+    RECT r = first_place(cr.right, cr.bottom);   /* its last place, else its own size, centered */
+    SetWindowPos(h, HWND_NOTOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
+    s_game_proc = (WNDPROC)SetWindowLongPtrA(h, GWLP_WNDPROC, (LONG_PTR)adopted_proc);
+    fprintf(stderr, "[present] the game's window, drawn by the game (F10 settings, F11 fullscreen)\n");
     if (g_present.fullscreen) present_set_fullscreen(1);
 }
 

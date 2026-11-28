@@ -13,6 +13,15 @@ versions follow [SemVer](https://semver.org/).
   (Gabriel Knight, X-COM, Syndicate). Off unless a title's defaults or the player set it. A
   mouse move where nothing moved (Windows sends them when a window above changes) no longer
   takes the pointer back (#219).
+- `runtime/present`: `present_attach(hwnd)`, for a game that draws its own
+  window through its own Direct3D 8 or 9 device (Crazy Taxi). The window is
+  taken over for the presenter's F10 menu, F11 and Alt+Enter, its place,
+  fullscreen and the pad, and nothing is drawn: F9 and F12 stay the game's,
+  the menu has no Scaling or Vivid color, the mouse reaches the game
+  unmapped, and a hidden window stays hidden. Opt-in: a title calls it.
+  Leaving fullscreen after a game made its window a popup itself (the
+  DirectX SDK's framework does) gives back a window at its last place, not
+  one of no size (#216).
 - recomp32: `g_cpuid_ebx7`, a mask ANDed into CPUID leaf 7 (subleaf 0) ebx
   beside the leaf 1 and 0x80000001 ones, so a host can hide AVX2, BMI and SHA
   from MSVC 14 CRTs and crypto code that dispatch on them (all ones by

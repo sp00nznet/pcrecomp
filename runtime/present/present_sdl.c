@@ -527,6 +527,7 @@ int present_pad_read(present_pad* p) {
 
 /* Windows only: a game's own window, and the pad as posted keys. */
 int present_show(void* hwnd, const present_frame* f) { (void)hwnd; (void)f; return 0; }
+void present_attach(void* hwnd) { (void)hwnd; }
 int present_takes_message(const void* msg) { (void)msg; return 0; }
 void* present_swap_game_proc(void* proc) { return proc; }
 void present_pad_keys(const char* defaults) { (void)defaults; fprintf(stderr, "[pad] present_pad_keys is Windows only\n"); }

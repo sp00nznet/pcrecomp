@@ -17,7 +17,7 @@ and a title now keeps only its frame source and its own options.
 | `present_selftest.c` | the checks, with no window and no game |
 | `cmake/pcrecomp_present.cmake` | `pcrecomp_present(<target>)`: the right files and libraries for the system |
 
-## Two ways to use it
+## Three ways to use it
 
 **Its own window** (a dos32 title: Theme Park). The title fills in hooks and calls `present_run()`
 on the main thread while the game runs on another. Each frame the presenter calls `tick` (the pad),
@@ -32,6 +32,15 @@ game's own moves, sizes and styles for the window), `present_swap_game_proc` (th
 its window goes under the presenter, not over it: MGL does it at every mode change) and
 `present_takes_message` (F9-F12 and Alt+Enter come out of the game's own message loop, or GTA's F12
 also opened its in-game video menu).
+
+**The game's own window, drawn by the game** (a native32 title whose game draws through its own
+Direct3D 8 or 9 device: Crazy Taxi). The title calls `present_attach(hwnd)` once, when the game has
+made its window. The window is taken over as `present_show` does, for the presenter's keys
+(F10's menu, F11 and Alt+Enter), its place, fullscreen and the pad, but the presenter draws
+nothing: the picture's settings are not offered (F9 and F12 are the game's keys, and the menu has no
+Scaling or Vivid color), and the mouse goes to the game unmapped. The window keeps its visibility, so
+a hidden `--headless` window stays hidden. The title follows the window's size itself, from its own
+`WM_SIZE`: Crazy Taxi resets its device at the new size.
 
 ```c
 #include "present/present.h"
@@ -158,9 +167,9 @@ cc -I. present_selftest.c present.c present_sdl.c $(sdl2-config --cflags --libs)
 ```
 
 The self-test checks where the picture goes, the pixel formats, the ini, the command line, the
-title bar, held keys let go, mute, `controller.ini`, and `present_test`'s five BMPs of a made-up
-picture: 28 checks on Windows (Direct3D and WARP), 24 with SDL's software renderer (the
-pad mapper is Windows only).
+title bar, held keys let go, mute, `controller.ini`, `present_attach`'s window, and `present_test`'s
+five BMPs of a made-up picture: 32 checks on Windows (Direct3D and WARP), 24 with SDL's software
+renderer (the pad mapper and `present_attach` are Windows only).
 
 ## Where it came from, and the fixes it collects
 
@@ -203,5 +212,6 @@ presenter model of its own.
 
 `include(${PCRECOMP}/cmake/pcrecomp_present.cmake)` and `pcrecomp_present(<target>)` in CMake;
 define `present_title`; call `present_load_settings()` before the command line and `present_arg()`
-in its loop; then `present_run()` (its own window) or `present_show()` at each flip (the game's).
-Theme Park (`src/runtime/present.c`) and GTA (`src/remaster/present.c`) are the two worked examples.
+in its loop; then `present_run()` (its own window), `present_show()` at each flip (the game's), or
+`present_attach()` once (the game's, which it draws itself). Theme Park (`src/runtime/present.c`),
+GTA (`src/remaster/present.c`) and Crazy Taxi (`src/runtime/host.c`) are the worked examples.
