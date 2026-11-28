@@ -832,6 +832,12 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- dos32: a mouse event handler (int 33h 0Ch, 14h) is called only for what happens after it
+  is set, as a driver's interrupt would: dos32 kept every event from before, and handed
+  them all to a handler the moment it was installed, which crashed Gabriel Knight at
+  start-up whenever the mouse moved over its window (6 of 6 runs; 0 of 6 with this).
+  A reset (int 33h 0) clears them too (#218).
+
 - isextract: a file split across two volumes of an InstallShield set is
   joined from both parts, which the volume headers locate; it was read whole
   from one volume and took the next file's bytes as its own (GTA1's

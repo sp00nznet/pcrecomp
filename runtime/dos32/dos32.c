@@ -807,7 +807,7 @@ static void poll_input(void) {
         mouse.mick_x += mx;
         mouse.mick_y += my * 2;
         mouse.x = vx; mouse.y = vy; mouse.buttons = pb;
-        mouse.pending |= ev;
+        if (mouse.handler) mouse.pending |= ev;   /* a driver calls a handler for what happens after it is set */
     }
     if (mouse.pending && mouse.handler && g_if) {
         int ev = mouse.pending & mouse.mask;
@@ -1240,7 +1240,7 @@ static void int33(regs_t* r) {
     switch (AX(r)) {
     case 0x00: case 0x21:
         mouse_ranges(); mouse.x = (mouse.maxx + 1) / 2; mouse.y = (mouse.maxy + 1) / 2;
-        mouse.shown = 0; mouse.handler = 0;
+        mouse.shown = 0; mouse.handler = 0; mouse.pending = 0; mouse.mick_x = mouse.mick_y = 0;
         SET16(r->eax, 0xFFFF); SET16(r->ebx, 3); break;
     case 0x01: mouse.shown++; break;
     case 0x02: mouse.shown--; break;
@@ -1255,7 +1255,7 @@ static void int33(regs_t* r) {
     case 0x0B: dos32_poll(); SET16(r->ecx, mouse.mick_x); SET16(r->edx, mouse.mick_y);
         mouse.mick_x = mouse.mick_y = 0; break;
     case 0x0C: case 0x14:
-        mouse.handler = r->edx; mouse.mask = CX(r);
+        mouse.handler = r->edx; mouse.mask = CX(r); mouse.pending = 0;
         LOG("dos32: mouse handler %08X mask %x\n", r->edx, CX(r)); break;
     case 0x0A: case 0x0F: case 0x10: case 0x13: case 0x1A: case 0x1D: break;
     case 0x1B: SET16(r->ebx, 50); SET16(r->ecx, 50); SET16(r->edx, 50); break;
