@@ -134,6 +134,14 @@ defaults on the first run, where each input presses a key (`a = ENTER`, `stick_u
 posted to the window as the keyboard's would be. Two inputs on one key press it with the first and
 let it go with the last. The settings menu then has "Xbox controller" and "Edit controller.ini".
 
+A game played with the mouse needs more than keys: `pointer = left_stick` (or `right_stick`) makes
+that stick the mouse pointer, faster the further it is pushed (`pointer_speed`, 1 by default), and
+`MOUSE1`, `MOUSE2` and `MOUSE3` are its buttons (`a = MOUSE1`). The pointer starts where the mouse
+left it and is held to the picture; a title with an absolute `mouse` gets it there, one with
+`mouse_move` gets the motion. Its own window only (`present_run`). Windows also sends the window a
+mouse move where nothing moved (a window above it changed, the focus came back): those are
+ignored, or they took the pad's pointer back to where the mouse was.
+
 ## Checking it with no screen
 
 `present_test(dir)` draws the title's picture through every scaling at 1440x1080, offscreen, into
@@ -151,7 +159,7 @@ cc -I. present_selftest.c present.c present_sdl.c $(sdl2-config --cflags --libs)
 
 The self-test checks where the picture goes, the pixel formats, the ini, the command line, the
 title bar, held keys let go, mute, `controller.ini`, and `present_test`'s five BMPs of a made-up
-picture: 27 checks on Windows (Direct3D and WARP), 24 with SDL's software renderer (the
+picture: 28 checks on Windows (Direct3D and WARP), 24 with SDL's software renderer (the
 pad mapper is Windows only).
 
 ## Where it came from, and the fixes it collects

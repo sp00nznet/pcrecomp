@@ -40,6 +40,8 @@ static volatile int s_closing;
 
 enum { ID_SCALE = 0x7F00, ID_VIVID = 0x7F10, ID_FULL, ID_PAD, ID_PADINI, ID_MUTE, ID_GAMEMENU };
 static POINT s_at;                  /* not captured: where the game's pointer is, frame pixels */
+static double s_pad_x, s_pad_y;     /* the pad's pointer (pad.c), frame pixels, to the fraction */
+static LPARAM s_mouse_lp = -1;      /* not captured: the last WM_MOUSEMOVE's client point */
 
 void* present_window(void) { return s_wnd; }
 void present_client(int* w, int* h) { *w = s_cw; *h = s_ch; }
@@ -359,6 +361,22 @@ static void key(LPARAM lp, int down) {
     present_key(((lp >> 16) & 0xFF) | ((lp & (1 << 24)) ? 0xE000 : 0), down);
 }
 
+/* The pad as the mouse (pad.c's mapper): a move, in 1/1000 pixel of a
+ * 320-wide picture, or a button (bit, down). The pointer starts where the
+ * mouse left it. */
+static void pad_mouse(double dx, double dy, int bit, int down) {
+    double k = s_frame.w / 320.0 / 1000;
+    if (bit) s_buttons = down ? s_buttons | bit : s_buttons & ~bit;
+    if (present_title.mouse_move) { present_title.mouse_move(dx * k, dy * k, s_buttons); return; }
+    if (!present_title.mouse) return;
+    if ((int)s_pad_x != s_at.x || (int)s_pad_y != s_at.y) { s_pad_x = s_at.x; s_pad_y = s_at.y; }
+    s_pad_x += dx * k; s_pad_y += dy * k;
+    s_pad_x = s_pad_x < 0 ? 0 : s_pad_x > s_frame.w - 1 ? s_frame.w - 1 : s_pad_x;
+    s_pad_y = s_pad_y < 0 ? 0 : s_pad_y > s_frame.h - 1 ? s_frame.h - 1 : s_pad_y;
+    s_at.x = (LONG)s_pad_x; s_at.y = (LONG)s_pad_y;
+    present_title.mouse(s_at.x, s_at.y, s_buttons);
+}
+
 static LRESULT CALLBACK own_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_SIZE: s_cw = LOWORD(lp); s_ch = HIWORD(lp); layout(); return 0;
@@ -382,7 +400,9 @@ static LRESULT CALLBACK own_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         break;
     case WM_MOUSEMOVE:
         if (present_title.mouse_move) { if (present_captured) pointer_moved(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); }
-        else if (present_title.mouse) {
+        else if (present_title.mouse && lp != s_mouse_lp) {   /* Windows sends one where nothing moved too (a window
+                                                               * above changed): it took the pad's pointer back */
+            s_mouse_lp = lp;
             s_at = to_frame(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             present_title.mouse(s_at.x, s_at.y, s_buttons);
         }
@@ -421,6 +441,8 @@ static LRESULT CALLBACK own_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             return TRUE;
         }
         break;
+    case PRESENT_WM_PAD_POINTER: pad_mouse((int)wp, (int)lp, 0, 0); return 0;
+    case PRESENT_WM_PAD_BUTTON: pad_mouse(0, 0, (int)wp, (int)lp); return 0;
     case WM_CLOSE: remember_place(); break;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }

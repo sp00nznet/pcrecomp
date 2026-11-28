@@ -179,6 +179,9 @@ int main(int argc, char** argv) {
         int a = present_pad_press(VK_UP, 1), b = present_pad_press(VK_UP, 1), c = present_pad_press(VK_UP, 0),
             d = present_pad_press(VK_UP, 0);
         check("two inputs on one key: down with the first, up with the last", a && !b && !c && d);
+        char l3[] = "pointer = left_stick", l4[] = "a = MOUSE1", l5[] = "pointer = middle";
+        check("the pointer: a stick, the mouse's buttons", present_pad_line(l3, 3) && present_pad_pointer == 1 &&
+              present_pad_line(l4, 4) && present_pad_mapped("a") == VK_LBUTTON && !present_pad_line(l5, 5));
         remove(ini);
     }
 #endif
