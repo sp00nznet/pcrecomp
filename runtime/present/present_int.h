@@ -37,7 +37,12 @@ int present_d3d_draw(HWND hw, const present_frame* f, const present_rect* r, int
                      int scale, int look, int vsync, uint32_t* out);
 void present_d3d_shot(const char* path);   /* the next frame drawn into hw, as a BMP */
 
-/* pad.c's mapper, for the menu and the self-test. */
+/* pad.c's mapper, for the menu and the self-test. Its pointer (controller.ini's
+ * `pointer = left_stick`, `a = MOUSE1`) reaches the window as these: the move
+ * in 1/1000 pixel of a 320-wide picture (wParam x, lParam y), and a button
+ * (wParam 1, 2 or 4; lParam down). */
+enum { PRESENT_WM_PAD_POINTER = WM_APP + 0x50, PRESENT_WM_PAD_BUTTON };
+extern int present_pad_pointer;            /* 0 none, 1 the left stick, 2 the right */
 int present_pad_keys_running(void);
 void present_pad_keys_edit(void);
 void present_pad_load(const char* path, const char* defaults);

@@ -3,6 +3,10 @@
  * controller.ini mapper that turns it into keys (Gunman Chronicles' pad.c,
  * by way of GTA's; same author, MIT). present_sdl.c reads the pad on Linux.
  *
+ * The mapper can also make a stick the mouse pointer (`pointer = left_stick`)
+ * and press the mouse's buttons (`a = MOUSE1`): for a game played with the
+ * mouse, which keys alone can't play.
+ *
  * XInput is loaded at run time (xinput1_4, else 9_1_0), so a machine without
  * it simply has no pad. The first controller connected of the four is the
  * one (Hover!'s: one plugged in second, or back after a disconnect, is not
@@ -78,13 +82,15 @@ static const char* const k_extra[] = { "lt", "rt", "stick_up", "stick_down", "st
 static int s_vk[IN_COUNT];          /* the key each input presses; 0 none */
 static float s_dead = 0.30f;        /* of the stick's travel, ignored */
 static int s_trigger = 60;          /* 0..255: how far a trigger counts as pressed */
+int present_pad_pointer;            /* the stick that is the mouse pointer: 0 none, 1 left, 2 right */
+static float s_pointer_speed = 1.0f;
 static char s_path[MAX_PATH];
 static int s_running;
 
 /* A key's name in controller.ini: a letter or digit, F1-F12, or one of these. */
 int present_pad_key_vk(const char* v) {
     static const struct { const char* n; int vk; } names[] = {
-        { "NONE", 0 }, { "SPACE", VK_SPACE }, { "CTRL", VK_CONTROL }, { "SHIFT", VK_SHIFT }, { "ALT", VK_MENU },
+        { "NONE", 0 }, { "MOUSE1", VK_LBUTTON }, { "MOUSE2", VK_RBUTTON }, { "MOUSE3", VK_MBUTTON }, { "SPACE", VK_SPACE }, { "CTRL", VK_CONTROL }, { "SHIFT", VK_SHIFT }, { "ALT", VK_MENU },
         { "TAB", VK_TAB }, { "ENTER", VK_RETURN }, { "ESCAPE", VK_ESCAPE }, { "BACKSPACE", VK_BACK },
         { "UPARROW", VK_UP }, { "DOWNARROW", VK_DOWN }, { "LEFTARROW", VK_LEFT }, { "RIGHTARROW", VK_RIGHT },
         { "INS", VK_INSERT }, { "DEL", VK_DELETE }, { "HOME", VK_HOME }, { "END", VK_END }, { "PGUP", VK_PRIOR },
@@ -114,6 +120,13 @@ int present_pad_line(char* line, int lineno) {
     if (!*k) return 1;
     if (!_stricmp(k, "stick_deadzone")) { s_dead = (float)atof(v); return 1; }
     if (!_stricmp(k, "trigger_press")) { s_trigger = atoi(v); return 1; }
+    if (!_stricmp(k, "pointer_speed")) { s_pointer_speed = (float)atof(v); return 1; }
+    if (!_stricmp(k, "pointer")) {
+        present_pad_pointer = !_stricmp(v, "left_stick") ? 1 : !_stricmp(v, "right_stick") ? 2 : 0;
+        if (present_pad_pointer || !_stricmp(v, "none")) return 1;
+        fprintf(stderr, "[pad] controller.ini line %d: pointer is left_stick, right_stick or none\n", lineno);
+        return 0;
+    }
     for (int i = 0; i < IN_COUNT; i++) {
         if (_stricmp(k, i < NBUTTONS ? k_buttons[i].name : k_extra[i - NBUTTONS])) continue;
         int vk = present_pad_key_vk(v);
@@ -141,6 +154,7 @@ void present_pad_load(const char* path, const char* defaults) {
         f = fopen(path, "rb");
     }
     memset(s_vk, 0, sizeof s_vk);
+    present_pad_pointer = 0;
     if (f) {
         while (fgets(line, sizeof line, f)) present_pad_line(line, ++n);
         fclose(f);
@@ -162,6 +176,11 @@ int present_pad_press(int vk, int down) {   /* 1 if the key changes */
 }
 
 static void post(int vk, int down) {
+    if (vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON) {   /* the mouse's buttons */
+        if (present_window())
+            PostMessageA((HWND)present_window(), PRESENT_WM_PAD_BUTTON, vk == VK_LBUTTON ? 1 : vk == VK_RBUTTON ? 2 : 4, down);
+        return;
+    }
     UINT sc = MapVirtualKeyA((UINT)vk, MAPVK_VK_TO_VSC);
     LPARAM lp = 1 | ((LPARAM)sc << 16) | (down ? 0 : (LPARAM)3 << 30);
     if (vk == VK_UP || vk == VK_DOWN || vk == VK_LEFT || vk == VK_RIGHT || vk == VK_INSERT || vk == VK_DELETE ||
@@ -188,8 +207,19 @@ static DWORD WINAPI keys_thread(LPVOID unused) {
             in[IN_LT] = g.lt * 255 > s_trigger;
             in[IN_RT] = g.rt * 255 > s_trigger;
             float mx = axis(g.lx), my = axis(g.ly);   /* y down */
-            in[IN_STICK_UP] = my < -0.35f; in[IN_STICK_DOWN] = my > 0.35f;
-            in[IN_STICK_RIGHT] = mx > 0.35f; in[IN_STICK_LEFT] = mx < -0.35f;
+            if (present_pad_pointer != 1) {
+                in[IN_STICK_UP] = my < -0.35f; in[IN_STICK_DOWN] = my > 0.35f;
+                in[IN_STICK_RIGHT] = mx > 0.35f; in[IN_STICK_LEFT] = mx < -0.35f;
+            }
+            if (present_pad_pointer) {   /* the pointer: speed growing with the square of the push */
+                float px = present_pad_pointer == 1 ? mx : axis(g.rx), py = present_pad_pointer == 1 ? my : axis(g.ry);
+                float m = sqrtf(px * px + py * py);
+                if (m > 0 && present_window()) {
+                    float v = (0.5f + 4.5f * m * m) * s_pointer_speed / m;   /* pixels of a 320-wide picture a tick */
+                    PostMessageA((HWND)present_window(), PRESENT_WM_PAD_POINTER, (WPARAM)(INT_PTR)(int)(px * v * 1000),
+                                 (LPARAM)(int)(py * v * 1000));
+                }
+            }
         }
         for (int i = 0; i < IN_COUNT; i++)
             if (in[i] != was[i]) {

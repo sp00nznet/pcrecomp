@@ -7,6 +7,12 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- `runtime/present`: the pad mapper can be the mouse. `pointer = left_stick` (or `right_stick`)
+  in `controller.ini` moves the pointer, faster the further the stick is pushed
+  (`pointer_speed`), and `MOUSE1`-`MOUSE3` are its buttons, for games played with the mouse
+  (Gabriel Knight, X-COM, Syndicate). Off unless a title's defaults or the player set it. A
+  mouse move where nothing moved (Windows sends them when a window above changes) no longer
+  takes the pointer back (#219).
 - recomp32: `g_cpuid_ebx7`, a mask ANDed into CPUID leaf 7 (subleaf 0) ebx
   beside the leaf 1 and 0x80000001 ones, so a host can hide AVX2, BMI and SHA
   from MSVC 14 CRTs and crypto code that dispatch on them (all ones by
