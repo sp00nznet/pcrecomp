@@ -56,6 +56,9 @@ pcrecomp/
                    with no Windows and no Wine (runtime/win32hle/README.md)
     recomp64_cpu/  64-bit, explicit CPU struct, plus guest C++ exception handling
     hybrid/        The lifted <-> real boundary, for keeping MFC or the CRT real
+    present/       a game's window: Direct3D 11 scaling (sharp-bilinear, smooth,
+                   CRT, nearest, integer), GDI, SDL2 elsewhere; fullscreen, the
+                   F10 menu, the mouse, the Xbox pad, the ini (docs/PRESENT.md)
     compat/        Win32 -> SDL2 mapping (the original annotated import census;
                    win32hle is the implemented successor)
   templates/       Starter CMakeLists and .gitignore for a new project
@@ -440,6 +443,21 @@ Win16 hosts take `--record`/`--replay`/`--keys` before the image argument
 `RECOMP_REPLAY`, `RECOMP_FKEYS`). Pilots: Jazz Jackrabbit and KISS Psycho
 Circus, each with a recording in `tests/` and the recipe in `docs/testing.md`.
 
+### "The game needs a window"
+
+`runtime/present/` is the window every title shares, so a fix in it reaches all of them: the
+picture scaled by Direct3D 11 (sharp-bilinear, smooth, CRT, nearest, integer; GDI without it, SDL2
+off Windows), F11 borderless fullscreen, F12 scaling, F9 vivid color, the F10 settings menu, the
+mouse mapped back to the game's pixels, the Xbox pad, and the settings in an ini beside the exe. A
+dos32 title gives it pictures through hooks and calls `present_run()`; a native32 title's DirectDraw
+shim calls `present_show()` at each flip. [docs/PRESENT.md](docs/PRESENT.md) has the API and what
+each title's copy had fixed.
+
+```cmake
+include(${PCRECOMP}/cmake/pcrecomp_present.cmake)
+pcrecomp_present(mygame)   # and define present_title (present/present.h)
+```
+
 ### "Did the disassembler find the real functions?"
 
 ```bash
@@ -703,6 +721,7 @@ pip install capstone pefile lief unicorn cryptography
 |-----|----------------|
 | [docs/PHILOSOPHY.md](docs/PHILOSOPHY.md) | Why static recompilation, and the approach end to end |
 | [docs/PIPELINE.md](docs/PIPELINE.md) | Each phase, which tool, what it emits |
+| [docs/PRESENT.md](docs/PRESENT.md) | The shared game window (runtime/present): its two uses, keys, settings, scaling, mouse, pad, and the fixes collected from fifteen copies |
 | [docs/HYBRID.md](docs/HYBRID.md) | Running lifted code *inside* a real program - the lifted/real boundary, its three non-obvious correctness rules, and how to bisect a hybrid build when it breaks 30,000 calls deep |
 | [docs/PROJECTS.md](docs/PROJECTS.md) | Which project contributed which tool, and why it exists |
 | [docs/PUBLISHING.md](docs/PUBLISHING.md) | What must not be in a public repo, how to strip it from history, and the order to do it in |
