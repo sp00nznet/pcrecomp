@@ -847,6 +847,12 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- dos32: an interrupt or mouse handler, and a `dos32_call`, can be code in a module the
+  program loads at run time (`dos32_config.modules`). They were looked up in the lifted
+  program's own functions only, where an indirect call also tries the modules, so a lifted
+  driver's IRQ handler was "not lifted": Gabriel Knight's Sound Blaster driver
+  (`DACBLAST.DRV`) never got its card's interrupt and fell silent (#221).
+
 - dos32: a mouse event handler (int 33h 0Ch, 14h) is called only for what happens after it
   is set, as a driver's interrupt would: dos32 kept every event from before, and handed
   them all to a handler the moment it was installed, which crashed Gabriel Knight at

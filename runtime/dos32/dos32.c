@@ -439,7 +439,7 @@ static void push32(uint32_t v) { g_esp -= 4; R32(g_esp) = v; }
 /* Run a guest function as an interrupt handler would be run: EFLAGS, CS and
  * a return address on the stack, the program's own data selectors loaded. */
 static void call_guest(uint32_t va, int as_irq) {
-    recomp_func_t fn = recomp_lookup(va);
+    recomp_func_t fn = recomp_resolve(va);   /* a loaded module's handler too (cfg->modules) */
     if (!fn) { once("guest handler not lifted", va, 0); return; }
     if (as_irq) push32(0x202);
     push32(SEL_CODE);
@@ -466,7 +466,7 @@ static void irq(int v) {
 /* A cdecl call into the guest from host code on the guest thread (an override, or
  * dos32_on_poll): the registers are kept, the return value is eax. */
 uint32_t dos32_call(uint32_t va, int n, const uint32_t* args) {
-    recomp_func_t fn = recomp_lookup(va);
+    recomp_func_t fn = recomp_resolve(va);
     saved_t s;
     uint32_t r;
     if (!fn) { once("guest function not lifted", va, 0); return 0; }
