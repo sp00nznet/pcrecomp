@@ -56,6 +56,9 @@ pcrecomp/
                    with no Windows and no Wine (runtime/win32hle/README.md)
     recomp64_cpu/  64-bit, explicit CPU struct, plus guest C++ exception handling
     hybrid/        The lifted <-> real boundary, for keeping MFC or the CRT real
+    present/       a game's window: Direct3D 11 scaling (sharp-bilinear, smooth,
+                   CRT, nearest, integer), GDI, SDL2 elsewhere; fullscreen, the
+                   F10 menu, the mouse, the Xbox pad, the ini (docs/PRESENT.md)
     compat/        Win32 -> SDL2 mapping (the original annotated import census;
                    win32hle is the implemented successor)
   templates/       Starter CMakeLists and .gitignore for a new project
@@ -165,7 +168,7 @@ or IDA, whatever the architecture.
 | `ghidra/*.java` | Headless: decompile everything or by address, export functions, stats, xrefs, range disassembly, function bounds |
 | `ida/ida_funcs.py`, `ida_export.py`, `ida_xrefs.py`, `ida_probe_segs.py` | Headless: function catalog with FLIRT flags, instruction-head code map, call graph + import use + FPU density, segment probe |
 | `drm/safedisc_dump.py`, `inject_and_run.c` | Dump SafeDisc-decrypted `.text` from a running process; a version.dll injector for SafeDiscLoader2 |
-| `drm/steamstub.py` | Remove SteamStub 2.0 and 2.x (x86) statically: header, payload and the embedded `steamdrm.dll` are decoded in Python, then `.text` is decrypted (AES, or 2.0's running XOR) and the OEP restored. No Steam, nothing run |
+| `drm/steamstub.py` | Remove SteamStub 2.0, 2.x and 3.x (x86) statically: the header (and on 2.x the payload and the embedded `steamdrm.dll`) is decoded in Python, then `.text` is decrypted (AES, or 2.0's running XOR) and the OEP restored. 3.x comes in a 0xF0-byte header (signature 0xC0DEC0DF) and a 0xD0-byte one (0xC0DEC0DE). No Steam, nothing run |
 | `drm/unlzexe.py` | Undo LZEXE 0.90/0.91 on a DOS MZ executable -- decoded directly, nothing is run; `test_unlzexe.py` packs a file to check it |
 | `drm/emu_unpack.py` | Unpack a compressed PE32 (PECompact 2.x, and Valve's Steam2 wrapper built on it) by running its stub under Unicorn to the OEP, then rebuild the import table. Headless: nothing is launched |
 | `assets/extract_wise.py`, `extract_clickteam.py`, `isextract.py`, `is3extract.py`, `extract_cab.sh`, `pk3_inspect.py`, `bin2iso.js` | Wise, Clickteam Install Maker and InstallShield (3, 5, 6+) installers, CABs, PK3/ZIP, BIN/CUE -> ISO |
@@ -440,6 +443,21 @@ Win16 hosts take `--record`/`--replay`/`--keys` before the image argument
 `RECOMP_REPLAY`, `RECOMP_FKEYS`). Pilots: Jazz Jackrabbit and KISS Psycho
 Circus, each with a recording in `tests/` and the recipe in `docs/testing.md`.
 
+### "The game needs a window"
+
+`runtime/present/` is the window every title shares, so a fix in it reaches all of them: the
+picture scaled by Direct3D 11 (sharp-bilinear, smooth, CRT, nearest, integer; GDI without it, SDL2
+off Windows), F11 borderless fullscreen, F12 scaling, F9 vivid color, the F10 settings menu, the
+mouse mapped back to the game's pixels, the Xbox pad, and the settings in an ini beside the exe. A
+dos32 title gives it pictures through hooks and calls `present_run()`; a native32 title's DirectDraw
+shim calls `present_show()` at each flip. [docs/PRESENT.md](docs/PRESENT.md) has the API and what
+each title's copy had fixed.
+
+```cmake
+include(${PCRECOMP}/cmake/pcrecomp_present.cmake)
+pcrecomp_present(mygame)   # and define present_title (present/present.h)
+```
+
 ### "Did the disassembler find the real functions?"
 
 ```bash
@@ -703,6 +721,7 @@ pip install capstone pefile lief unicorn cryptography
 |-----|----------------|
 | [docs/PHILOSOPHY.md](docs/PHILOSOPHY.md) | Why static recompilation, and the approach end to end |
 | [docs/PIPELINE.md](docs/PIPELINE.md) | Each phase, which tool, what it emits |
+| [docs/PRESENT.md](docs/PRESENT.md) | The shared game window (runtime/present): its two uses, keys, settings, scaling, mouse, pad, and the fixes collected from fifteen copies |
 | [docs/HYBRID.md](docs/HYBRID.md) | Running lifted code *inside* a real program - the lifted/real boundary, its three non-obvious correctness rules, and how to bisect a hybrid build when it breaks 30,000 calls deep |
 | [docs/PROJECTS.md](docs/PROJECTS.md) | Which project contributed which tool, and why it exists |
 | [docs/PUBLISHING.md](docs/PUBLISHING.md) | What must not be in a public repo, how to strip it from history, and the order to do it in |

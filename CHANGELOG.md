@@ -13,6 +13,61 @@ versions follow [SemVer](https://semver.org/).
   voice made as it is mixed (`audio_play_gen`); `dos32_host_path` for host code that reads a
   program's files. Opt-in through run_lift.py OVERRIDES; `MSS_XMIDI_SILENT` builds it without
   the synth. Pilot: Warcraft: Orcs & Humans (#202).
+- `runtime/present/`: one window for every title, in place of the presenter
+  copied into about fifteen game repos. Direct3D 11 with five scalings
+  (sharp-bilinear, smooth, CRT, nearest, integer), GDI without it, SDL2 on
+  Linux, macOS and the browser; a resizable, per-monitor DPI aware window
+  letterboxed to the picture's shape; F11/Alt+Enter borderless fullscreen,
+  F12 scaling, F9 vivid color, an F10 menu the title extends; the mouse
+  mapped back to the picture (absolute, or captured for games that read
+  motion); the XInput pad and a `controller.ini` key mapper; settings in an
+  ini beside the exe, the command line winning. A dos32 title calls
+  `present_run()` with hooks; a native32 title's DirectDraw shim calls
+  `present_show()` at each flip. `present_test` draws every scaling offscreen
+  to BMPs. `cmake/pcrecomp_present.cmake` links it; `docs/PRESENT.md` lists
+  the fixes collected from the copies. Opt-in: a title links it. Theme Park
+  (present-test BMPs byte-identical to its own presenter's, conformance 6/6)
+  and GTA are on it (#213).
+- lift32: fcmovcc (fcmovb/nb/e/ne/be/nbe/u/nu), st(i) to st(0) on the
+  condition of the matching jcc, almost always straight after `fucomip`; they
+  lifted as `UNIMPLEMENTED`. Serious Sam HD's float min/max/clamp is nothing
+  else: 6,088 sites in SamHD.exe and 6,215 in SamHD_TSE.exe.
+  `test_fcmov.py` (#215).
+- `tools/drm/emu_unpack.py`: Shrinker (Blink Inc) stubs, which map their own
+  file (`GetModuleFileNameA`, `CreateFileA`, `CreateFileMappingA`,
+  `MapViewOfFile`, `GlobalAlloc`...) and decompress over their own section:
+  `--stop-at ADDR` takes the first instruction run at or above the stub as the
+  OEP. A fenced fetch of a lone `ret` (TAC's "can I call the image" probe) is
+  stepped over instead of taken for the OEP. MechWarrior 2's three launchers
+  and GTA2 unpack bit-identically to their branches; The Movies unchanged
+  (#212).
+- lift16: `Lifter.vectored_ints`, INT numbers lowered to `int_handler()`
+  through the vector table instead of the runtime's direct BIOS/DOS call, so a
+  program that hooks INT 16h reaches its own handler (opt-in, empty by
+  default). recomp16: `bda_kbd.h`, the BIOS keyboard buffer where the BIOS
+  keeps it (0040:17 shift flags, 1A/1C head and tail, the ring and its AT
+  bounds), for programs that read or empty it themselves; header-only, with a
+  selftest. Found on MechWarrior (1989) (#210).
+- native32: `dplay32.c`, a DirectPlay for lifted games over TCP on the LAN,
+  in place of Windows' `dplayx.dll` (an optional feature now, whose session
+  enumeration between machines never answers). IDirectPlay and
+  IDirectPlay2/3/4 (A and W), the lobby's addresses and connection settings,
+  `DirectPlayEnumerateA` and `EnumConnections` (one service provider,
+  TCP/IP), `EnumSessions` (asked on UDP: the LAN broadcast, 127.0.0.1, the
+  game's own address and `PCRECOMP_DPLAY_HOST`) and `Open`, players and
+  groups with their names and data, the session description, `Send`/`SendEx`
+  and `Receive` with DirectPlay's system messages. A host binds the game's
+  DirectPlay imports to it (`dplay32.h`). Taken from X-Wing vs. TIE
+  Fighter's (xvt-recomp, the lobby path); enumeration and `Open`, player data,
+  wide names and the IDirectPlay interface came with Star Wars: Galactic
+  Battlegrounds, whose LAN skirmish it carries between two machines (#208).
+- `tools/drm/steamstub.py`: SteamStub 3.x's 0xD0-byte header (signature
+  0xC0DEC0DE, 32-bit fields), its layout read from the stub's code and the
+  steamdrm.dll it carries, and the unoptimized stub's header copy (a byte loop
+  from `mov ecx, [ebp+8]; sub ecx, size`). `.bind` also goes when only the
+  certificate table follows it, and the security directory entry is cleared.
+  Found on the Steam builds of X-Wing, TIE Fighter, X-Wing vs TIE Fighter
+  (and Balance of Power) and X-Wing Alliance (#207).
 - dos32: int 21h 4Bh runs a child through the host (`dos32_on_exec`) and
   4Dh returns its exit code; `COMSPEC` is in the environment, so a Watcom
   `system()` reaches it. Mode 12h (640x480x16) keeps four planes as mode X
@@ -772,6 +827,16 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- isextract: a file split across two volumes of an InstallShield set is
+  joined from both parts, which the volume headers locate; it was read whole
+  from one volume and took the next file's bytes as its own (GTA1's
+  Track8.wav came out headerless, with Track9's RIFF header inside) (#214).
+- lift16: `repnz` on movs/stos/ins/outs repeats like `rep` (the CPU ignores
+  ZF for them); MSC 5.1's `strcpy` is `repnz movsw`, and lifted as one move it
+  cut Stunts' driver name short. The recomp16 CPU has `ret_ip`, which lift16
+  writes for an iret with `iret_frame`: every DOS16 title's fresh lift failed
+  to build without it (Wing Commander, Corridor 7, Mario Is Missing, Stunts)
+  (#209).
 - lift32 (`dos=True`): a function that loads ds (`mov ds`, `pop ds`, `lds`)
   takes its default-ds operands and string sources through `DS_BASE`, and its
   ds loads set ds's base (`recomp_set_seg(3)`); dos32 keeps `g_ds_base`.
