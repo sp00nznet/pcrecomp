@@ -35,6 +35,7 @@ static present_frame s_frame = { NULL, 320, 200, 32, 0, NULL, 4, 3 };
 static present_rect s_dst;          /* where the picture is drawn in the client area */
 static int s_cw, s_ch;
 static WINDOWPLACEMENT s_placed = { sizeof s_placed };   /* the window before fullscreen */
+static int s_have_placed;                                 /* ... if it was a window then */
 static int s_buttons, s_enter_taken;
 static POINT s_last;                /* captured: where the pointer was, client pixels */
 static volatile int s_closing;
@@ -193,14 +194,18 @@ void present_set_fullscreen(int on) {
     DWORD st = GetWindowLongA(s_wnd, GWL_STYLE);
     if (on) {   /* on the window's own monitor */
         MONITORINFO mi = { sizeof mi };
-        if (st & WS_OVERLAPPEDWINDOW) GetWindowPlacement(s_wnd, &s_placed);
+        if (st & WS_OVERLAPPEDWINDOW) s_have_placed = GetWindowPlacement(s_wnd, &s_placed);
         GetMonitorInfoA(MonitorFromWindow(s_wnd, MONITOR_DEFAULTTONEAREST), &mi);
         SetWindowLongA(s_wnd, GWL_STYLE, st & ~WS_OVERLAPPEDWINDOW);
         SetWindowPos(s_wnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
                      mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     } else if (!(st & WS_OVERLAPPEDWINDOW)) {
         SetWindowLongA(s_wnd, GWL_STYLE, st | WS_OVERLAPPEDWINDOW);
-        SetWindowPlacement(s_wnd, &s_placed);
+        if (s_have_placed) SetWindowPlacement(s_wnd, &s_placed);
+        else {   /* it went fullscreen from a style of the game's own: its last place, else centered */
+            RECT r = first_place(0, 0);
+            SetWindowPos(s_wnd, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOOWNERZORDER);
+        }
         SetWindowPos(s_wnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     }
     g_present.fullscreen = on;

@@ -212,6 +212,14 @@ int main(int argc, char** argv) {
         SendMessageA(h, WM_MOUSEMOVE, 0, MAKELPARAM(600, 400));
         check("attach: F12 and the mouse reach the game's procedure, the mouse unmapped",
               game_keys == 1 && game_mouse == MAKELPARAM(600, 400));
+        SetWindowLongA(h, GWL_STYLE, WS_POPUP);   /* as a game's own fullscreen toggle (the SDK's) makes it */
+        present_set_fullscreen(1);
+        present_set_fullscreen(0);
+        RECT wr;
+        GetWindowRect(h, &wr);
+        check("attach: F11 twice from the game's popup gives back a window, at a size",
+              (GetWindowLongA(h, GWL_STYLE) & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW &&
+              wr.right - wr.left >= 320 && wr.bottom - wr.top >= 240);
         DestroyWindow(h);
     }
 #endif

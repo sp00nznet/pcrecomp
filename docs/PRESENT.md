@@ -168,7 +168,7 @@ cc -I. present_selftest.c present.c present_sdl.c $(sdl2-config --cflags --libs)
 
 The self-test checks where the picture goes, the pixel formats, the ini, the command line, the
 title bar, held keys let go, mute, `controller.ini`, `present_attach`'s window, and `present_test`'s
-five BMPs of a made-up picture: 31 checks on Windows (Direct3D and WARP), 24 with SDL's software
+five BMPs of a made-up picture: 32 checks on Windows (Direct3D and WARP), 24 with SDL's software
 renderer (the pad mapper and `present_attach` are Windows only).
 
 ## Where it came from, and the fixes it collects
