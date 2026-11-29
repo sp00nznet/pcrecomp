@@ -58,8 +58,10 @@ are interpolated in screen space, as the cards (and the software rasterisers tit
 **Hor+.** `wide` above 1 makes the 3D target wider than the picture, up to the window's edges, with
 the game's view in its middle (`gpu3d_wide_max()` says how wide the window allows). It shows
 something only if the title makes its game draw past the edges of its screen: the game must emit
-vertices with x below 0 and above 640. MechWarrior 2's host does it by widening the renderer plugin's
-2D clip rectangle.
+vertices with x below 0 and above 640, and not cull what lies wholly outside its 4:3 view. MechWarrior
+2's host widens the renderer plugin's 2D clip rectangle, runs the sim's object culling with a zoom
+`wide` times wider, and stretches the sky-colour fill it draws over exactly 0..640 to the wider edges.
+The game's 2D layers stay 4:3.
 
 **The fixed-function state** (`gpu3d_state`, Direct3D's values): `D3DTBLEND_` DECAL, MODULATE,
 DECALALPHA, MODULATEALPHA, COPY and ADD; the colour key (a keyed texture without alpha keeps the key
