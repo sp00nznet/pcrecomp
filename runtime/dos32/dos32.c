@@ -217,6 +217,7 @@ int (*dos32_port_out)(uint32_t port, uint8_t v);
 #define SEL_DATA 0x0178
 #define SEL_PSP  0x0024
 #define SEL_ENV  0x002C
+#define SEL_BIOS 0x0040
 #define SEL_FIRST_FREE 0x40        /* descriptor index */
 #define NSEL 1024
 
@@ -403,6 +404,10 @@ static uint32_t rmvec[256];
 static volatile int g_if = 1;
 static int in_irq;
 static uint8_t pic_mask[2];
+/* What the PICs have in service (the IRQ whose handler is running) and whether a read of
+ * 20h/A0h gives it (OCW3 0Bh) or the requests (0Ah, none pending here): a handler that
+ * checks for a spurious IRQ 7 reads it (Miles' AIL/32 Sound Blaster driver). */
+static uint8_t pic_isr[2], pic_read_isr[2];
 
 static int vec_hooked(int v) { return pmvec[v].off - HOSTVEC_VA >= 256 * 16; }
 
@@ -458,11 +463,16 @@ static void call_guest(uint32_t va, int as_irq) {
 
 static void irq(int v) {
     saved_t s;
+    int n = v >= 8 && v < 16 ? v - 8 : v >= 0x70 && v < 0x78 ? v - 0x68 : -1;
+    uint8_t was[2] = { pic_isr[0], pic_isr[1] };
+    if (n >= 0) pic_isr[n >> 3] |= (uint8_t)(1 << (n & 7));
+    if (n >= 8) pic_isr[0] |= 4;         /* the cascade */
     save(&s);
     in_irq++;
     call_guest(pmvec[v].off, 1);
     in_irq--;
     restore(&s);
+    pic_isr[0] = was[0]; pic_isr[1] = was[1];
 }
 
 int dos32_irq(int n) {
@@ -1550,7 +1560,7 @@ static uint32_t port_reads[0x400];
 static uint8_t in8(uint32_t port) {
     port_reads[port & 0x3FF]++;
     switch (port) {
-    case 0x20: case 0xA0: return 0;
+    case 0x20: case 0xA0: return pic_read_isr[port >> 7 & 1] ? pic_isr[port >> 7 & 1] : 0;
     case 0x21: return pic_mask[0];
     case 0xA1: return pic_mask[1];
     case 0x40: {
@@ -1582,7 +1592,9 @@ static uint8_t in8(uint32_t port) {
 
 static void out8(uint32_t port, uint8_t v) {
     switch (port) {
-    case 0x20: case 0xA0: return;
+    case 0x20: case 0xA0:
+        if ((v & 0x1A) == 0x0A) pic_read_isr[port >> 7 & 1] = v & 1;   /* OCW3: what a read gives */
+        return;
     case 0x21: pic_mask[0] = v; return;
     case 0xA1: pic_mask[1] = v; return;
     case 0x43: pit_mode_byte = v; pit_lohi = 0;
@@ -1936,11 +1948,13 @@ int dos32_run(const dos32_config* cfg) {
     }
 #endif
 
-    /* Selectors: flat code and data, the PSP and the environment. */
+    /* Selectors: flat code and data, the PSP, the environment, and 0040h on the BIOS data
+     * area, as DOS/4GW gives it (Miles' AIL/32 drivers read the CRTC port through it). */
     sel_set(SEL_CODE, 0, 0xFFFFFFFFu);
     sel_set(SEL_DATA, 0, 0xFFFFFFFFu);
     sel_set(SEL_PSP, 0x100, 0xFF);
     sel_set(SEL_ENV, 0, 0x7F);
+    sel_set(SEL_BIOS, 0x400, 0xFFFF);
     for (int i = 0; i < 256; i++) { pmvec[i].sel = SEL_CODE; pmvec[i].off = HOSTVEC_VA + i * 16; }
 
     /* Low memory (see the top of this file). */
