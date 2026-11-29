@@ -59,6 +59,8 @@ pcrecomp/
     present/       a game's window: Direct3D 11 scaling (sharp-bilinear, smooth,
                    CRT, nearest, integer), GDI, SDL2 elsewhere; fullscreen, the
                    F10 menu, the mouse, the Xbox pad, the ini (docs/PRESENT.md)
+    gpu3d/         a DirectX 3-6 game's 3D (D3DTLVERTEX triangles) on Direct3D 11
+                   at the window's size, Hor+ and the game's 2D over it (docs/GPU3D.md)
     compat/        Win32 -> SDL2 mapping (the original annotated import census;
                    win32hle is the implemented successor)
   templates/       Starter CMakeLists and .gitignore for a new project
@@ -722,6 +724,7 @@ pip install capstone pefile lief unicorn cryptography
 | [docs/PHILOSOPHY.md](docs/PHILOSOPHY.md) | Why static recompilation, and the approach end to end |
 | [docs/PIPELINE.md](docs/PIPELINE.md) | Each phase, which tool, what it emits |
 | [docs/PRESENT.md](docs/PRESENT.md) | The shared game window (runtime/present): its two uses, keys, settings, scaling, mouse, pad, and the fixes collected from fifteen copies |
+| [docs/GPU3D.md](docs/GPU3D.md) | runtime/gpu3d: a DirectX 3-6 game's Direct3D triangles on Direct3D 11 at the window's size, its layers, Hor+, and how a title's shim adopts it |
 | [docs/HYBRID.md](docs/HYBRID.md) | Running lifted code *inside* a real program - the lifted/real boundary, its three non-obvious correctness rules, and how to bisect a hybrid build when it breaks 30,000 calls deep |
 | [docs/PROJECTS.md](docs/PROJECTS.md) | Which project contributed which tool, and why it exists |
 | [docs/PUBLISHING.md](docs/PUBLISHING.md) | What must not be in a public repo, how to strip it from history, and the order to do it in |

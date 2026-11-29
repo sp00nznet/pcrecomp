@@ -7,6 +7,13 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- `runtime/gpu3d`: a DirectX 3-6 game's 3D on Direct3D 11. A title's Direct3D shim hands it
+  `D3DTLVERTEX` triangles with the fixed-function state in Direct3D's own values, and it draws
+  them at the window's size (or offscreen), with the game's 2D under and over them, the
+  presenter's scalers, anisotropic filtering, MSAA and Hor+ (a 3D wider than the 4:3 picture).
+  Textures are freed with their surfaces. `gpu3d_selftest` has 21 offscreen checks. Opt-in:
+  `pcrecomp_gpu3d(<target>)`. Pilot: MechWarrior 2, 3-4 fps in software to about 50 at
+  1920x1080, Hor+ (#223).
 - `tools/le/ail32.py`: a Miles AIL/32 sound driver (a one-object LX "DLL") laid out at a base
   as the API's `DLL_load` lays it out, with its entries (the API's function table and the
   interrupt handlers it installs), for a game that lifts its drivers and has `DLL_load` put
