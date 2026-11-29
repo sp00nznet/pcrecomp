@@ -7,6 +7,12 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- `tools/le/ail32.py`: a Miles AIL/32 sound driver (a one-object LX "DLL") laid out at a base
+  as the API's `DLL_load` lays it out, with its entries (the API's function table and the
+  interrupt handlers it installs), for a game that lifts its drivers and has `DLL_load` put
+  them there. dos32 gives selector 0040h on the BIOS data area, as DOS/4GW does, and answers a
+  read of the PICs' in-service register (`OCW3 0Bh`), both of which the drivers use. Pilot:
+  Syndicate (#PR).
 - dos32: a Sound Blaster Pro on the bus, `runtime/dos32/sb.c`, for a program that drives the
   card itself or through drivers lifted with it: the DSP's 8-bit DMA playback through the
   8237 and the card's IRQ, and its FM chip on ymfm's OPL3 at 388h, base+0..3 and base+8..9.
