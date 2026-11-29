@@ -7,6 +7,10 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- `tools/drm/popcapdrm.py`: the game out of a PopCap DRM wrapper (`DRMProtectRun2`, PopCap's
+  2006-2008 games), statically: the inner PE32 after the `!popcapdrmprotect!` marker, unchanged, to
+  the end of its sections or its signature. `--selftest`. Checked on the Steam Peggle Deluxe, Nights
+  and Extreme: each game written out carries PopCap's valid Authenticode signature (#227).
 - `runtime/gpu3d`: a DirectX 3-6 game's 3D on Direct3D 11. A title's Direct3D shim hands it
   `D3DTLVERTEX` triangles with the fixed-function state in Direct3D's own values, and it draws
   them at the window's size (or offscreen), with the game's 2D under and over them, the
