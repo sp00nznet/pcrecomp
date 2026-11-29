@@ -46,7 +46,7 @@
 
 #include "gpu3d.h"
 
-gpu3d_settings g_gpu3d = { GPU3D_SHARP, GPU3D_FILTER_ANISOTROPIC, 4, 0, 0 };
+gpu3d_settings g_gpu3d = { GPU3D_SHARP, GPU3D_FILTER_ANISOTROPIC, 4, 0 };
 
 typedef HRESULT (WINAPI *compile_fn)(LPCVOID, SIZE_T, LPCSTR, const void*, void*, LPCSTR, LPCSTR,
                                      UINT, UINT, ID3DBlob**, ID3DBlob**);
@@ -56,11 +56,11 @@ static const char k_hlsl[] =
 "Texture2D t0 : register(t0);\n"
 "SamplerState s_lin : register(s0);\n"
 "SamplerState s_pt : register(s1);\n"
-"cbuffer Q : register(b0) { float2 src; float2 dst; int mode; int over; float2 ux; };\n"
+"cbuffer Q : register(b0) { float2 src; float2 dst; int mode; int over; int2 qpad; };\n"
 "struct QV { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
 "QV vs_quad(uint id : SV_VertexID) {\n"
 "  QV o; float2 p = float2((id << 1) & 2, id & 2);\n"
-"  o.pos = float4(p * float2(2, -2) + float2(-1, 1), 0, 1); o.uv = float2(p.x * ux.x + ux.y, p.y); return o;\n"
+"  o.pos = float4(p * float2(2, -2) + float2(-1, 1), 0, 1); o.uv = p; return o;\n"
 "}\n"
 "float4 sharp(float2 uv) {\n"
 "  float2 scale = max(dst / src, 1.0);\n"
@@ -591,14 +591,11 @@ static void* map(ID3D11Buffer* b, D3D11_MAP how) {
 static void unmap(ID3D11Buffer* b) { ID3D11DeviceContext_Unmap(G.ctx, (ID3D11Resource*)b, 0); }
 
 /* 2D layer k drawn into rect r of rt: the over layer with the scaling chosen
- * (integer's whole multiples are the rect's), the under one smoothly. The
- * layer spans u0..u1 of the rect (0..1: all of it); past its edges, its edge
- * columns are drawn on (the sampler clamps). */
-static void quad(int k, const RECT* r, ID3D11RenderTargetView* rt, int over, float u0, float u1) {
-    struct { float src[2], dst[2]; int mode, over; float ux[2]; } cb = {
-        { (float)G.w2d[k], (float)G.h2d[k] }, { (float)(r->right - r->left) / (u1 - u0), (float)(r->bottom - r->top) },
-        k ? GPU3D_SMOOTH : g_gpu3d.scale == GPU3D_INTEGER ? GPU3D_NEAREST : g_gpu3d.scale, over,
-        { 1 / (u1 - u0), -u0 / (u1 - u0) } };
+ * (integer's whole multiples are the rect's), the under one smoothly. */
+static void quad(int k, const RECT* r, ID3D11RenderTargetView* rt, int over) {
+    struct { float src[2], dst[2]; int mode, over, pad[2]; } cb = {
+        { (float)G.w2d[k], (float)G.h2d[k] }, { (float)(r->right - r->left), (float)(r->bottom - r->top) },
+        k ? GPU3D_SMOOTH : g_gpu3d.scale == GPU3D_INTEGER ? GPU3D_NEAREST : g_gpu3d.scale, over, { 0, 0 } };
     void* m = map(G.cb_q, D3D11_MAP_WRITE_DISCARD);
     if (!m) return;
     memcpy(m, &cb, sizeof cb);
@@ -613,7 +610,6 @@ static void quad(int k, const RECT* r, ID3D11RenderTargetView* rt, int over, flo
     ID3D11DeviceContext_IASetPrimitiveTopology(G.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D11DeviceContext_VSSetShader(G.ctx, G.vs_quad, NULL, 0);
     ID3D11DeviceContext_PSSetShader(G.ctx, G.ps_quad, NULL, 0);
-    ID3D11DeviceContext_VSSetConstantBuffers(G.ctx, 0, 1, &G.cb_q);   /* the layer's u range */
     ID3D11DeviceContext_PSSetConstantBuffers(G.ctx, 0, 1, &G.cb_q);
     ID3D11SamplerState* ss[2] = { G.s_lin, G.s_pt };
     ID3D11DeviceContext_PSSetSamplers(G.ctx, 0, 2, ss);
@@ -632,11 +628,7 @@ void gpu3d_begin(const gpu3d_image* under, int key) {
     ID3D11DeviceContext_ClearDepthStencilView(G.ctx, G.dsv3d, D3D11_CLEAR_DEPTH, 1.0f, 0);
     if (under && upload_2d(1, under, key, 0xFF000000u)) {
         RECT r = { G.pic.left - G.r3d.left, 0, G.pic.right - G.r3d.left, G.h3d };   /* the picture's part of it */
-        if (g_gpu3d.under_wide && G.w3d > r.right - r.left) {   /* and its edges out to the Hor+ margins */
-            RECT all = { 0, 0, G.w3d, G.h3d };
-            quad(1, &all, G.rtv3d, 0, (float)r.left / G.w3d, (float)r.right / G.w3d);
-        } else
-            quad(1, &r, G.rtv3d, 0, 0, 1);
+        quad(1, &r, G.rtv3d, 0);
     }
     G.began = 1;
 }
@@ -829,7 +821,7 @@ void gpu3d_present(const gpu3d_image* over, int key) {
         ID3D11DeviceContext_CopySubresourceRegion(G.ctx, (ID3D11Resource*)G.bb, 0, G.r3d.left, G.r3d.top, 0,
                                                   (ID3D11Resource*)src, 0, NULL);
     }
-    if (over && upload_2d(0, over, G.began ? key : -1, 0)) quad(0, &G.pic, G.bb_rtv, G.began, 0, 1);
+    if (over && upload_2d(0, over, G.began ? key : -1, 0)) quad(0, &G.pic, G.bb_rtv, G.began);
     if (G.shot_due) {   /* before the swap: a flip-model buffer is gone after it */
         read_back();
         write_bmp(G.shot_path);

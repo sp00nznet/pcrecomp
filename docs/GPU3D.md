@@ -58,11 +58,8 @@ are interpolated in screen space, as the cards (and the software rasterisers tit
 **Hor+.** `wide` above 1 makes the 3D target wider than the picture, up to the window's edges, with
 the game's view in its middle (`gpu3d_wide_max()` says how wide the window allows). It shows
 something only if the title makes its game draw past the edges of its screen: the game must emit
-vertices with x below 0 and above 640, and not cull what lies wholly outside its 4:3 view.
-MechWarrior 2's host widens the renderer plugin's 2D clip rectangle, and runs the sim's culling with
-a zoom `wide` times wider. The under layer is the game's 2D, 4:3 only: past it the margins are black,
-or with `g_gpu3d.under_wide` its edge columns carry on out to the margins, for a sky that changes
-only down the screen (MechWarrior 2's).
+vertices with x below 0 and above 640. MechWarrior 2's host does it by widening the renderer plugin's
+2D clip rectangle.
 
 **The fixed-function state** (`gpu3d_state`, Direct3D's values): `D3DTBLEND_` DECAL, MODULATE,
 DECALALPHA, MODULATEALPHA, COPY and ADD; the colour key (a keyed texture without alpha keeps the key
@@ -110,11 +107,11 @@ clang-cl /I. gpu3d_selftest.c gpu3d.c d3d11.lib dxgi.lib dxguid.lib user32.lib
 gpu3d_selftest [out.bmp]          (GPU3D_DRIVER=warp: on WARP)
 ```
 
-25 checks, offscreen at 960x480: a solid triangle, a 2x2 texture's four texels through the game's
+21 checks, offscreen at 960x480: a solid triangle, a 2x2 texture's four texels through the game's
 nearest filter, the colour key (its hole shows what is under), half-white alpha blending over black,
 vertex fog, flat shading, Gouraud, the 2D over the 3D and its holes, the bars outside the picture,
 Hor+ drawing left of the picture, a texture made again for a new version, the under layer and its
-key, the under layer's edges in the Hor+ margins (`under_wide`) or not, the mouse's way back to the game's coordinates, and textures freed. They pass on the Radeon
+key, the mouse's way back to the game's coordinates, and textures freed. They pass on the Radeon
 RX 6700 and on WARP.
 
 ## Adopting it

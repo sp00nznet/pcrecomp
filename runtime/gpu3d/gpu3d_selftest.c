@@ -163,18 +163,6 @@ int main(int argc, char** argv) {
     gpu3d_present(NULL, -1);
     expect("under: the 2D before the 3D", 100, 100, 0x848484, 3);
     expect("under: its key is black", 320, 240, 0x000000, 1);
-    gpu3d_view(640, 480, 1.5f);   /* Hor+: the margins black, or the under layer's edges */
-    gpu3d_begin(&ui, 0x0001);
-    gpu3d_present(NULL, -1);
-    expect("Hor+: the under layer stops at the picture", -70, 100, 0x000000, 1);
-    g_gpu3d.under_wide = 1;
-    gpu3d_begin(&ui, 0x0001);
-    gpu3d_present(NULL, -1);
-    expect("Hor+: under_wide, its edges out to the margin", -70, 100, 0x848484, 3);
-    expect("Hor+: under_wide, the picture where it was", 100, 100, 0x848484, 3);
-    expect("Hor+: under_wide, its key where it was", 320, 240, 0x000000, 1);
-    g_gpu3d.under_wide = 0;
-    gpu3d_view(640, 480, 1.0f);
 
     {   /* the mouse: a client point to the game's */
         int x = LEFT + 320, y = 240, x2 = 5, y2 = 240;
