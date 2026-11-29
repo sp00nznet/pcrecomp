@@ -123,6 +123,12 @@ int main(void) {
         CHECK(native32_map(sys2, 0x21000000u) != 0);
         native32_bind(0x21000000u, shims, 1);
         CHECK(recomp_lookup_import(va1) == (recomp_func_t)add3);
+        /* GetProcAddress's answer (native32_shim_va): the host's shim, a
+         * built-in one (DirectDrawCreateEx, for a game that loads ddraw.dll
+         * itself), and nothing for a name no shim takes. */
+        CHECK(native32_shim_va(shims[0].name) == va1);
+        CHECK(native32_shim_va("DirectDrawCreateEx") != 0);
+        CHECK(native32_shim_va("NoFunctionIsCalledThis") == 0);
     }
 
     /* A DLL every one of whose imports the host shims is never loaded:

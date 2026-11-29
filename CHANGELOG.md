@@ -874,6 +874,12 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- native32: DirectDraw reached as PopCap's SexyApp reaches it. `GetProcAddress` answers with the
+  shim an import of that name gets (`native32_shim_va`), so a game that loads ddraw.dll itself gets
+  native32's DirectDraw; a surface interface queried from the primary is the primary too (SexyApp
+  blits through the `IDirectDrawSurface` it queries from its `IDirectDrawSurface7`); and
+  `native32_on_present_take` lets a host show a windowed game's frame itself, with the blit's source
+  rectangle, instead of the blit to the primary (opt-in). Pilot: Peggle Deluxe (#226).
 - dos32: an interrupt or mouse handler, and a `dos32_call`, can be code in a module the
   program loads at run time (`dos32_config.modules`). They were looked up in the lifted
   program's own functions only, where an indirect call also tries the modules, so a lifted
