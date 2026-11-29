@@ -76,8 +76,10 @@ typedef struct {
     int filter;                /* the 3D's textures, GPU3D_FILTER_*: the game's choice, or better */
     int msaa;                  /* the 3D's samples a pixel: 1, 2, 4, 8 */
     int vsync;                 /* presents wait for the display */
+    int under_wide;            /* Hor+: the under layer's edge columns go on out to the margins
+                                  (a sky that changes only down the screen); 0: black there */
 } gpu3d_settings;
-extern gpu3d_settings g_gpu3d;   /* { sharp, anisotropic, 4, 0 }; change them any time */
+extern gpu3d_settings g_gpu3d;   /* { sharp, anisotropic, 4, 0, 0 }; change them any time */
 
 /* Direct3D 11 for hwnd's client area (a swap chain of its own: flip model,
  * Alt+Enter left to the title), or with hwnd NULL offscreen at w x h. The
