@@ -20,6 +20,9 @@ versions follow [SemVer](https://semver.org/).
   them there. dos32 gives selector 0040h on the BIOS data area, as DOS/4GW does, and answers a
   read of the PICs' in-service register (`OCW3 0Bh`), both of which the drivers use. Pilot:
   Syndicate (#224).
+- lift32_sse: `pshuflw`/`pshufhw`, the `punpck{l,h}{bw,wd,dq}` unpacks, `pmuludq`, and byte/word
+  `padd`/`psub` on xmm (#225). The MSVC 14 CRT's SSE2 `strrchr` broadcasts with `pshuflw`; lifted as
+  a no-op it found the wrong character. 18 new `difftest.py` sse cases.
 - dos32: a Sound Blaster Pro on the bus, `runtime/dos32/sb.c`, for a program that drives the
   card itself or through drivers lifted with it: the DSP's 8-bit DMA playback through the
   8237 and the card's IRQ, and its FM chip on ymfm's OPL3 at 388h, base+0..3 and base+8..9.
