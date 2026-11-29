@@ -1311,6 +1311,7 @@ static void* g_dd_primary[4];
 static void* g_dd_blt_mine[4];
 static void* g_dd_flip_mine[4];
 static void dd_patch(void** slot, void* mine, void** real);
+static void dd_prime(void* surf, int k);
 static HRESULT WINAPI dd_surf(int k, void* self, void* desc, void** out, void* outer) {
     HRESULT hr = g_dd_surf[k](self, desc, out, outer);
     DWORD* caps = desc ? (DWORD*)((uint8_t*)desc + 0x68) : NULL;   /* ddsCaps, both desc sizes */
@@ -1321,9 +1322,7 @@ static HRESULT WINAPI dd_surf(int k, void* self, void* desc, void** out, void* o
         *caps = was;
     }
     if (hr >= 0 && caps && (*caps & 0x200) && out && *out) {      /* DDSCAPS_PRIMARYSURFACE */
-        g_dd_primary[k] = *out;
-        dd_patch(&(*(void***)*out)[5], g_dd_blt_mine[k], (void**)&g_dd_blt[k]);    /* Blt */
-        dd_patch(&(*(void***)*out)[11], g_dd_flip_mine[k], (void**)&g_dd_flip[k]); /* Flip */
+        dd_prime(*out, k);
     }
     return hr;
 }
@@ -1335,9 +1334,15 @@ static HRESULT WINAPI dd_surf(int k, void* self, void* desc, void** out, void* o
  * is black. */
 static void (*g_present_cb)(void* surface, int version);
 void native32_on_present(void (*cb)(void* surface, int version)) { g_present_cb = cb; }
+/* native32_on_present_take: the host shows a windowed game's frame itself
+ * (pcrecomp's presenter, present_show): a non-zero answer and the blit to the
+ * primary is not made, so the game's DirectDraw never draws over the window. */
+static int (*g_present_take)(void* surface, int version);
+void native32_on_present_take(int (*cb)(void* surface, int version)) { g_present_take = cb; }
 static const int g_dd_surf_ver[4] = { 1, 1, 4, 7 };
 static HRESULT WINAPI dd_blt(int k, void* self, RECT* dr, void* src, RECT* sr, DWORD f, void* fx) {
     if (g_present_cb && src && self == g_dd_primary[k]) g_present_cb(src, g_dd_surf_ver[k]);
+    if (g_present_take && src && self == g_dd_primary[k] && g_present_take(src, g_dd_surf_ver[k])) return 0;
     return g_dd_blt[k](self, dr, src, sr, f, fx);
 }
 static HRESULT WINAPI dd_flip(int k, void* self, void* to, DWORD f) {
@@ -1351,6 +1356,39 @@ static HRESULT WINAPI dd_flip(int k, void* self, void* to, DWORD f) {
 DD_SURF_HOOKS(1, 0) DD_SURF_HOOKS(2, 1) DD_SURF_HOOKS(4, 2) DD_SURF_HOOKS(7, 3)
 static void* g_dd_blt_mine[4] = { (void*)dd_blt1, (void*)dd_blt2, (void*)dd_blt4, (void*)dd_blt7 };
 static void* g_dd_flip_mine[4] = { (void*)dd_flip1, (void*)dd_flip2, (void*)dd_flip4, (void*)dd_flip7 };
+/* The primary under another of its interfaces is the primary too: SexyApp
+ * (PopCap's framework) makes it through IDirectDraw7 and blits through the
+ * IDirectDrawSurface it queries from it, whose vtable is another one. So the
+ * primary's QueryInterface is hooked, and a surface interface it hands out
+ * gets the Blt and Flip hooks of its own version. IDirectDrawSurface3 shares
+ * IDirectDrawSurface2's slot (the same desc size and slots). */
+static const GUID g_dds_iid[5] = {
+    { 0x6c14db81, 0xa733, 0x11ce, { 0xa5, 0x21, 0x00, 0x20, 0xaf, 0x0b, 0xe5, 0x60 } },   /* IDirectDrawSurface */
+    { 0x57805885, 0x6eec, 0x11cf, { 0x94, 0x41, 0xa8, 0x23, 0x03, 0xc1, 0x0e, 0x27 } },   /* IDirectDrawSurface2 */
+    { 0xda044e00, 0x69b2, 0x11d0, { 0xa1, 0xd5, 0x00, 0xaa, 0x00, 0xb8, 0xdf, 0xbb } },   /* IDirectDrawSurface3 */
+    { 0x0b2b8630, 0xad35, 0x11d0, { 0x8e, 0xa6, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b } },   /* IDirectDrawSurface4 */
+    { 0x06675a80, 0x3b9b, 0x11d2, { 0xb9, 0x2f, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b } },   /* IDirectDrawSurface7 */
+};
+static const int g_dds_k[5] = { 0, 1, 1, 2, 3 };
+typedef HRESULT (WINAPI *dd_sqi_t)(void*, const GUID*, void**);
+static dd_sqi_t g_dd_sqi[4];
+static HRESULT WINAPI dd_sqi(int k, void* self, const GUID* riid, void** out) {
+    HRESULT hr = g_dd_sqi[k](self, riid, out);
+    for (int j = 0; hr >= 0 && out && *out && self == g_dd_primary[k] && j < 5; j++)
+        if (!memcmp(riid, &g_dds_iid[j], sizeof(GUID))) dd_prime(*out, g_dds_k[j]);
+    return hr;
+}
+static HRESULT WINAPI dd_sqi1(void* s, const GUID* r, void** o) { return dd_sqi(0, s, r, o); }
+static HRESULT WINAPI dd_sqi2(void* s, const GUID* r, void** o) { return dd_sqi(1, s, r, o); }
+static HRESULT WINAPI dd_sqi4(void* s, const GUID* r, void** o) { return dd_sqi(2, s, r, o); }
+static HRESULT WINAPI dd_sqi7(void* s, const GUID* r, void** o) { return dd_sqi(3, s, r, o); }
+static void* g_dd_sqi_mine[4] = { (void*)dd_sqi1, (void*)dd_sqi2, (void*)dd_sqi4, (void*)dd_sqi7 };
+static void dd_prime(void* surf, int k) {
+    g_dd_primary[k] = surf;
+    dd_patch(&(*(void***)surf)[0], g_dd_sqi_mine[k], (void**)&g_dd_sqi[k]);    /* QueryInterface */
+    dd_patch(&(*(void***)surf)[5], g_dd_blt_mine[k], (void**)&g_dd_blt[k]);    /* Blt */
+    dd_patch(&(*(void***)surf)[11], g_dd_flip_mine[k], (void**)&g_dd_flip[k]); /* Flip */
+}
 static HRESULT WINAPI dd_ident4(void* s, void* o, DWORD f) { return dd_ident(2, s, o, f); }
 static HRESULT WINAPI dd_ident7(void* s, void* o, DWORD f) { return dd_ident(3, s, o, f); }
 static HRESULT WINAPI dd_surf1(void* s, void* d, void** o, void* u) { return dd_surf(0, s, d, o, u); }
@@ -2254,6 +2292,14 @@ int native32_headless(void) {
     CloseHandle(pi.hProcess);
     CloseDesktop(desk);
     return (int)rc;
+}
+
+uint32_t native32_shim_va(const char* name) {
+    if ((uintptr_t)name < 0x10000) return 0;          /* an ordinal: no name to match */
+    for (int i = 0; i < g_nshims; i++)
+        if (!strchr(g_shims[i].name, '!') && !strchr(g_shims[i].name, '#') && !strcmp(g_shims[i].name, name))
+            return g_shims[i].va;
+    return 0;
 }
 
 /* A built-in shim by name ("RtlUnwind"): for native32_replace. */

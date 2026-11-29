@@ -176,6 +176,11 @@ unsigned long native32_wait(void *h, unsigned long ms);   /* DWORD/HANDLE: no wi
 void native32_replace(uint32_t va, recomp_func_t fn);
 void native32_mute_winmm(void);   /* PCRECOMP_MUTE: a lifted winmm opens no device */
 recomp_func_t native32_shim(const char* name);
+/* The VA a plain-named import `name` is bound to when a shim (the host's or a
+ * built-in) takes it, or 0. GetProcAddress hands the guest the same, so a
+ * game that finds DirectDrawCreateEx at run time gets native32's DirectDraw
+ * as an importer does (modules32.c, codepage.c). Valid after native32_bind. */
+uint32_t native32_shim_va(const char* name);
 
 /* Name for a native address ("kernel32.dll!CreateFileA"), or NULL. */
 const char* native32_name(uint32_t va);
@@ -256,6 +261,10 @@ extern uint32_t native32_fs_mirror_lo, native32_fs_mirror_hi;   /* vb6rt.c sets 
  * recordings under native32_headless, where a GDI copy of the window is
  * black. Runs on the guest's thread, inside its present. */
 void native32_on_present(void (*cb)(void* surface, int version));
+/* The same blit to the primary, for a host that shows the frame itself (the
+ * presenter's present_show): non-zero from cb and the blit is not made.
+ * After native32_on_present's callback, on the guest's thread. */
+void native32_on_present_take(int (*cb)(void* surface, int version));
 
 /* Synthetic DirectInput (dinput32.c): every system mouse and keyboard the
  * guest creates reads its state from these calls instead of the hardware, so
