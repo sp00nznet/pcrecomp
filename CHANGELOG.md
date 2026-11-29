@@ -12,7 +12,7 @@ versions follow [SemVer](https://semver.org/).
   them at the window's size (or offscreen), with the game's 2D under and over them, the
   presenter's scalers, anisotropic filtering, MSAA and Hor+ (a 3D wider than the 4:3 picture).
   Textures are freed with their surfaces. `gpu3d_selftest` has 21 offscreen checks. Opt-in:
-  `pcrecomp_gpu3d(<target>)`. Pilot: MechWarrior 2, 3-4 fps in software to 50-56 at 1920x1080
+  `pcrecomp_gpu3d(<target>)`. Pilot: MechWarrior 2, 3-4 fps in software to about 50 at 1920x1080, Hor+
   (#223).
 - `tools/le/ail32.py`: a Miles AIL/32 sound driver (a one-object LX "DLL") laid out at a base
   as the API's `DLL_load` lays it out, with its entries (the API's function table and the
