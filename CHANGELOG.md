@@ -881,6 +881,9 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- cmake: the generated C is compiled with `-fwrapv` under clang (`/clang:-fwrapv` for clang-cl)
+  and gcc, so signed arithmetic wraps as the CPU's does; optimised (`PCRECOMP_GEN_OPT`), clang
+  had folded overflowing adds away and Peggle's alpha blends came out posterized (#229).
 - native32: DirectDraw reached as PopCap's SexyApp reaches it. `GetProcAddress` answers with the
   shim an import of that name gets (`native32_shim_va`), so a game that loads ddraw.dll itself gets
   native32's DirectDraw; a surface interface queried from the primary is the primary too (SexyApp
