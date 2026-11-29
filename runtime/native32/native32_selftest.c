@@ -360,6 +360,42 @@ int main(void) {
         native32_set_codepage(0);
     }
 
+    /* The palette device: 8 bits with a palette, the static colours, and a
+     * realized identity palette's animation in the system palette. */
+    {
+        uint32_t codepage_func(const char* name);
+        native32_palette_device();
+        typedef int (WINAPI *caps_t)(HDC, int);
+        typedef UINT (WINAPI *sys_t)(HDC, UINT, UINT, LPPALETTEENTRY);
+        typedef UINT (WINAPI *real_t)(HDC);
+        typedef BOOL (WINAPI *anim_t)(HPALETTE, UINT, UINT, const PALETTEENTRY*);
+        caps_t caps = (caps_t)(uintptr_t)codepage_func("GetDeviceCaps");
+        sys_t sys = (sys_t)(uintptr_t)codepage_func("GetSystemPaletteEntries");
+        real_t real = (real_t)(uintptr_t)codepage_func("RealizePalette");
+        anim_t anim = (anim_t)(uintptr_t)codepage_func("AnimatePalette");
+        CHECK(caps && sys && real && anim);
+        if (caps && sys && real && anim) {
+            HDC dc = GetDC(NULL);
+            PALETTEENTRY pe[256];
+            struct { WORD ver, n; PALETTEENTRY e[256]; } lp = { 0x300, 256 };
+            CHECK(caps(dc, BITSPIXEL) == 8 && caps(dc, SIZEPALETTE) == 256 && (caps(dc, RASTERCAPS) & RC_PALETTE));
+            CHECK(sys(dc, 0, 256, pe) == 256 && pe[250].peGreen == 255 && pe[250].peRed == 0 && pe[7].peRed == 192);
+            for (int i = 10; i < 246; i++) lp.e[i].peRed = (BYTE)i, lp.e[i].peFlags = PC_RESERVED;
+            HPALETTE hp = CreatePalette((LOGPALETTE*)&lp), old = SelectPalette(dc, hp, FALSE);
+            real(dc);
+            CHECK(sys(dc, 100, 1, pe) == 1 && pe[0].peRed == 100);
+            PALETTEENTRY to = { 1, 2, 3, PC_RESERVED };
+            anim(hp, 100, 1, &to);
+            CHECK(sys(dc, 100, 1, pe) == 1 && pe[0].peRed == 1 && pe[0].peGreen == 2 && pe[0].peBlue == 3);
+            uint32_t xrgb[256];
+            native32_system_palette(xrgb);
+            CHECK(xrgb[100] == 0x010203 && xrgb[255] == 0xFFFFFF);
+            SelectPalette(dc, old, FALSE);
+            DeleteObject(hp);
+            ReleaseDC(NULL, dc);
+        }
+    }
+
     printf("native32 selftest: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
 }
