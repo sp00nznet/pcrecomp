@@ -263,8 +263,9 @@ extern uint32_t native32_fs_mirror_lo, native32_fs_mirror_hi;   /* vb6rt.c sets 
 void native32_on_present(void (*cb)(void* surface, int version));
 /* The same blit to the primary, for a host that shows the frame itself (the
  * presenter's present_show): non-zero from cb and the blit is not made.
+ * src_rect is the blit's source RECT, NULL for the whole surface.
  * After native32_on_present's callback, on the guest's thread. */
-void native32_on_present_take(int (*cb)(void* surface, int version));
+void native32_on_present_take(int (*cb)(void* surface, int version, const void* src_rect));
 
 /* Synthetic DirectInput (dinput32.c): every system mouse and keyboard the
  * guest creates reads its state from these calls instead of the hardware, so

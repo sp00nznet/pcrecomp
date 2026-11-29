@@ -1336,13 +1336,15 @@ static void (*g_present_cb)(void* surface, int version);
 void native32_on_present(void (*cb)(void* surface, int version)) { g_present_cb = cb; }
 /* native32_on_present_take: the host shows a windowed game's frame itself
  * (pcrecomp's presenter, present_show): a non-zero answer and the blit to the
- * primary is not made, so the game's DirectDraw never draws over the window. */
-static int (*g_present_take)(void* surface, int version);
-void native32_on_present_take(int (*cb)(void* surface, int version)) { g_present_take = cb; }
+ * primary is not made, so the game's DirectDraw never draws over the window.
+ * It gets the blit's source rectangle (NULL: all of it): a game that blits
+ * only what changed (SexyApp) leaves the rest of its back buffer stale. */
+static int (*g_present_take)(void* surface, int version, const void* src_rect);
+void native32_on_present_take(int (*cb)(void* surface, int version, const void* src_rect)) { g_present_take = cb; }
 static const int g_dd_surf_ver[4] = { 1, 1, 4, 7 };
 static HRESULT WINAPI dd_blt(int k, void* self, RECT* dr, void* src, RECT* sr, DWORD f, void* fx) {
     if (g_present_cb && src && self == g_dd_primary[k]) g_present_cb(src, g_dd_surf_ver[k]);
-    if (g_present_take && src && self == g_dd_primary[k] && g_present_take(src, g_dd_surf_ver[k])) return 0;
+    if (g_present_take && src && self == g_dd_primary[k] && g_present_take(src, g_dd_surf_ver[k], sr)) return 0;
     return g_dd_blt[k](self, dr, src, sr, f, fx);
 }
 static HRESULT WINAPI dd_flip(int k, void* self, void* to, DWORD f) {
