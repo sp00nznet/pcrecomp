@@ -264,7 +264,30 @@ void w16_fiber_switch(void *to) {
     w16_ctx_swap(&from->c, &((w16_fiber *)to)->c);
 }
 #else
-#error "no fibers for this host"
+/* Any other POSIX host (Linux): ucontext. */
+#include <ucontext.h>
+#ifndef W16_FIBER_STACK
+#define W16_FIBER_STACK (16u << 20)
+#endif
+typedef struct { ucontext_t c; void (*fn)(void *); void *arg; } w16_fiber;
+static w16_fiber g_main_fiber, *g_cur_fiber;
+static void fiber_entry(void) { g_cur_fiber->fn(g_cur_fiber->arg); abort(); }
+void *w16_fiber_self(void) { if (!g_cur_fiber) g_cur_fiber = &g_main_fiber; return g_cur_fiber; }
+void *w16_fiber_new(void (*fn)(void *), void *arg) {
+    w16_fiber *f = calloc(1, sizeof *f);
+    void *stack = malloc(W16_FIBER_STACK);
+    if (!f || !stack) host_stop("no memory for a task's stack", W16_FIBER_STACK);
+    f->fn = fn; f->arg = arg;
+    getcontext(&f->c);
+    f->c.uc_stack.ss_sp = stack; f->c.uc_stack.ss_size = W16_FIBER_STACK; f->c.uc_link = NULL;
+    makecontext(&f->c, fiber_entry, 0);
+    return f;
+}
+void w16_fiber_switch(void *to) {
+    w16_fiber *from = w16_fiber_self();
+    g_cur_fiber = to;
+    swapcontext(&from->c, &((w16_fiber *)to)->c);
+}
 #endif
 
 /* ---- DOS ---- */
@@ -297,6 +320,9 @@ static int host_path(uint32_t guest, char *out, size_t outn) {
         if (!strcmp(t, ".")) continue;
         if (!strcmp(t, "..")) { if (!n) return 0; n--; continue; }
         if (n == 64) return 0;
+#ifndef _WIN32
+        for (char *q = t; *q; q++) *q = (char)toupper((unsigned char)*q);   /* the root is upper case (setup) */
+#endif
         comp[n++] = t;
     }
     size_t o = (size_t)snprintf(out, outn, "%s", g_root);
