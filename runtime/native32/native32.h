@@ -56,6 +56,16 @@ void native32_redirect(const char* name, void* fn);
  * answer it (cmdline32.c). Call before native32_bind; uses 4 redirects. */
 void native32_set_command_line(const char* line);
 
+/* Answer the guest's GDI as a 256-colour palette display (palette8.c): the
+ * display's GetDeviceCaps say 8 bits with a palette, and
+ * GetSystemPaletteEntries, RealizePalette and AnimatePalette keep a system
+ * palette of the 20 static colours and the guest's realized palette. For a
+ * Win9x game that builds its colours from the system palette (Afterlife).
+ * Call before native32_bind; uses 5 redirects. native32_system_palette gives
+ * that palette as 0x00RRGGBB. */
+void native32_palette_device(void);
+void native32_system_palette(uint32_t out[256]);
+
 /* Serve the registry subtrees a .reg file names (regedit 4: [HKEY_...\path]
  * sections, "name"="text", dword:, hex:) from that file instead of the real
  * registry: the guest's RegOpenKey/RegCreateKey/RegQueryValueEx/RegSetValueEx

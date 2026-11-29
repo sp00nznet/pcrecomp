@@ -1501,6 +1501,9 @@ X87CRT(adj_fprem) X87CRT(adj_fprem1) X87CRT(adj_fptan) X87CRT(adj_fpatan)
 /* native32_set_command_line: the guest's argv, not the host's flags. */
 #include "cmdline32.c"
 
+/* native32_palette_device: the display as a 256-colour palette device. */
+#include "palette8.c"
+
 /* native32_registry: the guest's own registry subtrees, from a .reg file. */
 #include "reg32.c"
 

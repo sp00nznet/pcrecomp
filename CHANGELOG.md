@@ -11,6 +11,13 @@ versions follow [SemVer](https://semver.org/).
   2006-2008 games), statically: the inner PE32 after the `!popcapdrmprotect!` marker, unchanged, to
   the end of its sections or its signature. `--selftest`. Checked on the Steam Peggle Deluxe, Nights
   and Extreme: each game written out carries PopCap's valid Authenticode signature (#227).
+- native32: `native32_palette_device()`, the display as a 256-colour palette device for a Win9x
+  GDI game made for one. The display's `GetDeviceCaps` say 8 bits with a palette (20 reserved),
+  and `GetSystemPaletteEntries`, `RealizePalette`, `AnimatePalette` and `GetSystemPaletteUse`
+  keep a system palette of the 20 static colours and the guest's realized palette, animated in
+  place. `native32_system_palette()` hands it to a host that converts at present time, so palette
+  cycling moves on screen without a redraw. Opt-in (5 redirects); off by default. Pilot:
+  Afterlife (#228).
 - `runtime/gpu3d`: a DirectX 3-6 game's 3D on Direct3D 11. A title's Direct3D shim hands it
   `D3DTLVERTEX` triangles with the fixed-function state in Direct3D's own values, and it draws
   them at the window's size (or offscreen), with the game's 2D under and over them, the
