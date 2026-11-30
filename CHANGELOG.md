@@ -887,6 +887,12 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- native32: a primary surface made through `IDirectDraw2::CreateSurface` is primed as the
+  version 1 surface it is, so the `IDirectDrawSurface2` queried from it is hooked and its blits
+  reach `native32_on_present` and `native32_on_present_take`. Primed under the Surface2 slot, its
+  vtable (k=0's already, from Allegro 4's DirectX probe) kept the probe's surface as the primary,
+  and a game on Allegro's windowed DirectDraw (Adventure Game Studio 3.x: Dustbowl) never
+  showed a frame through the presenter (#232).
 - cmake: the generated C is compiled with `-fwrapv` under clang (`/clang:-fwrapv` for clang-cl)
   and gcc, so signed arithmetic wraps as the CPU's does; optimised (`PCRECOMP_GEN_OPT`), clang
   had folded overflowing adds away and Peggle's alpha blends came out posterized (#229).
