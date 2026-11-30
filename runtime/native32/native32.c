@@ -1499,6 +1499,9 @@ static void shim_DirectDrawCreateEx(void) { ddraw_create("DirectDrawCreateEx", 4
 /* _CxxThrowException: a guest throw is dispatched over the guest's own
  * frames (eh32.c), so the guest's catch blocks run. */
 void native32_shim_CxxThrowException(void);
+/* setjmp/longjmp over the guest's registers and its landing pads (eh32.c) */
+void native32_shim_setjmp(void);
+void native32_shim_longjmp(void);
 
 /* msvcrt helpers that take their arguments on the x87 stack (x87crt.c): the
  * bridge passes stack arguments only, and the lifted FPU stack is g_st. */
@@ -1555,6 +1558,8 @@ static native32_shim_t g_builtin[] = {
     { "DirectDrawCreateEx", shim_DirectDrawCreateEx },
     { "GetForegroundWindow", shim_GetForegroundWindow },
     { "_CxxThrowException", native32_shim_CxxThrowException },
+    { "_setjmp3", native32_shim_setjmp }, { "_setjmp", native32_shim_setjmp },
+    { "longjmp", native32_shim_longjmp },
     { "_ftol", native32_shim_ftol },
     { "_CIsqrt", native32_shim_CIsqrt }, { "_CIsin", native32_shim_CIsin },
     { "_CIcos", native32_shim_CIcos }, { "_CItan", native32_shim_CItan },

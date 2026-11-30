@@ -27,6 +27,9 @@ It does what the per-project drivers had grown, in one place:
     to 14.6k. Any other indirect jump keeps the label-everything fallback;
   - a direct branch or call to an address nothing catalogued is lifted too, in
     rounds, until no target is new.
+  - a call to msvcrt's setjmp (`_setjmp3`, `_setjmp`) puts the instruction
+    after it in the body's resume list, so the guest's longjmp can continue
+    there (native32 eh32.c; Unreal Tournament 2004's qhull, in Karma).
 
 Returns (stats dict, sorted entry VAs). The caller writes the dispatch table
 over all of its modules (one image or several, rebased: tools/pe/rebase.py).
@@ -37,6 +40,7 @@ import shutil
 import sys
 
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+from capstone.x86 import X86_OP_IMM, X86_OP_MEM
 import pefile
 
 from generate import (EXTENT_REACH, alias_stub, find_splits, true_extent,
@@ -129,6 +133,17 @@ def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=
                 out |= set(arms)
         return out
 
+    setjmps = {va for va, (_, n) in iat.items() if n in ('_setjmp3', '_setjmp', 'setjmp')}
+
+    def setjmp_call(i):
+        """`call [IAT]`, or `call thunk` where the thunk is `jmp [IAT]` (MSVC 7.1)."""
+        op = i.operands[0] if i.operands else None
+        if op is not None and op.type == X86_OP_IMM:
+            t = read(op.imm & 0xFFFFFFFF, 6) or b''
+            return t[:2] == bytes((0xFF, 0x25)) and int.from_bytes(t[2:], 'little') in setjmps
+        return (op is not None and op.type == X86_OP_MEM and not op.mem.base and not op.mem.index
+                and (op.mem.disp & 0xFFFFFFFF) in setjmps)
+
     st = {'lifted': 0, 'alias_stubs': 0, 'added': 0, 'errors': 0, 'no_terminator': 0,
           'catch': 0, 'unimplemented': {}}
     bodies, entries = {}, []
@@ -155,7 +170,17 @@ def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=
                 arms_out.update(ind - {i.address for i in insns})
             eh = eh_at.get(addr)
             st['catch'] += bool(eh)
-            body = (lift_function_linear(lifter, name, insns, leaders, addr, eh_resume=eh, eh_off=eh_off.get(addr),
+            off = eh_off.get(addr)
+            # A call to msvcrt's setjmp: the instruction after it is where the
+            # guest's longjmp resumes this body (native32 eh32.c). The pad
+            # needs its resume list, so a body with no exception frame gets
+            # one with off 1, which no guest handler's ebp ever matches.
+            sj = [i.address + i.size for i in insns if i.mnemonic == 'call' and setjmp_call(i)]
+            if sj:
+                eh = sorted(set(eh or ()) | set(sj))
+                off = 1 if off is None else off
+                st['setjmp'] = st.get('setjmp', 0) + len(sj)
+            body = (lift_function_linear(lifter, name, insns, leaders, addr, eh_resume=eh, eh_off=off,
                                          alias_entries=aliases, indirect_targets=ind) if insns
                     else 'void %s(void) { }\n' % name)
         except Exception as e:                      # noqa: BLE001 -- counted, not hidden
