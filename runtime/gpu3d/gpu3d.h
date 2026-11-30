@@ -65,6 +65,14 @@ typedef struct {
     uint32_t fogcolor;         /* FOGCOLOR, 0x00RRGGBB */
     int flat;                  /* SHADEMODE flat: a triangle's first vertex colours it */
     int cull;                  /* CULLMODE: 1 none, 2 clockwise, 3 counter-clockwise */
+    /* Stage 1 (Direct3D 6's second texture stage: a lightmap or a detail map
+     * over stage 0's result), in Direct3D 6's own values. op2 0 or
+     * D3DTOP_DISABLE (1): none. */
+    int op2, arg1_2, arg2_2;   /* D3DTSS_COLOROP (D3DTOP_*), COLORARG1, COLORARG2 (D3DTA_*, with modifiers) */
+    int aop2, aarg1_2, aarg2_2;   /* D3DTSS_ALPHAOP, ALPHAARG1, ALPHAARG2; aop2 0 or 1: stage 0's alpha */
+    gpu3d_tex* tex2;           /* stage 1's texture (NULL: D3DTA_TEXTURE is white) */
+    int linear2, clamp2;       /* its filter and addressing, as linear and clamp */
+    const float* uv2;          /* stage 1's coordinates: u, v for each vertex of the draw; NULL: the first set */
 } gpu3d_state;
 
 enum { GPU3D_SHARP, GPU3D_SMOOTH, GPU3D_CRT, GPU3D_NEAREST, GPU3D_INTEGER };   /* present's order */

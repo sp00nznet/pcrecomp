@@ -5,8 +5,9 @@
  * picture back: Gouraud colour, a texture through the game's nearest filter,
  * the colour key, alpha blending, vertex fog, flat shading, the 2D over the
  * 3D with its holes, 2D between two parts of the 3D (gpu3d_overlay), Hor+,
- * a texture made again for a new version, and the mouse's way back to the
- * game's coordinates.
+ * a texture made again for a new version, a second texture stage (a
+ * lightmap MODULATE2X over the base texture, with coordinates of its own),
+ * and the mouse's way back to the game's coordinates.
  *
  *   clang-cl /I. gpu3d_selftest.c gpu3d.c d3d11.lib dxgi.lib dxguid.lib user32.lib
  *   gpu3d_selftest [out.bmp]       (GPU3D_DRIVER=warp: on WARP)
@@ -179,6 +180,33 @@ int main(int argc, char** argv) {
         expect("overlay: over the 3D before it", 150, 150, 0xFFFFFF, 1);
         expect("overlay: its holes show the 3D before it", 75, 150, 0xFF0000, 1);
         expect("overlay: the 3D after it is over it", 275, 150, 0x00FF00, 1);
+    }
+
+    {   /* stage 1: a lightmap over the base texture, MODULATE2X, its own coordinates */
+        static const uint16_t grey4[4] = { 0x8410, 0x8410, 0x8410, 0x8410 };   /* 0.52 grey */
+        static const uint16_t lm[4] = { 0xFFFF, 0x0000, 0x8410, 0x8410 };     /* white, black / grey */
+        gpu3d_image gi = { grey4, 2, 2, 4, 16, 0xF800, 0x07E0, 0x001F, 0, NULL, 0, 0, 0 };
+        gpu3d_image li = gi;
+        li.bits = lm;
+        gpu3d_tex *base_t = NULL, *lm_t = NULL;
+        gpu3d_texture(&base_t, 1, &gi);
+        gpu3d_texture(&lm_t, 1, &li);
+        gpu3d_begin(NULL, -1);
+        gpu3d_state s5 = base();
+        s5.tex = base_t;
+        s5.op2 = 5, s5.arg1_2 = 2, s5.arg2_2 = 1;   /* D3DTOP_MODULATE2X: TEXTURE, CURRENT */
+        s5.tex2 = lm_t;
+        float uv2[8] = { 0, 0, 0.5f, 0, 0.5f, 1, 0, 1 };   /* the lightmap's left column only */
+        s5.uv2 = uv2;
+        rect(100, 100, 200, 200, 0xFFFFFFFFu, 0xFFFFFFFFu, 0, &s5);
+        s5.op2 = 1;                                  /* D3DTOP_DISABLE: the base alone */
+        rect(300, 100, 400, 200, 0xFFFFFFFFu, 0xFFFFFFFFu, 0, &s5);
+        gpu3d_present(NULL, -1);
+        expect("stage 1: lightmap white, 2X", 150, 125, 0xFFFFFF, 6);
+        expect("stage 1: lightmap grey, 2X", 150, 175, 0x878287, 3);
+        expect("stage 1 off: the base alone", 350, 150, 0x848484, 3);
+        gpu3d_texture_free(&base_t);
+        gpu3d_texture_free(&lm_t);
     }
 
     {   /* the mouse: a client point to the game's */
