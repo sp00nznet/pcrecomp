@@ -7,6 +7,9 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- lift32: `push reg; ret` of the dummy return address is a plain return, not a jump through it
+  (#231). MSVC's `__EH_epilog3` ends that way, and the missed jump zeroed eax, so every
+  `__EH_prolog3` function returned 0 (Sven Co-op's `std::locale::_Init`).
 - disasm32: an entry 16-aligned right after `int3` padding is kept like a call target, so a weak
   decode straddling it goes instead (#230). Sven Co-op's console command handlers, named only by
   `push offset`, were dropped and never lifted.
