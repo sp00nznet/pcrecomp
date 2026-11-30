@@ -300,6 +300,64 @@ void native32_shim_CxxThrowException(void) {
     real((void*)(uintptr_t)obj, (void*)(uintptr_t)info);
 }
 
+#ifndef EH32_STANDALONE
+/* msvcrt's setjmp and longjmp, imported. The real ones save and restore the
+ * host's registers at the bridge, so a guest longjmp landed in the host
+ * (Unreal Tournament 2004's Karma: qhull reports a degenerate hull with
+ * longjmp back to qh_new_qhull's setjmp, and the process faulted). These keep
+ * the guest's: setjmp stores its caller's ebx/esi/edi/ebp and the esp it
+ * returns with; longjmp puts them back and resumes the body that owns that
+ * esp (the newest landing pad entered above it) after its call to setjmp,
+ * through the landing
+ * pad the lifter gives every setjmp call site (tools/lift/drive32.py puts the
+ * site in the body's resume list). The buffer is the guest's own jmp_buf (16
+ * dwords); only these two read it.
+ * ponytail: one setjmp call site per function is told apart; a function with
+ * two resumes at the first. */
+static int is_setjmp_site(uint32_t va) {
+    static uint32_t sj[3];
+    uint32_t slot;
+    if (!sj[0]) sj[0] = native32_shim_va("_setjmp3"), sj[1] = native32_shim_va("_setjmp"),
+                sj[2] = native32_shim_va("setjmp");
+    if (MEM8(va - 6) == 0xFF && MEM8(va - 5) == 0x15) slot = MEM32(va - 4);   /* call dword ptr [slot] */
+    else if (MEM8(va - 5) == 0xE8) {                                          /* call thunk: jmp [slot] */
+        uint32_t t = va + MEM32(va - 4);
+        if (!native32_in_guest(t) || MEM8(t) != 0xFF || MEM8(t + 1) != 0x25) return 0;
+        slot = MEM32(t + 2);
+    } else return 0;
+    uint32_t target = native32_in_guest(slot) ? MEM32(slot) : 0;
+    return target && (target == sj[0] || target == sj[1] || target == sj[2]);
+}
+
+/* _setjmp3(jmp_buf, count, ...), _setjmp(jmp_buf): cdecl */
+void native32_shim_setjmp(void) {
+    uint32_t jb = MEM32(g_esp + 4);
+    MEM32(jb) = g_ebp, MEM32(jb + 4) = g_ebx, MEM32(jb + 8) = g_edi, MEM32(jb + 12) = g_esi;
+    MEM32(jb + 16) = g_esp + 4;                             /* esp once setjmp has returned */
+    MEM32(jb + 20) = g_cur_func;                            /* for the report: often the import thunk */
+    g_eax = 0;
+    g_esp += 4;
+}
+
+/* longjmp(jmp_buf, value): cdecl, never returns */
+void native32_shim_longjmp(void) {
+    uint32_t jb = MEM32(g_esp + 4), val = MEM32(g_esp + 8), esp = MEM32(jb + 16), func = MEM32(jb + 20);
+    recomp_ehframe_t* f = recomp_eh_owner(esp);
+    uint32_t resume = 0;
+    for (const uint32_t* r = f ? f->resume_at : NULL; r && *r && !resume; r++)
+        if (is_setjmp_site(*r)) resume = *r;
+    if (!resume) {
+        fprintf(stderr, "[longjmp] buffer 0x%08X (esp 0x%08X, sub_%08X): no lifted setjmp site to resume\n",
+                jb, esp, func);
+        TerminateProcess(GetCurrentProcess(), 3);
+    }
+    g_ebp = MEM32(jb), g_ebx = MEM32(jb + 4), g_edi = MEM32(jb + 8), g_esi = MEM32(jb + 12);
+    g_esp = esp;
+    g_eax = val ? val : 1;
+    recomp_eh_resume(f, resume);
+}
+#endif
+
 /* RaiseException(0xE06D7363, ...): a throw from a statically linked CRT's
  * _CxxThrowException. ExceptionInformation is {magic, object, ThrowInfo}.
  * Returns only if no guest frame catches it. */

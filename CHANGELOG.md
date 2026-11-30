@@ -929,6 +929,11 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- native32: guest setjmp/longjmp imported from msvcrt. drive32 gives each call to
+  `_setjmp3`/`_setjmp` (direct or through a `jmp [IAT]` thunk) a landing pad after it, and
+  native32's shims save and restore the guest's registers and resume the body that owns the saved
+  esp; the real ones saved the host's state and a guest longjmp faulted (UT2004's Karma: qhull's
+  error exit) (#242).
 - generate: a computed `jmp reg` into a run of one-byte copies (`and r, M; neg r; add r, imm;
   jmp r`, AMD's memcpy_amd, inlined as appMemcpy into every Unreal Engine 2 module) takes
   imm-0..imm-M as roots of the body; the run was never reached and every tail copy was an
