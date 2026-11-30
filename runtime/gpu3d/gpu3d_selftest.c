@@ -4,8 +4,9 @@
  * triangles with one piece of the fixed-function pipeline and reads the
  * picture back: Gouraud colour, a texture through the game's nearest filter,
  * the colour key, alpha blending, vertex fog, flat shading, the 2D over the
- * 3D with its holes, Hor+, a texture made again for a new version, and the
- * mouse's way back to the game's coordinates.
+ * 3D with its holes, 2D between two parts of the 3D (gpu3d_overlay), Hor+,
+ * a texture made again for a new version, and the mouse's way back to the
+ * game's coordinates.
  *
  *   clang-cl /I. gpu3d_selftest.c gpu3d.c d3d11.lib dxgi.lib dxguid.lib user32.lib
  *   gpu3d_selftest [out.bmp]       (GPU3D_DRIVER=warp: on WARP)
@@ -163,6 +164,22 @@ int main(int argc, char** argv) {
     gpu3d_present(NULL, -1);
     expect("under: the 2D before the 3D", 100, 100, 0x848484, 3);
     expect("under: its key is black", 320, 240, 0x000000, 1);
+
+    {   /* 2D between two parts of the 3D: over what came before, under what comes after */
+        static uint16_t mid[640 * 480];
+        for (int i = 0; i < 640 * 480; i++) mid[i] = 0x0001;
+        for (int y = 100; y < 200; y++) for (int x = 100; x < 300; x++) mid[y * 640 + x] = 0xFFFF;
+        gpu3d_image mi = { mid, 640, 480, 1280, 16, 0xF800, 0x07E0, 0x001F, 0, NULL, 0, 0, 0 };
+        gpu3d_begin(NULL, -1);
+        gpu3d_state s4 = base();
+        rect(50, 100, 350, 200, 0xFFFF0000u, 0xFFFF0000u, 0, &s4);   /* red, under all of it */
+        gpu3d_overlay(&mi, 0x0001);
+        rect(250, 100, 350, 200, 0xFF00FF00u, 0xFF00FF00u, 0, &s4);  /* green, after it */
+        gpu3d_present(NULL, -1);
+        expect("overlay: over the 3D before it", 150, 150, 0xFFFFFF, 1);
+        expect("overlay: its holes show the 3D before it", 75, 150, 0xFF0000, 1);
+        expect("overlay: the 3D after it is over it", 275, 150, 0x00FF00, 1);
+    }
 
     {   /* the mouse: a client point to the game's */
         int x = LEFT + 320, y = 240, x2 = 5, y2 = 240;

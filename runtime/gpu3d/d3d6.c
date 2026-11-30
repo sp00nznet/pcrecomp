@@ -1,0 +1,908 @@
+/*
+ * d3d6.c - Direct3D 6 on gpu3d, over the real DirectDraw (d3d6.h).
+ *
+ * Patched in DirectDraw's own vtables, as native32's DirectDraw fixes are
+ * (each slot remembers what it replaced and calls it, so the two layers
+ * chain in either order):
+ *
+ *   IDirectDraw, IDirectDraw4   QueryInterface: IDirect3D3 is d3d6's
+ *   IDirectDraw4                CreateSurface: a surface without a format gets 5-6-5;
+ *                               the primary is noted; the surface vtable hooked
+ *   IDirectDrawSurface4         QueryInterface: which surface an
+ *                               IDirect3DTexture2 is; Blt, BltFast, GetDC and
+ *                               Lock: the 2D into the back buffer, a new
+ *                               version of a texture, and the present (a blit
+ *                               of the back buffer to the primary)
+ *   IDirectDrawPalette          SetEntries: 8-bit textures made again
+ *
+ * IDirect3D3 wraps the real one: the devices enumerated and their caps are
+ * Windows', and a real RGB device is made once on the render target to list
+ * its texture formats, so the game picks what it picked before. CreateDevice
+ * then makes d3d6's device, whatever device was asked for. What it draws:
+ * DrawPrimitive and DrawIndexedPrimitive of pre-transformed vertices
+ * (D3DFVF_XYZRHW, any colours, one texture coordinate set used) as lists,
+ * strips and fans, with stage 0's texture. Table fog is made vertex fog,
+ * from w. What it does not answer logs once (g_d3d6.log or D3D6_LOG=1) and
+ * fails.
+ *
+ * ponytail: one device and one back buffer at a time (the games of the day
+ * had one); objects are never freed; textures are found by surface address
+ * in a fixed table (64K surfaces), and a GPU copy is dropped when a new
+ * surface is made at its address rather than when the old one is released.
+ */
+#define WIN32_LEAN_AND_MEAN
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#define DIRECT3D_VERSION 0x0600
+#include <windows.h>
+#include <ddraw.h>
+#include <d3d.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "gpu3d.h"
+#include "d3d6.h"
+
+d3d6_settings g_d3d6 = { 1, 1.0f, 0, 0, 0, 1, NULL, 0, 0 };
+
+#define KEY 0x0001   /* the 2D's holes, in the back buffer's 5-6-5 */
+
+static void lg(const char* what) {
+    static const char* told[64];
+    static int n;
+    static int env = -1;
+    if (env < 0) env = getenv("D3D6_LOG") != NULL;
+    if (!g_d3d6.log && !env) return;
+    for (int i = 0; i < n; i++) if (told[i] == what) return;
+    if (n < 64) told[n++] = what;
+    fprintf(stderr, "[d3d6] %s\n", what);
+}
+#define UNANSWERED(name) do { lg("not answered: " name); } while (0)
+
+/* A vtable slot hooked. Windows' compatibility shims give some objects
+ * vtables of their own, and hook a slot again over ours (CreateSurface on a
+ * QueryInterface, say), so each hook keeps, per vtable, what the slot held
+ * when it last went in (`real`) and what it held the first time (`first`),
+ * and goes in again whenever it finds another function there. A shim that
+ * calls on to us would then call us again from inside ourselves: one level
+ * down, a hook calls `first`, so the chain ends. */
+enum { K_SQI, K_BLT, K_FAST, K_GETDC, K_LOCK, K_SETENT, K_DDQI1, K_DDQI4, K_CS4, K_EDM, NK };
+static struct { void** vt; void* real; void* first; } g_hooked[NK][16];
+static __declspec(thread) int t_depth[NK];
+static void hook(int k, void* obj, int idx, void* mine) {
+    void** vt = *(void***)obj;
+    DWORD old;
+    int i;
+    if (vt[idx] == mine) return;
+    for (i = 0; i < 16 && g_hooked[k][i].vt && g_hooked[k][i].vt != vt; i++) ;
+    if (i == 16 || !VirtualProtect(&vt[idx], sizeof(void*), PAGE_READWRITE, &old)) return;
+    if (!g_hooked[k][i].vt) g_hooked[k][i].vt = vt, g_hooked[k][i].first = vt[idx];
+    g_hooked[k][i].real = vt[idx];
+    vt[idx] = mine;
+    VirtualProtect(&vt[idx], sizeof(void*), old, &old);
+}
+static void* real_of(int k, const void* obj) {
+    void** vt = *(void** const*)obj;
+    int i;
+    for (i = 0; i < 16 && g_hooked[k][i].vt && g_hooked[k][i].vt != vt; i++) ;
+    if (i == 16 || !g_hooked[k][i].vt) i = 0;   /* a vtable copied from a hooked one */
+    return t_depth[k] ? g_hooked[k][i].first : g_hooked[k][i].real;
+}
+/* A hook's call on: the function found first, then this thread one level down. */
+static __declspec(thread) void* t_fn[NK];
+static __declspec(thread) HRESULT t_hr[NK];
+#define CALL(k, type, self, ...)     (t_fn[k] = real_of(k, self), t_depth[k]++, t_hr[k] = ((type)t_fn[k])(self, __VA_ARGS__), t_depth[k]--, t_hr[k])
+
+/* ---- surfaces: versions, GPU copies, which texture is which ------------- */
+
+#define NSURF 65536   /* a power of two */
+typedef struct { const void* key; uint32_t ver, built; gpu3d_tex* tex; const void* surf; } slot_t;
+static slot_t g_surf[NSURF];   /* by IDirectDrawSurface4: its version and GPU copy */
+static slot_t g_tex2[NSURF];   /* by IDirect3DTexture2: its surface */
+static uint32_t g_gen, g_pal_epoch;
+
+static slot_t* find(slot_t* t, const void* key) {
+    uint32_t h = (uint32_t)((uintptr_t)key >> 3) * 2654435761u;
+    for (int i = 0; i < NSURF; i++) {
+        slot_t* s = &t[(h + i) & (NSURF - 1)];
+        if (s->key == key) return s;
+        if (!s->key) { s->key = key; return s; }
+    }
+    return &t[0];   /* full: share the first; ponytail: 64K surfaces is past any game of the day */
+}
+
+d3d6_counts g_d3d6_counts;
+static LARGE_INTEGER g_qpf;
+static int64_t now_us(void) {
+    LARGE_INTEGER t;
+    if (!g_qpf.QuadPart) QueryPerformanceFrequency(&g_qpf);
+    QueryPerformanceCounter(&t);
+    return t.QuadPart * 1000000 / g_qpf.QuadPart;
+}
+
+static IDirectDrawSurface4* g_target;   /* the device's render target, the back buffer */
+static IDirectDrawSurface4* g_primary;
+static int g_began, g_dirty;            /* the frame's 3D began; 2D drawn into the target since */
+static long g_frames;
+static HWND g_hwnd;
+
+typedef HRESULT (WINAPI *sqi_t)(IDirectDrawSurface4*, REFIID, void**);
+typedef HRESULT (WINAPI *blt_t)(IDirectDrawSurface4*, LPRECT, IDirectDrawSurface4*, LPRECT, DWORD, LPDDBLTFX);
+typedef HRESULT (WINAPI *fast_t)(IDirectDrawSurface4*, DWORD, DWORD, IDirectDrawSurface4*, LPRECT, DWORD);
+typedef HRESULT (WINAPI *getdc_t)(IDirectDrawSurface4*, HDC*);
+typedef HRESULT (WINAPI *lock_t)(IDirectDrawSurface4*, LPRECT, LPDDSURFACEDESC2, DWORD, HANDLE);
+typedef HRESULT (WINAPI *setent_t)(IDirectDrawPalette*, DWORD, DWORD, DWORD, LPPALETTEENTRY);
+#define r_sqi(s, ...) CALL(K_SQI, sqi_t, s, __VA_ARGS__)
+#define r_blt(s, ...) CALL(K_BLT, blt_t, s, __VA_ARGS__)
+#define r_fast(s, ...) CALL(K_FAST, fast_t, s, __VA_ARGS__)
+#define r_getdc(s, ...) CALL(K_GETDC, getdc_t, s, __VA_ARGS__)
+#define r_lock(s, ...) CALL(K_LOCK, lock_t, s, __VA_ARGS__)
+#define r_setent(p, ...) CALL(K_SETENT, setent_t, p, __VA_ARGS__)
+
+static void touched(IDirectDrawSurface4* s) {
+    if (s == g_target) g_dirty = 1;
+    else if (s) find(g_surf, s)->ver = ++g_gen;
+}
+
+/* A surface as gpu3d sees it, locked (unlock it after); a texture's palette
+ * and colour key go in too. */
+static int image_of(IDirectDrawSurface4* s, gpu3d_image* img, uint32_t* pal) {
+    DDSURFACEDESC2 d;
+    memset(&d, 0, sizeof d);
+    d.dwSize = sizeof d;
+    if (r_lock(s, NULL, &d, DDLOCK_WAIT | DDLOCK_READONLY | DDLOCK_NOSYSLOCK, NULL) < 0) return 0;
+    memset(img, 0, sizeof *img);
+    img->bits = d.lpSurface;
+    img->w = (int)d.dwWidth, img->h = (int)d.dwHeight, img->pitch = (int)d.lPitch;
+    img->bpp = (int)d.ddpfPixelFormat.dwRGBBitCount;
+    img->rmask = d.ddpfPixelFormat.dwRBitMask, img->gmask = d.ddpfPixelFormat.dwGBitMask;
+    img->bmask = d.ddpfPixelFormat.dwBBitMask;
+    img->amask = d.ddpfPixelFormat.dwFlags & DDPF_ALPHAPIXELS ? d.ddpfPixelFormat.dwRGBAlphaBitMask : 0;
+    if (pal && d.ddpfPixelFormat.dwFlags & DDPF_PALETTEINDEXED8) {
+        IDirectDrawPalette* p = NULL;
+        PALETTEENTRY e[256];
+        img->bpp = 8;
+        if (s->lpVtbl->GetPalette(s, &p) >= 0 && p) {
+            if (p->lpVtbl->GetEntries(p, 0, 0, 256, e) >= 0) {
+                for (int i = 0; i < 256; i++) pal[i] = (uint32_t)e[i].peRed << 16 | e[i].peGreen << 8 | e[i].peBlue;
+                img->pal = pal;
+            }
+            p->lpVtbl->Release(p);
+        }
+    }
+    DDCOLORKEY ck;
+    if (pal && s->lpVtbl->GetColorKey(s, DDCKEY_SRCBLT, &ck) >= 0)
+        img->keyed = 1, img->key_lo = ck.dwColorSpaceLowValue, img->key_hi = ck.dwColorSpaceHighValue;
+    return 1;
+}
+
+static gpu3d_tex* texture_of(IDirect3DTexture2* t) {
+    if (!t) return NULL;
+    slot_t* m = find(g_tex2, t);
+    if (!m->surf) {   /* made before d3d6 was there: ask it */
+        IDirectDrawSurface4* s = NULL;
+        if (t->lpVtbl->QueryInterface(t, &IID_IDirectDrawSurface4, (void**)&s) >= 0 && s) {
+            m->surf = s;
+            s->lpVtbl->Release(s);
+        }
+    }
+    if (!m->surf) return NULL;
+    slot_t* e = find(g_surf, m->surf);
+    IDirectDrawSurface4* s = (IDirectDrawSurface4*)m->surf;
+    uint32_t v = e->ver * 31u + g_pal_epoch;
+    gpu3d_image img;
+    static uint32_t pal[256];
+    if (e->tex && e->built == v) return e->tex;   /* this version is on the GPU */
+    if (!image_of(s, &img, pal)) return e->tex;
+    gpu3d_texture(&e->tex, v, &img);
+    g_d3d6_counts.uploads++;
+    s->lpVtbl->Unlock(s, NULL);
+    e->built = v;
+    return e->tex;
+}
+
+/* ---- the frame: the 2D into the 3D, in order, and the present ----------- */
+
+static void key_fill(void) {
+    DDBLTFX fx;
+    memset(&fx, 0, sizeof fx);
+    fx.dwSize = sizeof fx;
+    fx.dwFillColor = KEY;
+    r_blt(g_target, NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fx);
+}
+
+static void view(void) {
+    DDSURFACEDESC2 d;
+    memset(&d, 0, sizeof d);
+    d.dwSize = sizeof d;
+    if (g_target && g_target->lpVtbl->GetSurfaceDesc(g_target, &d) >= 0)
+        gpu3d_view((int)d.dwWidth, (int)d.dwHeight, g_d3d6.wide);
+}
+
+static int open_gpu(void) {
+    if (gpu3d_ready()) return 1;
+    static int tried;
+    if (tried) return 0;
+    IDirectDrawClipper* c = NULL;   /* the game's window: its primary's clipper's */
+    if (g_primary && g_primary->lpVtbl->GetClipper(g_primary, &c) >= 0 && c) {
+        c->lpVtbl->GetHWnd(c, &g_hwnd);
+        c->lpVtbl->Release(c);
+    }
+    if (!g_hwnd) g_hwnd = (HWND)g_d3d6.hwnd;
+    if (g_d3d6.offscreen_w > 0) return tried = 1, gpu3d_open(NULL, g_d3d6.offscreen_w, g_d3d6.offscreen_h);
+    if (!g_hwnd) return 0;   /* not yet: the title may name it at a later present */
+    return tried = 1, gpu3d_open(g_hwnd, 0, 0);
+}
+
+/* Before any 3D: the 2D drawn since the last 3D goes in as a layer (the first
+ * of a frame: its under layer), and the back buffer becomes holes. */
+static int frame_3d(void) {
+    if (!g_target || !open_gpu()) return 0;
+    if (!g_began || g_dirty) {
+        gpu3d_image img;
+        if (!g_began) view();
+        if (g_dirty && image_of(g_target, &img, NULL)) {
+            gpu3d_overlay(&img, KEY);
+            g_d3d6_counts.layers++;
+            g_target->lpVtbl->Unlock(g_target, NULL);
+        } else if (!g_began) {
+            gpu3d_begin(NULL, -1);
+        }
+        key_fill();
+        g_began = 1, g_dirty = 0;
+    }
+    return 1;
+}
+
+static volatile LONG g_resized;
+void d3d6_resized(void) { InterlockedExchange(&g_resized, 1); }
+
+static int present(IDirectDrawSurface4* src) {
+    gpu3d_image img;
+    int64_t t0 = now_us();
+    if (!open_gpu()) return 0;
+    if (InterlockedExchange(&g_resized, 0)) gpu3d_resize();
+    if (!g_began) view();
+    if (!image_of(src, &img, NULL)) return 0;
+    gpu3d_present(&img, g_began ? KEY : -1);
+    src->lpVtbl->Unlock(src, NULL);
+    g_began = g_dirty = 0;
+    g_frames++;
+    g_d3d6_counts.frames++;
+    g_d3d6_counts.us += now_us() - t0;
+    return 1;
+}
+
+static HRESULT WINAPI h_sqi(IDirectDrawSurface4* s, REFIID r, void** out) {
+    HRESULT hr = r_sqi(s, r, out);
+    if (hr >= 0 && out && *out && (!memcmp(r, &IID_IDirect3DTexture2, sizeof(GUID)) ||
+                                   !memcmp(r, &IID_IDirect3DTexture, sizeof(GUID))))
+        find(g_tex2, *out)->surf = s;
+    return hr;
+}
+static HRESULT WINAPI h_blt(IDirectDrawSurface4* s, LPRECT dr, IDirectDrawSurface4* src, LPRECT sr, DWORD f, LPDDBLTFX fx) {
+    if (s == g_primary && g_primary && src && present(src)) return DD_OK;
+    touched(s);
+    int64_t t0 = now_us();
+    HRESULT hr = r_blt(s, dr, src, sr, f, fx);
+    g_d3d6_counts.blits++, g_d3d6_counts.blit_us += now_us() - t0;
+    return hr;
+}
+static HRESULT WINAPI h_fast(IDirectDrawSurface4* s, DWORD x, DWORD y, IDirectDrawSurface4* src, LPRECT sr, DWORD f) {
+    if (s == g_primary && g_primary && src && present(src)) return DD_OK;
+    touched(s);
+    int64_t t0 = now_us();
+    HRESULT hr = r_fast(s, x, y, src, sr, f);
+    g_d3d6_counts.blits++, g_d3d6_counts.blit_us += now_us() - t0;
+    return hr;
+}
+static HRESULT WINAPI h_getdc(IDirectDrawSurface4* s, HDC* dc) { touched(s); return r_getdc(s, dc); }
+static HRESULT WINAPI h_lock(IDirectDrawSurface4* s, LPRECT r, LPDDSURFACEDESC2 d, DWORD f, HANDLE h) {
+    if (!(f & DDLOCK_READONLY)) touched(s);
+    return r_lock(s, r, d, f, h);
+}
+static HRESULT WINAPI h_setent(IDirectDrawPalette* p, DWORD f, DWORD start, DWORD n, LPPALETTEENTRY e) {
+    g_pal_epoch++;
+    return r_setent(p, f, start, n, e);
+}
+
+static void hook_surface(IDirectDrawSurface4* s) {
+    hook(K_SQI, s, 0, (void*)h_sqi);
+    hook(K_BLT, s, 5, (void*)h_blt);
+    hook(K_FAST, s, 7, (void*)h_fast);
+    hook(K_GETDC, s, 17, (void*)h_getdc);
+    hook(K_LOCK, s, 25, (void*)h_lock);
+}
+
+/* ---- IDirect3DMaterial3 ---- */
+typedef struct { const IDirect3DMaterial3Vtbl* vt; LONG refs; D3DMATERIAL m; DWORD handle; } mat_t;
+static mat_t* g_mats[256];
+static int g_nmats;
+static HRESULT WINAPI m_qi(mat_t* o, REFIID r, void** out) { (void)o; (void)r; *out = NULL; return E_NOINTERFACE; }
+static ULONG WINAPI m_addref(mat_t* o) { return ++o->refs; }
+static ULONG WINAPI m_release(mat_t* o) { return o->refs > 0 ? --o->refs : 0; }
+static HRESULT WINAPI m_set(mat_t* o, LPD3DMATERIAL m) { if (m) o->m = *m; return D3D_OK; }
+static HRESULT WINAPI m_get(mat_t* o, LPD3DMATERIAL m) { if (m) *m = o->m; return D3D_OK; }
+static HRESULT WINAPI m_handle(mat_t* o, LPDIRECT3DDEVICE3 d, LPD3DMATERIALHANDLE h) { (void)d; *h = o->handle; return D3D_OK; }
+static IDirect3DMaterial3Vtbl g_mat_vt;
+static uint32_t mat_rgb(DWORD h) {
+    if (!h || h > (DWORD)g_nmats) return 0;
+    D3DCOLORVALUE c = g_mats[h - 1]->m.diffuse;
+#define C8(v) ((uint32_t)((v) <= 0 ? 0 : (v) >= 1 ? 255 : (v) * 255.0f + 0.5f))
+    return C8(c.r) << 16 | C8(c.g) << 8 | C8(c.b);
+}
+
+/* ---- IDirect3DViewport3 ---- */
+typedef struct { const IDirect3DViewport3Vtbl* vt; LONG refs; D3DVIEWPORT2 v; DWORD bg; } vp_t;
+static IDirect3DViewport3Vtbl g_vp_vt;
+static HRESULT WINAPI v_qi(vp_t* o, REFIID r, void** out) {
+    if (!memcmp(r, &IID_IDirect3DViewport3, sizeof(GUID))) { o->refs++; *out = o; return D3D_OK; }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG WINAPI v_addref(vp_t* o) { return ++o->refs; }
+static ULONG WINAPI v_release(vp_t* o) { return o->refs > 0 ? --o->refs : 0; }
+static HRESULT WINAPI v_init(vp_t* o, LPDIRECT3D d) { (void)o; (void)d; return D3D_OK; }
+static HRESULT WINAPI v_getvp(vp_t* o, LPD3DVIEWPORT p) {
+    p->dwX = o->v.dwX, p->dwY = o->v.dwY, p->dwWidth = o->v.dwWidth, p->dwHeight = o->v.dwHeight;
+    p->dvMinZ = o->v.dvMinZ, p->dvMaxZ = o->v.dvMaxZ;
+    return D3D_OK;
+}
+static HRESULT WINAPI v_setvp(vp_t* o, LPD3DVIEWPORT p) {
+    o->v.dwX = p->dwX, o->v.dwY = p->dwY, o->v.dwWidth = p->dwWidth, o->v.dwHeight = p->dwHeight;
+    o->v.dvMinZ = p->dvMinZ, o->v.dvMaxZ = p->dvMaxZ;
+    return D3D_OK;
+}
+static HRESULT WINAPI v_xform(vp_t* o, DWORD n, LPD3DTRANSFORMDATA d, DWORD f, LPDWORD c) {
+    (void)o; (void)n; (void)d; (void)f; (void)c; UNANSWERED("Viewport::TransformVertices"); return DDERR_UNSUPPORTED;
+}
+static HRESULT WINAPI v_light(vp_t* o, DWORD n, LPD3DLIGHTDATA d) { (void)o; (void)n; (void)d; return DDERR_UNSUPPORTED; }
+static HRESULT WINAPI v_setbg(vp_t* o, D3DMATERIALHANDLE h) { o->bg = h; return D3D_OK; }
+static HRESULT WINAPI v_getbg(vp_t* o, LPD3DMATERIALHANDLE h, LPBOOL valid) { *h = o->bg; if (valid) *valid = o->bg != 0; return D3D_OK; }
+static HRESULT WINAPI v_setbgd(vp_t* o, LPDIRECTDRAWSURFACE s) { (void)o; (void)s; UNANSWERED("Viewport::SetBackgroundDepth"); return D3D_OK; }
+static HRESULT WINAPI v_getbgd(vp_t* o, LPDIRECTDRAWSURFACE* s, LPBOOL valid) { (void)o; *s = NULL; if (valid) *valid = 0; return D3D_OK; }
+static void clear(vp_t* o, DWORD n, LPD3DRECT r, DWORD f, uint32_t rgb, float z) {
+    if (!frame_3d()) return;
+    for (DWORD i = 0; i < n; i++)
+        gpu3d_clear(r[i].x1, r[i].y1, r[i].x2, r[i].y2, (f & D3DCLEAR_TARGET) != 0, rgb, (f & D3DCLEAR_ZBUFFER) != 0, z);
+    (void)o;
+}
+static HRESULT WINAPI v_clear(vp_t* o, DWORD n, LPD3DRECT r, DWORD f) { clear(o, n, r, f, mat_rgb(o->bg), 1.0f); return D3D_OK; }
+static HRESULT WINAPI v_addlight(vp_t* o, LPDIRECT3DLIGHT l) { (void)o; (void)l; return D3D_OK; }
+static HRESULT WINAPI v_dellight(vp_t* o, LPDIRECT3DLIGHT l) { (void)o; (void)l; return D3D_OK; }
+static HRESULT WINAPI v_nextlight(vp_t* o, LPDIRECT3DLIGHT l, LPDIRECT3DLIGHT* n, DWORD f) {
+    (void)o; (void)l; (void)f; *n = NULL; return DDERR_UNSUPPORTED;
+}
+static HRESULT WINAPI v_getvp2(vp_t* o, LPD3DVIEWPORT2 p) { DWORD sz = p->dwSize; *p = o->v; p->dwSize = sz; return D3D_OK; }
+static HRESULT WINAPI v_setvp2(vp_t* o, LPD3DVIEWPORT2 p) { o->v = *p; return D3D_OK; }
+static HRESULT WINAPI v_setbgd2(vp_t* o, LPDIRECTDRAWSURFACE4 s) { (void)o; (void)s; UNANSWERED("Viewport::SetBackgroundDepth2"); return D3D_OK; }
+static HRESULT WINAPI v_getbgd2(vp_t* o, LPDIRECTDRAWSURFACE4* s, LPBOOL valid) { (void)o; *s = NULL; if (valid) *valid = 0; return D3D_OK; }
+static HRESULT WINAPI v_clear2(vp_t* o, DWORD n, LPD3DRECT r, DWORD f, D3DCOLOR c, D3DVALUE z, DWORD st) {
+    (void)st;
+    clear(o, n, r, f, c & 0xFFFFFF, z);
+    return D3D_OK;
+}
+
+/* ---- IDirect3DDevice3 ---- */
+typedef struct {
+    const IDirect3DDevice3Vtbl* vt;
+    LONG refs;
+    GUID guid;
+    vp_t* vp;
+    DWORD rs[256];
+    DWORD tss[2][32];
+    IDirect3DTexture2* tex[2];
+    int texop_legacy;            /* TEXTUREMAPBLEND set after stage 0's ops */
+} dev_t;
+static IDirect3DDevice3Vtbl g_dev_vt;
+static struct real3d_s { const IDirect3D3Vtbl* vt; LONG refs; IDirect3D3* real; } g_d3d;
+static D3DDEVICEDESC g_hal[8], g_hel[8];
+static GUID g_guids[8];
+static int g_ndev;
+static DDPIXELFORMAT g_texfmt[32];
+static int g_ntexfmt = -1;
+
+static HRESULT WINAPI d_qi(dev_t* o, REFIID r, void** out) {
+    if (!memcmp(r, &IID_IDirect3DDevice3, sizeof(GUID))) { o->refs++; *out = o; return D3D_OK; }
+    lg("Device::QueryInterface refused");
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG WINAPI d_addref(dev_t* o) { return ++o->refs; }
+static ULONG WINAPI d_release(dev_t* o) { return o->refs > 0 ? --o->refs : 0; }
+static HRESULT WINAPI d_getcaps(dev_t* o, LPD3DDEVICEDESC hal, LPD3DDEVICEDESC hel) {
+    int k = 0;
+    for (int i = 0; i < g_ndev; i++) if (!memcmp(&g_guids[i], &o->guid, sizeof(GUID))) k = i;
+    if (hal && hal->dwSize) { DWORD sz = hal->dwSize; memcpy(hal, &g_hal[k], min(sz, sizeof(D3DDEVICEDESC))); hal->dwSize = sz; }
+    if (hel && hel->dwSize) { DWORD sz = hel->dwSize; memcpy(hel, &g_hel[k], min(sz, sizeof(D3DDEVICEDESC))); hel->dwSize = sz; }
+    return D3D_OK;
+}
+static HRESULT WINAPI d_getstats(dev_t* o, LPD3DSTATS s) { (void)o; DWORD sz = s->dwSize; memset(s, 0, sz); s->dwSize = sz; return D3D_OK; }
+static HRESULT WINAPI d_addvp(dev_t* o, LPDIRECT3DVIEWPORT3 v) { if (!o->vp) o->vp = (vp_t*)v; return D3D_OK; }
+static HRESULT WINAPI d_delvp(dev_t* o, LPDIRECT3DVIEWPORT3 v) { if (o->vp == (vp_t*)v) o->vp = NULL; return D3D_OK; }
+static HRESULT WINAPI d_nextvp(dev_t* o, LPDIRECT3DVIEWPORT3 v, LPDIRECT3DVIEWPORT3* n, DWORD f) {
+    (void)v; *n = f == D3DNEXT_HEAD ? (LPDIRECT3DVIEWPORT3)o->vp : NULL; return *n ? D3D_OK : DDERR_INVALIDPARAMS;
+}
+static HRESULT WINAPI d_enumtex(dev_t* o, LPD3DENUMPIXELFORMATSCALLBACK cb, LPVOID ctx) {
+    (void)o;
+    for (int i = 0; i < g_ntexfmt; i++) if (cb(&g_texfmt[i], ctx) == D3DENUMRET_CANCEL) break;
+    return D3D_OK;
+}
+static HRESULT WINAPI d_begin(dev_t* o) { (void)o; return D3D_OK; }
+static HRESULT WINAPI d_end(dev_t* o) { (void)o; return D3D_OK; }
+static HRESULT WINAPI d_getd3d(dev_t* o, LPDIRECT3D3* d) { (void)o; g_d3d.refs++; *d = (LPDIRECT3D3)&g_d3d; return D3D_OK; }
+static HRESULT WINAPI d_setcurvp(dev_t* o, LPDIRECT3DVIEWPORT3 v) { o->vp = (vp_t*)v; return D3D_OK; }
+static HRESULT WINAPI d_getcurvp(dev_t* o, LPDIRECT3DVIEWPORT3* v) {
+    *v = (LPDIRECT3DVIEWPORT3)o->vp; if (o->vp) o->vp->refs++; return o->vp ? D3D_OK : D3DERR_NOCURRENTVIEWPORT;
+}
+static HRESULT WINAPI d_settarget(dev_t* o, LPDIRECTDRAWSURFACE4 s, DWORD f) { (void)o; (void)f; g_target = s; return D3D_OK; }
+static HRESULT WINAPI d_gettarget(dev_t* o, LPDIRECTDRAWSURFACE4* s) {
+    (void)o; *s = g_target; if (g_target) g_target->lpVtbl->AddRef(g_target); return D3D_OK;
+}
+static HRESULT WINAPI d_beginprim(dev_t* o, D3DPRIMITIVETYPE t, DWORD f, DWORD fl) { (void)o; (void)t; (void)f; (void)fl; UNANSWERED("Device::Begin"); return DDERR_UNSUPPORTED; }
+static HRESULT WINAPI d_beginidx(dev_t* o, D3DPRIMITIVETYPE t, DWORD f, LPVOID v, DWORD n, DWORD fl) {
+    (void)o; (void)t; (void)f; (void)v; (void)n; (void)fl; UNANSWERED("Device::BeginIndexed"); return DDERR_UNSUPPORTED;
+}
+static HRESULT WINAPI d_vertex(dev_t* o, LPVOID v) { (void)o; (void)v; return DDERR_UNSUPPORTED; }
+static HRESULT WINAPI d_index(dev_t* o, WORD i) { (void)o; (void)i; return DDERR_UNSUPPORTED; }
+static HRESULT WINAPI d_endprim(dev_t* o, DWORD f) { (void)o; (void)f; return DDERR_UNSUPPORTED; }
+static HRESULT WINAPI d_getrs(dev_t* o, D3DRENDERSTATETYPE s, LPDWORD v) { *v = (unsigned)s < 256 ? o->rs[s] : 0; return D3D_OK; }
+static HRESULT WINAPI d_setrs(dev_t* o, D3DRENDERSTATETYPE s, DWORD v) {
+    if ((unsigned)s < 256) o->rs[s] = v;
+    if (s == D3DRENDERSTATE_TEXTUREMAPBLEND) o->texop_legacy = 1;
+    if (s == D3DRENDERSTATE_TEXTUREHANDLE && v) lg("not answered: TEXTUREHANDLE (texture handles)");
+    return D3D_OK;
+}
+static HRESULT WINAPI d_getls(dev_t* o, D3DLIGHTSTATETYPE s, LPDWORD v) { (void)o; (void)s; *v = 0; return D3D_OK; }
+static HRESULT WINAPI d_setls(dev_t* o, D3DLIGHTSTATETYPE s, DWORD v) { (void)o; (void)s; (void)v; return D3D_OK; }
+static HRESULT WINAPI d_setxf(dev_t* o, D3DTRANSFORMSTATETYPE s, LPD3DMATRIX m) { (void)o; (void)s; (void)m; return D3D_OK; }
+static HRESULT WINAPI d_getxf(dev_t* o, D3DTRANSFORMSTATETYPE s, LPD3DMATRIX m) {
+    (void)o; (void)s; memset(m, 0, sizeof *m); m->_11 = m->_22 = m->_33 = m->_44 = 1; return D3D_OK;
+}
+static HRESULT WINAPI d_mulxf(dev_t* o, D3DTRANSFORMSTATETYPE s, LPD3DMATRIX m) { (void)o; (void)s; (void)m; return D3D_OK; }
+
+/* Stage 0's ops (or the legacy TEXTUREMAPBLEND) as gpu3d's D3DTBLEND_ value;
+ * 0 with no texture. */
+static int texop(const dev_t* o) {
+    if (o->texop_legacy) return (int)o->rs[D3DRENDERSTATE_TEXTUREMAPBLEND];
+    DWORD c = o->tss[0][D3DTSS_COLOROP], a = o->tss[0][D3DTSS_ALPHAOP];
+    DWORD c1 = o->tss[0][D3DTSS_COLORARG1] & D3DTA_SELECTMASK;
+    if (c == D3DTOP_DISABLE) return 0;
+    if (c == D3DTOP_SELECTARG1 && c1 == D3DTA_TEXTURE) return D3DTBLEND_DECAL;
+    if (c == D3DTOP_SELECTARG1 || c == D3DTOP_SELECTARG2) return 0;   /* the diffuse only */
+    if (c == D3DTOP_ADD) return D3DTBLEND_ADD;
+    if (c == D3DTOP_BLENDTEXTUREALPHA) return D3DTBLEND_DECALALPHA;
+    if (c == D3DTOP_MODULATE || c == D3DTOP_MODULATE2X || c == D3DTOP_MODULATE4X) {
+        if (c != D3DTOP_MODULATE) lg("MODULATE2X/4X drawn as MODULATE");
+        return a == D3DTOP_MODULATE ? D3DTBLEND_MODULATEALPHA : D3DTBLEND_MODULATE;
+    }
+    lg("a stage 0 colour op drawn as MODULATE");
+    return D3DTBLEND_MODULATE;
+}
+
+static void state_of(dev_t* o, gpu3d_state* st) {
+    const DWORD* rs = o->rs;
+    memset(st, 0, sizeof *st);
+    st->texop = texop(o);
+    st->tex = st->texop ? texture_of(o->tex[0]) : NULL;
+    if (!st->tex) st->texop = 0;
+    DWORD mag = o->tss[0][D3DTSS_MAGFILTER];
+    st->linear = mag ? mag >= D3DTFG_LINEAR : rs[D3DRENDERSTATE_TEXTUREMAG] == D3DFILTER_LINEAR;
+    DWORD addr = o->tss[0][D3DTSS_ADDRESSU] ? o->tss[0][D3DTSS_ADDRESSU] : rs[D3DRENDERSTATE_TEXTUREADDRESSU];
+    st->clamp = addr == D3DTADDRESS_CLAMP ? 1 : addr == D3DTADDRESS_MIRROR ? 2 : 0;
+    st->perspective = rs[D3DRENDERSTATE_TEXTUREPERSPECTIVE] != 0;
+    st->colorkey = rs[D3DRENDERSTATE_COLORKEYENABLE] != 0;
+    st->blend = rs[D3DRENDERSTATE_ALPHABLENDENABLE] != 0;
+    st->src = (int)rs[D3DRENDERSTATE_SRCBLEND], st->dst = (int)rs[D3DRENDERSTATE_DESTBLEND];
+    st->atest = rs[D3DRENDERSTATE_ALPHATESTENABLE] != 0;
+    st->afunc = (int)rs[D3DRENDERSTATE_ALPHAFUNC], st->aref = (int)(rs[D3DRENDERSTATE_ALPHAREF] & 255);
+    st->ztest = rs[D3DRENDERSTATE_ZENABLE] != 0;
+    st->zwrite = rs[D3DRENDERSTATE_ZWRITEENABLE] != 0;
+    st->zfunc = (int)rs[D3DRENDERSTATE_ZFUNC];
+    st->specular = rs[D3DRENDERSTATE_SPECULARENABLE] != 0;
+    st->fog = rs[D3DRENDERSTATE_FOGENABLE] != 0;
+    st->fogcolor = rs[D3DRENDERSTATE_FOGCOLOR] & 0xFFFFFF;
+    st->flat = rs[D3DRENDERSTATE_SHADEMODE] == D3DSHADE_FLAT;
+    st->cull = (int)rs[D3DRENDERSTATE_CULLMODE];
+}
+
+/* Table fog, per vertex from w (the cards of the day fogged by w when they
+ * could, and the game's FOGSTART/FOGEND are in its units, not 0..1). */
+static uint8_t fog_of(const DWORD* rs, float rhw) {
+    float w = rhw > 1e-9f ? 1.0f / rhw : 1e9f, f;
+    float start, end, dens;
+    memcpy(&start, &rs[D3DRENDERSTATE_FOGTABLESTART], 4);
+    memcpy(&end, &rs[D3DRENDERSTATE_FOGTABLEEND], 4);
+    memcpy(&dens, &rs[D3DRENDERSTATE_FOGTABLEDENSITY], 4);
+    switch (rs[D3DRENDERSTATE_FOGTABLEMODE]) {
+    case D3DFOG_LINEAR: f = end > start ? (end - w) / (end - start) : 1; break;
+    case D3DFOG_EXP: f = expf(-dens * w); break;
+    case D3DFOG_EXP2: f = expf(-(dens * w) * (dens * w)); break;
+    default: return 255;
+    }
+    return (uint8_t)(f <= 0 ? 0 : f >= 1 ? 255 : f * 255.0f);
+}
+
+static gpu3d_vertex g_v[65536];
+static uint16_t g_i[65536 * 3];
+
+/* The game's vertices as gpu3d's; 0 if their format isn't pre-transformed. */
+static int vertices(dev_t* o, DWORD fvf, const void* v, DWORD n) {
+    if ((fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZRHW) { lg("not drawn: untransformed vertices"); return 0; }
+    if (n > 65536) n = 65536;
+    if (fvf == D3DFVF_TLVERTEX) memcpy(g_v, v, n * sizeof *g_v);
+    else {
+        int ntex = (int)((fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT);
+        int stride = 16 + (fvf & D3DFVF_DIFFUSE ? 4 : 0) + (fvf & D3DFVF_SPECULAR ? 4 : 0) + 8 * ntex;
+        for (DWORD k = 0; k < n; k++) {
+            const uint8_t* p = (const uint8_t*)v + k * stride;
+            gpu3d_vertex* d = &g_v[k];
+            memcpy(d, p, 16);
+            p += 16;
+            d->color = 0xFFFFFFFFu, d->specular = 0xFF000000u, d->tu = d->tv = 0;
+            if (fvf & D3DFVF_DIFFUSE) memcpy(&d->color, p, 4), p += 4;
+            if (fvf & D3DFVF_SPECULAR) memcpy(&d->specular, p, 4), p += 4;
+            if (ntex) memcpy(&d->tu, p, 8);
+        }
+    }
+    if (o->rs[D3DRENDERSTATE_FOGENABLE] && o->rs[D3DRENDERSTATE_FOGTABLEMODE] != D3DFOG_NONE)
+        for (DWORD k = 0; k < n; k++) g_v[k].specular = (g_v[k].specular & 0xFFFFFF) | (uint32_t)fog_of(o->rs, g_v[k].rhw) << 24;
+    return (int)n;
+}
+
+/* A primitive's indices as a triangle list; idx NULL is 0..n-1. */
+static int triangles(D3DPRIMITIVETYPE t, const WORD* idx, DWORD n) {
+    int m = 0;
+#define I(k) (idx ? idx[k] : (WORD)(k))
+    switch (t) {
+    case D3DPT_TRIANGLELIST:
+        for (DWORD k = 0; k + 2 < n && m + 3 <= 65536 * 3; k += 3) g_i[m++] = I(k), g_i[m++] = I(k + 1), g_i[m++] = I(k + 2);
+        break;
+    case D3DPT_TRIANGLESTRIP:
+        for (DWORD k = 0; k + 2 < n && m + 3 <= 65536 * 3; k++) {
+            g_i[m++] = I(k + (k & 1)), g_i[m++] = I(k + 1 - (k & 1)), g_i[m++] = I(k + 2);
+        }
+        break;
+    case D3DPT_TRIANGLEFAN:
+        for (DWORD k = 1; k + 1 < n && m + 3 <= 65536 * 3; k++) g_i[m++] = I(0), g_i[m++] = I(k), g_i[m++] = I(k + 1);
+        break;
+    default:
+        lg("not drawn: points and lines");
+    }
+#undef I
+    return m;
+}
+
+static HRESULT draw(dev_t* o, D3DPRIMITIVETYPE t, DWORD fvf, LPVOID v, DWORD nv, const WORD* idx, DWORD ni) {
+    int64_t t0 = now_us();
+    int n = vertices(o, fvf, v, nv);
+    int m = n ? triangles(t, idx, idx ? ni : nv) : 0;
+    if (m && frame_3d()) {
+        gpu3d_state st;
+        state_of(o, &st);
+        gpu3d_triangles(g_v, n, g_i, m, &st);
+        g_d3d6_counts.draws++, g_d3d6_counts.tris += m / 3;
+    }
+    g_d3d6_counts.us += now_us() - t0;
+    return D3D_OK;
+}
+static HRESULT WINAPI d_dp(dev_t* o, D3DPRIMITIVETYPE t, DWORD f, LPVOID v, DWORD n, DWORD fl) {
+    (void)fl; return draw(o, t, f, v, n, NULL, 0);
+}
+static HRESULT WINAPI d_dip(dev_t* o, D3DPRIMITIVETYPE t, DWORD f, LPVOID v, DWORD n, LPWORD ix, DWORD ni, DWORD fl) {
+    (void)fl; return draw(o, t, f, v, n, ix, ni);
+}
+static HRESULT WINAPI d_setclip(dev_t* o, LPD3DCLIPSTATUS c) { (void)o; (void)c; return D3D_OK; }
+static HRESULT WINAPI d_getclip(dev_t* o, LPD3DCLIPSTATUS c) { (void)o; memset(c, 0, sizeof *c); return D3D_OK; }
+static HRESULT WINAPI d_dps(dev_t* o, D3DPRIMITIVETYPE t, DWORD f, LPD3DDRAWPRIMITIVESTRIDEDDATA v, DWORD n, DWORD fl) {
+    (void)o; (void)t; (void)f; (void)v; (void)n; (void)fl; UNANSWERED("Device::DrawPrimitiveStrided"); return DDERR_UNSUPPORTED;
+}
+static HRESULT WINAPI d_dips(dev_t* o, D3DPRIMITIVETYPE t, DWORD f, LPD3DDRAWPRIMITIVESTRIDEDDATA v, DWORD n, LPWORD ix, DWORD ni, DWORD fl) {
+    (void)o; (void)t; (void)f; (void)v; (void)n; (void)ix; (void)ni; (void)fl;
+    UNANSWERED("Device::DrawIndexedPrimitiveStrided"); return DDERR_UNSUPPORTED;
+}
+static HRESULT WINAPI d_dpvb(dev_t* o, D3DPRIMITIVETYPE t, LPDIRECT3DVERTEXBUFFER vb, DWORD s, DWORD n, DWORD fl) {
+    (void)o; (void)t; (void)vb; (void)s; (void)n; (void)fl; UNANSWERED("Device::DrawPrimitiveVB"); return DDERR_UNSUPPORTED;
+}
+static HRESULT WINAPI d_dipvb(dev_t* o, D3DPRIMITIVETYPE t, LPDIRECT3DVERTEXBUFFER vb, LPWORD ix, DWORD ni, DWORD fl) {
+    (void)o; (void)t; (void)vb; (void)ix; (void)ni; (void)fl; UNANSWERED("Device::DrawIndexedPrimitiveVB"); return DDERR_UNSUPPORTED;
+}
+static HRESULT WINAPI d_sphere(dev_t* o, LPD3DVECTOR c, LPD3DVALUE r, DWORD n, DWORD f, LPDWORD res) {
+    (void)o; (void)c; (void)r; (void)n; (void)f; (void)res; UNANSWERED("Device::ComputeSphereVisibility"); return DDERR_UNSUPPORTED;
+}
+static HRESULT WINAPI d_gettex(dev_t* o, DWORD s, LPDIRECT3DTEXTURE2* t) {
+    *t = s < 2 ? o->tex[s] : NULL; if (*t) (*t)->lpVtbl->AddRef(*t); return D3D_OK;
+}
+static HRESULT WINAPI d_settex(dev_t* o, DWORD s, LPDIRECT3DTEXTURE2 t) {
+    if (s < 2) o->tex[s] = t;
+    if (s > 0 && t) lg("not drawn: a texture on stage 1 or later");
+    return D3D_OK;
+}
+static HRESULT WINAPI d_gettss(dev_t* o, DWORD s, D3DTEXTURESTAGESTATETYPE t, LPDWORD v) {
+    *v = s < 2 && (unsigned)t < 32 ? o->tss[s][t] : 0; return D3D_OK;
+}
+static HRESULT WINAPI d_settss(dev_t* o, DWORD s, D3DTEXTURESTAGESTATETYPE t, DWORD v) {
+    if (s < 2 && (unsigned)t < 32) o->tss[s][t] = v;
+    if (s == 0 && (t == D3DTSS_COLOROP || t == D3DTSS_ALPHAOP)) o->texop_legacy = 0;
+    if (s == 1 && t == D3DTSS_COLOROP && v != D3DTOP_DISABLE) lg("not drawn: stage 1's colour op");
+    return D3D_OK;
+}
+static HRESULT WINAPI d_validate(dev_t* o, LPDWORD passes) { (void)o; *passes = 1; return D3D_OK; }
+
+/* ---- IDirect3D3: the real one's devices, d3d6's device ---- */
+typedef HRESULT (WINAPI *d3qi_t)(IDirect3D3*, REFIID, void**);
+static HRESULT WINAPI x_qi(struct real3d_s* o, REFIID r, void** out) {
+    if (!memcmp(r, &IID_IDirect3D3, sizeof(GUID))) { o->refs++; *out = o; return D3D_OK; }
+    lg("IDirect3D3::QueryInterface refused");
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG WINAPI x_addref(struct real3d_s* o) { return ++o->refs; }
+static ULONG WINAPI x_release(struct real3d_s* o) { return o->refs > 0 ? --o->refs : 0; }
+static struct { LPD3DENUMDEVICESCALLBACK cb; LPVOID ctx; } g_enum;
+static HRESULT CALLBACK enum_one(GUID* g, LPSTR desc, LPSTR name, LPD3DDEVICEDESC hal, LPD3DDEVICEDESC hel, LPVOID ctx) {
+    (void)ctx;
+    if (g && g_ndev < 8) {
+        int k = g_ndev++;
+        g_guids[k] = *g;
+        memcpy(&g_hal[k], hal, min(hal->dwSize, sizeof(D3DDEVICEDESC)));
+        memcpy(&g_hel[k], hel, min(hel->dwSize, sizeof(D3DDEVICEDESC)));
+    }
+    return g_enum.cb ? g_enum.cb(g, desc, name, hal, hel, g_enum.ctx) : D3DENUMRET_OK;
+}
+static HRESULT WINAPI x_enumdev(struct real3d_s* o, LPD3DENUMDEVICESCALLBACK cb, LPVOID ctx) {
+    g_enum.cb = cb, g_enum.ctx = ctx;
+    g_ndev = 0;
+    HRESULT hr = o->real->lpVtbl->EnumDevices(o->real, enum_one, NULL);
+    g_enum.cb = NULL;
+    return hr;
+}
+static HRESULT WINAPI x_light(struct real3d_s* o, LPDIRECT3DLIGHT* l, IUnknown* u) {
+    (void)o; (void)l; (void)u; UNANSWERED("IDirect3D3::CreateLight"); return DDERR_UNSUPPORTED;
+}
+static HRESULT WINAPI x_mat(struct real3d_s* o, LPDIRECT3DMATERIAL3* out, IUnknown* u) {
+    (void)o; (void)u;
+    if (g_nmats >= 256) return DDERR_OUTOFMEMORY;
+    mat_t* m = (mat_t*)calloc(1, sizeof *m);
+    m->vt = &g_mat_vt, m->refs = 1, m->handle = (DWORD)(g_nmats + 1);
+    g_mats[g_nmats++] = m;
+    *out = (LPDIRECT3DMATERIAL3)m;
+    return D3D_OK;
+}
+static HRESULT WINAPI x_vp(struct real3d_s* o, LPDIRECT3DVIEWPORT3* out, IUnknown* u) {
+    (void)o; (void)u;
+    vp_t* v = (vp_t*)calloc(1, sizeof *v);
+    v->vt = &g_vp_vt, v->refs = 1;
+    v->v.dwSize = sizeof v->v;
+    v->v.dvMaxZ = 1;
+    *out = (LPDIRECT3DVIEWPORT3)v;
+    return D3D_OK;
+}
+static HRESULT WINAPI x_find(struct real3d_s* o, LPD3DFINDDEVICESEARCH s, LPD3DFINDDEVICERESULT r) {
+    return o->real->lpVtbl->FindDevice(o->real, s, r);
+}
+static HRESULT CALLBACK keep_fmt(LPDDPIXELFORMAT f, LPVOID ctx) {
+    (void)ctx;
+    if (g_ntexfmt < 32) g_texfmt[g_ntexfmt++] = *f;
+    return D3DENUMRET_OK;
+}
+static HRESULT WINAPI x_dev(struct real3d_s* o, REFCLSID id, LPDIRECTDRAWSURFACE4 s, LPDIRECT3DDEVICE3* out, LPUNKNOWN u) {
+    (void)u;
+    if (g_ntexfmt < 0) {   /* the texture formats: a real RGB device's, made once on a small
+                            * surface of its own (the RGB device refuses one over 2048 wide) */
+        IDirect3DDevice3* rd = NULL;
+        IUnknown* unk = NULL;
+        IDirectDraw4* dd = NULL;
+        IDirectDrawSurface4* tmp = NULL;
+        g_ntexfmt = 0;
+        if (s->lpVtbl->GetDDInterface(s, (void**)&unk) >= 0 && unk) {
+            unk->lpVtbl->QueryInterface(unk, &IID_IDirectDraw4, (void**)&dd);
+            unk->lpVtbl->Release(unk);
+        }
+        if (dd) {
+            DDSURFACEDESC2 sd;
+            memset(&sd, 0, sizeof sd);
+            sd.dwSize = sizeof sd;
+            sd.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT;
+            sd.dwWidth = sd.dwHeight = 64;
+            sd.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY;
+            dd->lpVtbl->CreateSurface(dd, &sd, &tmp, NULL);
+            dd->lpVtbl->Release(dd);
+        }
+        if (o->real->lpVtbl->CreateDevice(o->real, &IID_IDirect3DRGBDevice, tmp ? tmp : s, &rd, NULL) >= 0 && rd) {
+            rd->lpVtbl->EnumTextureFormats(rd, keep_fmt, NULL);
+            rd->lpVtbl->Release(rd);
+        }
+        if (tmp) tmp->lpVtbl->Release(tmp);
+        fprintf(stderr, "[d3d6] Direct3D 6 on gpu3d: %d texture formats (the RGB device's)\n", g_ntexfmt);
+    }
+    dev_t* d = (dev_t*)calloc(1, sizeof *d);
+    d->vt = &g_dev_vt, d->refs = 1, d->guid = *id;
+    /* Direct3D's defaults */
+    d->rs[D3DRENDERSTATE_TEXTUREPERSPECTIVE] = 1;
+    d->rs[D3DRENDERSTATE_ZENABLE] = 1, d->rs[D3DRENDERSTATE_ZWRITEENABLE] = 1, d->rs[D3DRENDERSTATE_ZFUNC] = D3DCMP_LESSEQUAL;
+    d->rs[D3DRENDERSTATE_SHADEMODE] = D3DSHADE_GOURAUD, d->rs[D3DRENDERSTATE_CULLMODE] = D3DCULL_CCW;
+    d->rs[D3DRENDERSTATE_SRCBLEND] = D3DBLEND_ONE, d->rs[D3DRENDERSTATE_DESTBLEND] = D3DBLEND_ZERO;
+    d->rs[D3DRENDERSTATE_ALPHAFUNC] = D3DCMP_ALWAYS, d->rs[D3DRENDERSTATE_TEXTUREADDRESSU] = D3DTADDRESS_WRAP;
+    d->tss[0][D3DTSS_COLOROP] = D3DTOP_MODULATE, d->tss[0][D3DTSS_ALPHAOP] = D3DTOP_SELECTARG1;
+    d->tss[0][D3DTSS_COLORARG1] = d->tss[0][D3DTSS_ALPHAARG1] = D3DTA_TEXTURE;
+    d->tss[0][D3DTSS_COLORARG2] = d->tss[0][D3DTSS_ALPHAARG2] = D3DTA_CURRENT;
+    d->tss[1][D3DTSS_COLOROP] = d->tss[1][D3DTSS_ALPHAOP] = D3DTOP_DISABLE;
+    g_target = s;
+    hook_surface(s);
+    *out = (LPDIRECT3DDEVICE3)d;
+    return D3D_OK;
+}
+static HRESULT WINAPI x_vb(struct real3d_s* o, LPD3DVERTEXBUFFERDESC d, LPDIRECT3DVERTEXBUFFER* vb, DWORD f, LPUNKNOWN u) {
+    (void)o; (void)d; (void)vb; (void)f; (void)u; UNANSWERED("IDirect3D3::CreateVertexBuffer"); return DDERR_UNSUPPORTED;
+}
+static HRESULT WINAPI x_zfmt(struct real3d_s* o, REFCLSID id, LPD3DENUMPIXELFORMATSCALLBACK cb, LPVOID ctx) {
+    return o->real->lpVtbl->EnumZBufferFormats(o->real, id, cb, ctx);
+}
+static HRESULT WINAPI x_evict(struct real3d_s* o) { (void)o; return D3D_OK; }
+
+static void make_vtables(void) {
+    static int done;
+    if (done++) return;
+    g_mat_vt.QueryInterface = (void*)m_qi, g_mat_vt.AddRef = (void*)m_addref, g_mat_vt.Release = (void*)m_release;
+    g_mat_vt.SetMaterial = (void*)m_set, g_mat_vt.GetMaterial = (void*)m_get, g_mat_vt.GetHandle = (void*)m_handle;
+
+    IDirect3DViewport3Vtbl* v = &g_vp_vt;
+    v->QueryInterface = (void*)v_qi, v->AddRef = (void*)v_addref, v->Release = (void*)v_release;
+    v->Initialize = (void*)v_init, v->GetViewport = (void*)v_getvp, v->SetViewport = (void*)v_setvp;
+    v->TransformVertices = (void*)v_xform, v->LightElements = (void*)v_light, v->SetBackground = (void*)v_setbg;
+    v->GetBackground = (void*)v_getbg, v->SetBackgroundDepth = (void*)v_setbgd, v->GetBackgroundDepth = (void*)v_getbgd;
+    v->Clear = (void*)v_clear, v->AddLight = (void*)v_addlight, v->DeleteLight = (void*)v_dellight;
+    v->NextLight = (void*)v_nextlight, v->GetViewport2 = (void*)v_getvp2, v->SetViewport2 = (void*)v_setvp2;
+    v->SetBackgroundDepth2 = (void*)v_setbgd2, v->GetBackgroundDepth2 = (void*)v_getbgd2, v->Clear2 = (void*)v_clear2;
+
+    IDirect3DDevice3Vtbl* d = &g_dev_vt;
+    d->QueryInterface = (void*)d_qi, d->AddRef = (void*)d_addref, d->Release = (void*)d_release;
+    d->GetCaps = (void*)d_getcaps, d->GetStats = (void*)d_getstats, d->AddViewport = (void*)d_addvp;
+    d->DeleteViewport = (void*)d_delvp, d->NextViewport = (void*)d_nextvp, d->EnumTextureFormats = (void*)d_enumtex;
+    d->BeginScene = (void*)d_begin, d->EndScene = (void*)d_end, d->GetDirect3D = (void*)d_getd3d;
+    d->SetCurrentViewport = (void*)d_setcurvp, d->GetCurrentViewport = (void*)d_getcurvp;
+    d->SetRenderTarget = (void*)d_settarget, d->GetRenderTarget = (void*)d_gettarget;
+    d->Begin = (void*)d_beginprim, d->BeginIndexed = (void*)d_beginidx, d->Vertex = (void*)d_vertex;
+    d->Index = (void*)d_index, d->End = (void*)d_endprim, d->GetRenderState = (void*)d_getrs;
+    d->SetRenderState = (void*)d_setrs, d->GetLightState = (void*)d_getls, d->SetLightState = (void*)d_setls;
+    d->SetTransform = (void*)d_setxf, d->GetTransform = (void*)d_getxf, d->MultiplyTransform = (void*)d_mulxf;
+    d->DrawPrimitive = (void*)d_dp, d->DrawIndexedPrimitive = (void*)d_dip, d->SetClipStatus = (void*)d_setclip;
+    d->GetClipStatus = (void*)d_getclip, d->DrawPrimitiveStrided = (void*)d_dps;
+    d->DrawIndexedPrimitiveStrided = (void*)d_dips, d->DrawPrimitiveVB = (void*)d_dpvb;
+    d->DrawIndexedPrimitiveVB = (void*)d_dipvb, d->ComputeSphereVisibility = (void*)d_sphere;
+    d->GetTexture = (void*)d_gettex, d->SetTexture = (void*)d_settex;
+    d->GetTextureStageState = (void*)d_gettss, d->SetTextureStageState = (void*)d_settss;
+    d->ValidateDevice = (void*)d_validate;
+
+    static IDirect3D3Vtbl x;
+    x.QueryInterface = (void*)x_qi, x.AddRef = (void*)x_addref, x.Release = (void*)x_release;
+    x.EnumDevices = (void*)x_enumdev, x.CreateLight = (void*)x_light, x.CreateMaterial = (void*)x_mat;
+    x.CreateViewport = (void*)x_vp, x.FindDevice = (void*)x_find, x.CreateDevice = (void*)x_dev;
+    x.CreateVertexBuffer = (void*)x_vb, x.EnumZBufferFormats = (void*)x_zfmt, x.EvictManagedTextures = (void*)x_evict;
+    g_d3d.vt = &x;
+}
+
+/* ---- DirectDraw ---- */
+typedef HRESULT (WINAPI *ddqi_t)(void*, REFIID, void**);
+typedef HRESULT (WINAPI *cs4_t)(void*, LPDDSURFACEDESC2, LPDIRECTDRAWSURFACE4*, IUnknown*);
+#define r_cs4(dd, ...) CALL(K_CS4, cs4_t, dd, __VA_ARGS__)
+
+static HRESULT WINAPI h_cs4(void* dd, LPDDSURFACEDESC2 d, LPDIRECTDRAWSURFACE4* out, IUnknown* u) {
+    HRESULT hr;
+    /* Every surface made without a pixel format but the primary: the 3D
+     * device's, and the 2D the game blits into it, which it fills in the back
+     * buffer's format (Windows' "reduced color mode" did this for the whole
+     * process). Not textures (they give a format) or depth buffers. */
+    if (d && !(d->ddsCaps.dwCaps & (DDSCAPS_PRIMARYSURFACE | DDSCAPS_ZBUFFER | DDSCAPS_TEXTURE)) &&
+        !(d->dwFlags & DDSD_PIXELFORMAT) && g_d3d6.force16) {
+        DDSURFACEDESC2 c = *d;
+        c.dwFlags |= DDSD_PIXELFORMAT;
+        memset(&c.ddpfPixelFormat, 0, sizeof c.ddpfPixelFormat);
+        c.ddpfPixelFormat.dwSize = sizeof c.ddpfPixelFormat;
+        c.ddpfPixelFormat.dwFlags = DDPF_RGB;
+        c.ddpfPixelFormat.dwRGBBitCount = 16;
+        c.ddpfPixelFormat.dwRBitMask = 0xF800, c.ddpfPixelFormat.dwGBitMask = 0x07E0, c.ddpfPixelFormat.dwBBitMask = 0x001F;
+        c.ddsCaps.dwCaps |= DDSCAPS_OFFSCREENPLAIN;   /* a 32-bit desktop's DirectDraw takes another format only so */
+        hr = r_cs4(dd, &c, out, u);
+        if (hr < 0) c.ddsCaps.dwCaps = d->ddsCaps.dwCaps, hr = r_cs4(dd, &c, out, u);
+    } else {
+        hr = r_cs4(dd, d, out, u);
+    }
+    if (hr < 0 && d && (g_d3d6.log || getenv("D3D6_LOG")))
+        fprintf(stderr, "[d3d6] CreateSurface %lux%lu caps %lX flags %lX: %08lX\n", d->dwWidth, d->dwHeight,
+                d->ddsCaps.dwCaps, d->dwFlags, (unsigned long)hr);
+    if (hr >= 0 && out && *out) {
+        IDirectDrawSurface4* s = *out;
+        if (d && d->ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE) g_primary = s;
+        slot_t* e = find(g_surf, s);   /* a new surface where an old one was: its GPU copy is stale */
+        gpu3d_texture_free(&e->tex);
+        e->ver = ++g_gen, e->built = 0;
+        hook_surface(s);
+    }
+    return hr;
+}
+
+static HRESULT WINAPI d3d6_ddqi4(void* s, REFIID r, void** o);
+/* IDirectDraw::EnumDisplayModes: each mode also as 16-bit 5-6-5, and the
+ * title's own size (g_d3d6.mode_w x mode_h): a game that takes a windowed
+ * size only from the list (LithTech) then takes one the display lacks. */
+typedef HRESULT (WINAPI *edm_t)(void*, DWORD, LPDDSURFACEDESC, LPVOID, LPDDENUMMODESCALLBACK);
+static struct { LPDDENUMMODESCALLBACK cb; LPVOID ctx; int stop, n; DWORD seen[128]; } g_edm;
+static HRESULT edm_give(DDSURFACEDESC* d) {
+    DWORD key = d->dwWidth << 16 ^ d->dwHeight << 4 ^ d->ddpfPixelFormat.dwRGBBitCount;
+    for (int i = 0; i < g_edm.n; i++) if (g_edm.seen[i] == key) return DDENUMRET_OK;
+    if (g_edm.n < 128) g_edm.seen[g_edm.n++] = key;
+    if (g_edm.stop) return DDENUMRET_CANCEL;
+    HRESULT r = g_edm.cb(d, g_edm.ctx);
+    if (r == DDENUMRET_CANCEL) g_edm.stop = 1;
+    return r;
+}
+static void mode16(DDSURFACEDESC* d, DWORD w, DWORD h) {
+    memset(d, 0, sizeof *d);
+    d->dwSize = sizeof *d;
+    d->dwFlags = DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT;
+    d->dwWidth = w, d->dwHeight = h, d->lPitch = (LONG)w * 2;
+    d->ddpfPixelFormat.dwSize = sizeof d->ddpfPixelFormat;
+    d->ddpfPixelFormat.dwFlags = DDPF_RGB, d->ddpfPixelFormat.dwRGBBitCount = 16;
+    d->ddpfPixelFormat.dwRBitMask = 0xF800, d->ddpfPixelFormat.dwGBitMask = 0x07E0, d->ddpfPixelFormat.dwBBitMask = 0x001F;
+}
+static HRESULT CALLBACK edm_one(LPDDSURFACEDESC d, LPVOID ctx) {
+    (void)ctx;
+    if (edm_give(d) == DDENUMRET_CANCEL) return DDENUMRET_CANCEL;
+    DDSURFACEDESC m;
+    mode16(&m, d->dwWidth, d->dwHeight);
+    return edm_give(&m);
+}
+static HRESULT WINAPI h_edm(void* dd, DWORD f, LPDDSURFACEDESC filt, LPVOID ctx, LPDDENUMMODESCALLBACK cb) {
+    if (!cb) return CALL(K_EDM, edm_t, dd, f, filt, ctx, cb);
+    g_edm.cb = cb, g_edm.ctx = ctx, g_edm.stop = 0, g_edm.n = 0;
+    HRESULT hr = CALL(K_EDM, edm_t, dd, f, filt, NULL, edm_one);
+    if (g_d3d6.mode_w > 0 && g_d3d6.mode_h > 0) {
+        DDSURFACEDESC m;
+        mode16(&m, (DWORD)g_d3d6.mode_w, (DWORD)g_d3d6.mode_h);
+        edm_give(&m);
+    }
+    return hr;
+}
+
+static HRESULT ddqi(int k, void* self, REFIID r, void** out) {
+    HRESULT hr = k ? CALL(K_DDQI4, ddqi_t, self, r, out) : CALL(K_DDQI1, ddqi_t, self, r, out);
+    if (g_d3d6.log || getenv("D3D6_LOG"))
+        fprintf(stderr, "[d3d6] IDirectDraw%s::QueryInterface {%08lX}: %08lX\n", k ? "4" : "", r->Data1, (unsigned long)hr);
+    if (hr < 0 || !out || !*out) return hr;
+    if (!memcmp(r, &IID_IDirectDraw4, sizeof(GUID))) {
+        hook(K_DDQI4, *out, 0, (void*)d3d6_ddqi4);
+        hook(K_CS4, *out, 6, (void*)h_cs4);
+    } else if (g_d3d6.gpu && !memcmp(r, &IID_IDirect3D3, sizeof(GUID))) {
+        make_vtables();
+        g_d3d.real = (IDirect3D3*)*out;   /* kept: the devices, their caps, the z formats */
+        g_d3d.refs++;
+        *out = &g_d3d;
+    }
+    return hr;
+}
+static HRESULT WINAPI d3d6_ddqi1(void* s, REFIID r, void** o) { return ddqi(0, s, r, o); }
+static HRESULT WINAPI d3d6_ddqi4(void* s, REFIID r, void** o) { return ddqi(1, s, r, o); }
+
+void d3d6_attach(void* ddraw) {
+    IDirectDraw* dd = (IDirectDraw*)ddraw;
+    if (!dd) return;
+    if (getenv("D3D6_LOG")) g_d3d6.log = 1;
+    hook(K_DDQI1, dd, 0, (void*)d3d6_ddqi1);
+    if (g_d3d6.force16) hook(K_EDM, dd, 8, (void*)h_edm);
+    /* a palette's vtable, for SetEntries: made once here and let go */
+    PALETTEENTRY e[256];
+    IDirectDrawPalette* p = NULL;
+    memset(e, 0, sizeof e);
+    if (dd->lpVtbl->CreatePalette(dd, DDPCAPS_8BIT | DDPCAPS_ALLOW256, e, &p, NULL) >= 0 && p) {
+        hook(K_SETENT, p, 6, (void*)h_setent);
+        p->lpVtbl->Release(p);
+    }
+}
+
+void* d3d6_window(void) { return g_hwnd; }
+long d3d6_frames(void) { return g_frames; }

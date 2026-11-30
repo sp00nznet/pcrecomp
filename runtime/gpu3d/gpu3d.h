@@ -106,6 +106,11 @@ void gpu3d_texture_free(gpu3d_tex** t);
 void gpu3d_begin(const gpu3d_image* under, int key);
 void gpu3d_clear(int x0, int y0, int x1, int y1, int target, uint32_t rgb, int depth, float z);
 void gpu3d_triangles(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni, const gpu3d_state* st);
+/* 2D drawn between two parts of the frame's 3D (a game that blits its 2D
+ * between scenes): `img` over the 3D so far, its pixels of value `key` holes;
+ * what is drawn after goes over it. Before the frame's 3D began, it begins it
+ * with img as the under layer. */
+void gpu3d_overlay(const gpu3d_image* img, int key);
 /* The picture: the frame's 3D, if it began, and `over` scaled over it, its
  * pixels of value `key` holes (-1: none). Then shown, or kept offscreen. */
 void gpu3d_present(const gpu3d_image* over, int key);
