@@ -852,8 +852,8 @@ static inline uint64_t mmx_pmullw(uint64_t a, uint64_t b) {
 static inline uint64_t mmx_pmaddwd(uint64_t a, uint64_t b) {
     uint64_t r = 0;
     for (int i = 0; i < 2; i++)
-        r |= MM_PUT_D(i, (int32_t)MM_W(a, i*2) * MM_W(b, i*2)
-                       + (int32_t)MM_W(a, i*2+1) * MM_W(b, i*2+1));
+        r |= MM_PUT_D(i, (uint32_t)((int32_t)MM_W(a, i*2) * MM_W(b, i*2))   /* the sum wraps: */
+                       + (uint32_t)((int32_t)MM_W(a, i*2+1) * MM_W(b, i*2+1)));   /* 2 x 0x8000^2 */
     return r;
 }
 /* Interleave: the low (or high) halves of a and b, a's element first. */

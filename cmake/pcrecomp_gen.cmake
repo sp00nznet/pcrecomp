@@ -37,7 +37,8 @@ function(pcrecomp_gen_sources target)
   # Signed arithmetic wraps, as the CPU's does: the lifted C adds and multiplies
   # int32_t values the original let overflow, and clang's optimiser otherwise
   # assumes they never do (Peggle's alpha blends came out posterized at /O2).
-  # MSVC's cl has no such switch and does not exploit the overflow the same way.
+  # MSVC's cl has no such switch; the lifter emits multiplies and negations
+  # unsigned (tools/lift/test_wrap_arith.py), so its output needs none.
   if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND MSVC)
     list(APPEND opts /clang:-fwrapv)
   elseif(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")

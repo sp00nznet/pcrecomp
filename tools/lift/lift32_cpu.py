@@ -1168,8 +1168,8 @@ class Lifter:
         if m == "pmaddwd":                     # two products summed per dword
             xd = self._xi(d)
             sets = " ".join(
-                "c->xmm[%d].i32[%d] = (int32_t)_d.i16[%d] * (int32_t)_s.i16[%d]"
-                " + (int32_t)_d.i16[%d] * (int32_t)_s.i16[%d];"
+                "c->xmm[%d].i32[%d] = (int32_t)((uint32_t)((int32_t)_d.i16[%d] * _s.i16[%d])"
+                " + (uint32_t)((int32_t)_d.i16[%d] * _s.i16[%d]));"   # the sum wraps
                 % (xd, i, 2 * i, 2 * i, 2 * i + 1, 2 * i + 1) for i in range(4))
             return [f"{{ XMM _s = {self._xm(insn, s)};"
                     f" XMM _d = c->xmm[{xd}]; {sets} }}"]
