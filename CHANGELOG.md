@@ -7,6 +7,11 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- `lift64_cpu`: `sqrtpd`, `roundss`/`roundsd` (SSE4.1: the imm8 mode, or MXCSR.RC with bit 2) and
+  `tzcnt` (BMI1: the operand width for a zero source, CF/ZF as defined) are lifted instead of
+  left as `RECOMP_TODO` (#243). Found in Project Zomboid's server DLLs (PZBullet64 has 181
+  `sqrtpd`), whose host emulated them in its TODO handler. `tools/lift/test_lift64_round_tzcnt.py`
+  compiles 93 cases and compares them with the instructions' definitions.
 - `runtime/gpu3d`: a second texture stage (#240). `gpu3d_state` gains `op2` .. `uv2` (Direct3D 6's
   stage 1 color and alpha ops and arguments, its texture, filter and addressing, its own coordinate
   set); zeroed, as every caller's memset leaves it, it is off. d3d6 passes stage 1 and a vertex
