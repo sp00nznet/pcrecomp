@@ -7,6 +7,9 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- lift32: the bt family sets the carry it tests, for a following `sbb`/`adc` (#233). The CRT's
+  `_ftol2` takes a float's sign with `btr ecx, 15; sbb edx, edx`; every negative float converted to
+  its absolute value (Sven Co-op's surface extents, "AllocBlock: full").
 - lift32: `push reg; ret` of the dummy return address is a plain return, not a jump through it
   (#231). MSVC's `__EH_epilog3` ends that way, and the missed jump zeroed eax, so every
   `__EH_prolog3` function returned 0 (Sven Co-op's `std::locale::_Init`).
