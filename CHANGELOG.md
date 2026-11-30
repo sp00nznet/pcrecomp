@@ -929,6 +929,10 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- generate: a computed `jmp reg` into a run of one-byte copies (`and r, M; neg r; add r, imm;
+  jmp r`, AMD's memcpy_amd, inlined as appMemcpy into every Unreal Engine 2 module) takes
+  imm-0..imm-M as roots of the body; the run was never reached and every tail copy was an
+  unresolved ITAIL (UT2004 Core.dll 0x101011CE) (#241).
 - native32: the native bridge puts the host's x87 control word back after every native call.
   Direct3D 7, 8 and 9 set the calling thread to 24-bit precision at `CreateDevice` (unless the
   device has `FPU_PRESERVE`) and leave it there; the lifted FPU is the host's C doubles, so every
