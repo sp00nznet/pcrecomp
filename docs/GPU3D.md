@@ -17,6 +17,7 @@ gpu3d the vertices with a state block in Direct3D's own values, and gpu3d does t
 | `gpu3d.h` | the interface |
 | `gpu3d.c` | Direct3D 11: the device, the pipeline, the layers, the window or offscreen picture |
 | `gpu3d_selftest.c` | the checks, offscreen: no window and no game |
+| `d3d6.h`, `d3d6.c` | Direct3D 6 on gpu3d for a game on the real DirectDraw (a native32 title): see below |
 | `cmake/pcrecomp_gpu3d.cmake` | `pcrecomp_gpu3d(<target>)`: the file and its libraries |
 
 ## Why its own module, and why not the whole of Direct3D
@@ -81,6 +82,12 @@ address never draws the old one's picture (XWA's bug, fixed there by a version s
 cards of the day), or nearest, bilinear, trilinear or anisotropic 16x over the mips. **MSAA**:
 `g_gpu3d.msaa`, 1 to 8, fewer if the adapter can't.
 
+**2D between the 3D.** Some games blit their 2D between scenes, not only before and after them
+(LithTech draws a 2D surface in 3D mode by ending the scene, blitting, and beginning it again).
+`gpu3d_overlay(image, key)` puts what the game drew so far over the 3D target as a layer, its key
+pixels holes, so the 3D drawn after it goes over it: the order on screen is the order the game
+drew in. The first layer of a frame is its under layer.
+
 ## The window, or none
 
 `gpu3d_open(hwnd, 0, 0)` draws into the title's window with a swap chain of its own (flip model,
@@ -109,12 +116,51 @@ clang-cl /I. gpu3d_selftest.c gpu3d.c d3d11.lib dxgi.lib dxguid.lib user32.lib
 gpu3d_selftest [out.bmp]          (GPU3D_DRIVER=warp: on WARP)
 ```
 
-21 checks, offscreen at 960x480: a solid triangle, a 2x2 texture's four texels through the game's
+24 checks, offscreen at 960x480: a solid triangle, a 2x2 texture's four texels through the game's
 nearest filter, the colour key (its hole shows what is under), half-white alpha blending over black,
 vertex fog, flat shading, Gouraud, the 2D over the 3D and its holes, the bars outside the picture,
 Hor+ drawing left of the picture, a texture made again for a new version, the under layer and its
-key, the mouse's way back to the game's coordinates, and textures freed. They pass on the Radeon
+key, 2D between two parts of the 3D (over the 3D before it, under the 3D after), the mouse's way back to the game's coordinates, and textures freed. They pass on the Radeon
 RX 6700 and on WARP.
+
+## Direct3D 6 over the real DirectDraw: d3d6
+
+A native32 title runs its game against Windows' own DirectDraw, whose surfaces end up in system
+memory (there is no HAL), so Direct3D's RGB software device is the only one that draws into them.
+`d3d6.c` is a Direct3D 6 for such a game with nothing else to write: after its `DirectDrawCreate`,
+`d3d6_attach(ddraw)` patches DirectDraw's own vtables (each patch remembers what it replaced and
+calls it, so it chains with native32's DirectDraw fixes in either order). Windows' compatibility
+shims hook some slots again over ours on a desktop with a display (not on native32_headless's), so
+a hook goes in again whenever it finds another function in its slot, and one level down it calls
+the function it found first, which ends a chain that would call itself.
+
+| Patched | What it does |
+|---|---|
+| `IDirectDraw`, `IDirectDraw4` QueryInterface | `IDirect3D3` is d3d6's |
+| `IDirectDraw4` CreateSurface | a surface made without a pixel format, the primary aside, is 5-6-5 (`force16`): windowed, it would take the desktop's 32 bits, which the games of the day could not draw; the primary is noted |
+| `IDirectDraw` EnumDisplayModes | each mode also as 16-bit, and `mode_w` x `mode_h`: a game that takes a windowed size only from the list (LithTech) can draw at any |
+| `IDirectDrawSurface4` QueryInterface | which surface an `IDirect3DTexture2` is |
+| `IDirectDrawSurface4` Blt, BltFast, GetDC, Lock | 2D into the back buffer; a new version of a texture; a blit of the back buffer to the primary is the present |
+| `IDirectDrawPalette` SetEntries | 8-bit textures made again |
+
+`IDirect3D3` wraps the real one, so the devices the game enumerates and their caps are Windows'
+(the RGB device's), and a real RGB device is made once to list its texture formats: the game takes
+the paths it took in software (Shogo: 8-bit and 4-4-4-4 textures, two-pass lightmapping). Its
+`CreateDevice` makes d3d6's device, whatever device was asked for. The device draws
+`DrawPrimitive` and `DrawIndexedPrimitive` of pre-transformed vertices (`D3DFVF_XYZRHW`, any
+colours, the first texture coordinates) as lists, strips and fans with stage 0's texture and ops
+(`SetTextureStageState`, or the older `TEXTUREMAPBLEND`); table fog becomes vertex fog from w.
+Textures stay the game's real surfaces and are uploaded when a lock, blit or palette changed them.
+What d3d6 does not answer logs once (`D3D6_LOG=1`) and fails: execute buffers, lights, vertex
+buffers, untransformed vertices, stage 1 and later (a game that sees one stage, as on the RGB device,
+lightmaps in two passes, which gpu3d's blending draws), lines and points.
+
+The 2D: the game's blits and locks go into its real back buffer. When it next draws 3D, d3d6 puts
+the back buffer in as a layer (`gpu3d_overlay`) and fills it with the key, so the 2D lands where it
+was drawn in the order. The game's present (a blit of the back buffer to the primary) becomes
+`gpu3d_present`. With `g_d3d6.gpu` 0 the real device draws as before and only the present goes
+through gpu3d: the original picture in gpu3d's window. `g_d3d6_counts` has the draws, uploads,
+layers and time a frame for a title's frame-rate line. Pilot: Shogo (shogo-recomp).
 
 ## Adopting it
 

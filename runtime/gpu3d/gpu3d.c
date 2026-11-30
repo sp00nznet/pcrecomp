@@ -595,7 +595,7 @@ static void unmap(ID3D11Buffer* b) { ID3D11DeviceContext_Unmap(G.ctx, (ID3D11Res
 static void quad(int k, const RECT* r, ID3D11RenderTargetView* rt, int over) {
     struct { float src[2], dst[2]; int mode, over, pad[2]; } cb = {
         { (float)G.w2d[k], (float)G.h2d[k] }, { (float)(r->right - r->left), (float)(r->bottom - r->top) },
-        k ? GPU3D_SMOOTH : g_gpu3d.scale == GPU3D_INTEGER ? GPU3D_NEAREST : g_gpu3d.scale, over, { 0, 0 } };
+        k && !over ? GPU3D_SMOOTH : g_gpu3d.scale == GPU3D_INTEGER ? GPU3D_NEAREST : g_gpu3d.scale, over, { 0, 0 } };
     void* m = map(G.cb_q, D3D11_MAP_WRITE_DISCARD);
     if (!m) return;
     memcpy(m, &cb, sizeof cb);
@@ -631,6 +631,18 @@ void gpu3d_begin(const gpu3d_image* under, int key) {
         quad(1, &r, G.rtv3d, 0);
     }
     G.began = 1;
+}
+
+/* 2D the game drew between two parts of its 3D: over the 3D so far, at the
+ * scaling chosen, its pixels of value key holes; the 3D drawn after it goes
+ * over it. The first of a frame is its under layer. */
+void gpu3d_overlay(const gpu3d_image* img, int key) {
+    if (!G.ok || !G.t3d || !img) return;
+    if (!G.began) { gpu3d_begin(img, key); return; }
+    if (upload_2d(1, img, key, 0)) {
+        RECT r = { G.pic.left - G.r3d.left, 0, G.pic.right - G.r3d.left, G.h3d };
+        quad(1, &r, G.rtv3d, 1);
+    }
 }
 
 static ID3D11BlendState* blend_for(const gpu3d_state* s) {

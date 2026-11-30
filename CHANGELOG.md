@@ -7,6 +7,21 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- `runtime/gpu3d/d3d6.c`: Direct3D 6 on gpu3d for a game on the real DirectDraw (a native32
+  title), with nothing for the title to write but `d3d6_attach(ddraw)` after its
+  `DirectDrawCreate`. `IDirect3D3` wraps Windows' (its devices, caps and the RGB device's texture
+  formats, so the game takes its software paths); the device draws pre-transformed
+  `DrawPrimitive`/`DrawIndexedPrimitive` with stage 0 and table fog as vertex fog; textures stay
+  the game's surfaces, uploaded when a lock, blit or palette changes them; surfaces made without a
+  pixel format are 5-6-5 and every display mode is listed as 16-bit too (plus a size the title
+  names), which replaces Windows' `16BITCOLOR` relaunch; the 2D blitted between scenes lands in
+  order; the present is `gpu3d_present`. Its DirectDraw hooks go in again when Windows'
+  compatibility shims hook a slot over them, guarded against calling themselves. `g_d3d6.gpu = 0`
+  keeps the real device and presents through gpu3d. And `gpu3d_overlay()`: 2D between two parts of
+  a frame's 3D (3 more self-test checks, 24, on the RX 6700 and WARP). Opt-in. Pilot: Shogo
+  (LithTech), in its first mission on the RX 6700, offscreen: 5.2-5.7 frames a second on the RGB
+  device at 640x480, 30-34 on the GPU with the engine at 640x480 and the picture at 1920x1080,
+  26-28 with the engine at 1920x1080, 16-17 at 3840x2160 (#235).
 - lift32: the bt family sets the carry it tests, for a following `sbb`/`adc` (#233). The CRT's
   `_ftol2` takes a float's sign with `btr ecx, 15; sbb edx, edx`; every negative float converted to
   its absolute value (Sven Co-op's surface extents, "AllocBlock: full").
