@@ -921,6 +921,12 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- native32: the native bridge puts the host's x87 control word back after every native call.
+  Direct3D 7, 8 and 9 set the calling thread to 24-bit precision at `CreateDevice` (unless the
+  device has `FPU_PRESERVE`) and leave it there; the lifted FPU is the host's C doubles, so every
+  lifted x87 result after that was rounded to a float, and `fistp`'s rounding stopped rounding.
+  Red Faction's software-transformed levels drew as streaks. The guest's own control word
+  (`g_fpu_cw`) is untouched. On for every title; `native32_selftest` checks it (#239).
 - native32: a primary surface made through `IDirectDraw2::CreateSurface` is primed as the
   version 1 surface it is, so the `IDirectDrawSurface2` queried from it is hooked and its blits
   reach `native32_on_present` and `native32_on_present_take`. Primed under the Surface2 slot, its
