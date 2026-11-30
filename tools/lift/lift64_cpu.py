@@ -185,6 +185,7 @@ SSE64_EXTRA = (
                  'unpcklpd', 'unpckhpd', 'movhlps', 'movlhps',
                  'movmskps', 'movmskpd', 'sqrtps', 'rcpps',
                  'rsqrtps', 'rsqrtss', 'rcpss', 'cvtdq2pd',
+                 'sqrtpd', 'roundss', 'roundsd',
                  'movlps', 'movhps', 'movlpd', 'movhpd',
                  'cvtsi2ssl', 'cvtsi2sdl', 'cvtsi2ssq', 'cvtsi2sdq',
                  'ldmxcsr', 'stmxcsr'})
@@ -827,6 +828,33 @@ class Lifter:
                             for i in range(4))
             return ['{ XMM _s = %s; %s }' % (self._xm(insn, s), body)]
 
+        if m == 'sqrtpd':
+            n = self._xi(d)
+            body = ' '.join('c->xmm[%d].f64[%d] = sqrt(_s.f64[%d]);' % (n, i, i)
+                            for i in range(2))
+            return ['{ XMM _s = %s; %s }' % (self._xm(insn, s), body)]
+
+        # SSE4.1 scalar rounding: imm8 bits 1:0 pick the mode (nearest-even,
+        # down, up, toward zero) unless bit 2 says "MXCSR.RC decides"; bit 3
+        # only masks the precision exception. The upper lane(s) of the
+        # destination are kept. Bullet and the STL's floor/ceil reach these
+        # once SSE4.1 is reported; nearbyint assumes the host rounds to
+        # nearest, as the lifted code's own arithmetic does.
+        if m in ('roundss', 'roundsd') and len(ops) == 3 and ops[2].type == X86_OP_IMM:
+            wide = m == 'roundsd'
+            rd_ = self._sd if wide else self._ss
+            sfx = '' if wide else 'f'
+            fns = ['nearbyint', 'floor', 'ceil', 'trunc']
+            imm = ops[2].imm & 0xFF
+            if imm & 4:
+                x = '_x'
+                sel = ('%s(%s)' % (fns[3] + sfx, x))
+                for k in (2, 1, 0):
+                    sel = '(_m == %d ? %s%s(%s) : %s)' % (k, fns[k], sfx, x, sel)
+                return ['{ %s _x = %s; unsigned _m = (c->mxcsr >> 13) & 3; %s = %s; }'
+                        % ('double' if wide else 'float', rd_(insn, s), rd_(insn, d), sel)]
+            return ['%s = %s%s(%s);' % (rd_(insn, d), fns[imm & 3], sfx, rd_(insn, s))]
+
         if m in ('rsqrtss', 'rcpss'):
             fn = 'sse_rsqrt' if m == 'rsqrtss' else 'sse_rcp'
             return ['%s = %s(%s);' % (self._ss(insn, d), fn, self._ss(insn, s))]
@@ -1164,6 +1192,17 @@ class Lifter:
             return [self.dst_write(insn, d, '%s(c, %s, %s, %d)'
                                    % (fn, self._read_dst(insn, d),
                                       self.src(insn, s), d.size))]
+        # BMI1 tzcnt: the trailing zero count, the operand width for a zero
+        # source (where bsf leaves its destination alone). CF says the source
+        # was zero, ZF that the count is; OF/SF/PF/AF are undefined.
+        if m == 'tzcnt':
+            d, s = two()
+            bits = s.size * 8
+            return ['{ uint64_t _s = %s & mask_sz(%d); uint64_t _n = 0;' % (self.src(insn, s), s.size),
+                    '  if (!_s) _n = %d; else while (!((_s >> _n) & 1)) _n++;' % bits,
+                    '  bitscan_undef_flags(c); c->cf = _s == 0; c->zf = _n == 0;',
+                    '  %s }' % self.dst_write(insn, d, '_n')]
+
         if m in ('bsf', 'bsr'):
             d, s = two()
             fn = 'op_' + m
