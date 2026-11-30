@@ -32,6 +32,13 @@ static int __stdcall add3(int a, int b, int c) { return a + b * 10 + c * 100; }
 static int __cdecl sub2(int a, int b) { return a - b; }
 static int __fastcall this_plus(int self, int unused, int x) { (void)unused; return self + x; }
 static double __cdecl half(int a) { return a / 2.0; }
+/* What Direct3D does at CreateDevice without FPU_PRESERVE: 24-bit precision */
+static int __stdcall to_single(int unused) {
+    unsigned short cw = 0x007F;
+    (void)unused;
+    __asm { fldcw cw }
+    return 0;
+}
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -76,6 +83,13 @@ int main(void) {
     call(half, 1, h, &after);
     CHECK(g_fp_top == top + 1);          /* one value pushed on the lifted x87 */
     CHECK(g_st[0] == 3.5);
+
+    g_esp = esp0;                        /* the host's control word survives a callee's */
+    unsigned short cw0, cw1;
+    __asm fnstcw cw0
+    call(to_single, 1, h, &after);
+    __asm fnstcw cw1
+    CHECK(cw1 == cw0);
 
     mach_leave();
 

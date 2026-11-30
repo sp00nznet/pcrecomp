@@ -626,7 +626,7 @@ static void native_bridge(void) {
     uint32_t fn = g_native_target;
     uint32_t* src = (uint32_t*)(uintptr_t)(g_esp + 4);   /* past the dummy ret */
     uint32_t this_ecx = g_ecx, r_eax, r_edx, purge;
-    uint16_t sw0, sw1;
+    uint16_t sw0, sw1, cw0;
     double r_st = 0;
     const char* saved_import = g_cur_import;
     if (native32_trace_native) {
@@ -667,6 +667,7 @@ static void native_bridge(void) {
      * (ArbitraryUserPointer, fs:[0x14], its old value saved and put back, so a
      * nested bridge through a callback unwinds in order). */
     __asm {
+        fnstcw cw0               ; the host's control word, put back below
         fnstsw ax
         mov  sw0, ax             ; x87 TOP before
         mov  edx, src
@@ -695,10 +696,20 @@ static void native_bridge(void) {
         mov  r_eax, eax
         mov  r_edx, edx
         mov  purge, ecx
+        fldcw cw0                ; see below
         fxam                     ; C3..C0 classify st(0)
         fnstsw ax
         mov  sw1, ax             ; x87 TOP after
     }
+    /* The x87 control word comes back as it went in. Direct3D (7, 8 and 9,
+     * unless the device is made with FPU_PRESERVE) sets the calling thread
+     * to 24-bit precision at CreateDevice and leaves it there. The lifted
+     * FPU is the host's C doubles, so from then on every lifted x87 result
+     * was rounded to a float's 24 bits, and nearbyint (fistp's rounding)
+     * stopped rounding: Red Faction's software-transformed vertices came out
+     * with broken 1/w, and its levels drew as streaks. The guest's own
+     * control word is g_fpu_cw, never the host's, so nothing the guest asked
+     * for is lost. Direct3D at 53 bits is only slower, as FPU_PRESERVE is. */
     /* A float result comes back in st(0): TOP moved down by exactly one and
      * st(0) is not empty. A native fninit/_fpreset also moves TOP; without the
      * fxam check that read as a returned float and pushed junk onto the lifted
