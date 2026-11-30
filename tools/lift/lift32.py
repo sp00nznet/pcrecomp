@@ -1061,7 +1061,7 @@ class Lifter:
                 # method dereferencing address 8. Unlike the cmp/sbb case
                 # below, NEG's carry is unambiguous and purely local.
                 lines.append(f"_cf = ({a}) != 0;")
-                lines.append(f"{self._fmt_write(ops[0], f'(uint32_t)(-(int32_t){a})')}; {comment}")
+                lines.append(f"{self._fmt_write(ops[0], f'(uint32_t)(0u - (uint32_t){a})')}; {comment}")
                 self._flag_state = ('sub', "_flag_a, _flag_b")
 
         elif m == 'not':
@@ -1101,14 +1101,19 @@ class Lifter:
             self._flag_state = None
 
         elif m == 'imul':
+            # The low half of a product is the same signed or unsigned, so the
+            # multiply is unsigned: a signed one that overflows is undefined in
+            # C, and an optimiser (clang without -fwrapv, MSVC's cl, which has
+            # no such switch) may assume it never does. Fixed-point code
+            # overflows on purpose (Sim Theme Park has 9,960 such multiplies).
             if len(ops) == 2:
                 a = self._fmt_read(ops[0])
                 b = self._fmt_read(ops[1])
-                lines.append(f"{self._fmt_write(ops[0], f'(uint32_t)((int32_t){a} * (int32_t){b})')}; {comment}")
+                lines.append(f"{self._fmt_write(ops[0], f'(uint32_t)((uint32_t){a} * (uint32_t){b})')}; {comment}")
             elif len(ops) == 3:
                 b = self._fmt_read(ops[1])
                 c = self._fmt_read(ops[2])
-                lines.append(f"{self._fmt_write(ops[0], f'(uint32_t)((int32_t){b} * (int32_t){c})')}; {comment}")
+                lines.append(f"{self._fmt_write(ops[0], f'(uint32_t)((uint32_t){b} * (uint32_t){c})')}; {comment}")
 
         elif m in ('div', 'idiv'):
             if len(ops) == 1:
@@ -1145,7 +1150,7 @@ class Lifter:
                     lines.append(f"  if (_dv) {{ eax = (uint32_t)(_dividend / _dv); edx = (uint32_t)(_dividend % _dv); }}")
                     lines.append(f"  else {{ eax = 0; edx = 0; }} }}")
                 else:
-                    lines.append(f"{{ int64_t _dividend = ((int64_t)(int32_t)edx << 32) | eax; int32_t _dv = (int32_t){divisor}; {comment}")
+                    lines.append(f"{{ int64_t _dividend = (int64_t)(((uint64_t)edx << 32) | eax); int32_t _dv = (int32_t){divisor}; {comment}")
                     lines.append(f"  if (_dv && !(_dv == -1 && _dividend == INT64_MIN)) {{ eax = (uint32_t)((int32_t)(_dividend / _dv)); edx = (uint32_t)((int32_t)(_dividend % _dv)); }}")
                     lines.append(f"  else {{ eax = 0; edx = 0; }} }}")
 
