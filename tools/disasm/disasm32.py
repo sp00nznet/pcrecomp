@@ -1523,6 +1523,14 @@ def drop_mid_instruction_entries(read_va, functions, code_start, code_end,
         return zip(*r)
 
     static_keep = set(keep)
+    # A start on a 16-byte boundary right after int3 padding is MSVC's own
+    # function alignment, and as good as a call for evidence: whatever decode
+    # straddles it began somewhere false. Sven Co-op's hw.dll registers its
+    # console commands with `push offset handler` only; 0x01D500F0 (after
+    # `ret; int3`) was dropped for a weak decode that ran over it, and the
+    # command's first call through the table found no lifted function.
+    static_keep |= {a for a in functions
+                    if a % 16 == 0 and code_start < a < code_end and read_va(a - 1, 1) == b'\xcc'}
     for _ in range(max_rounds):
         # A call is evidence only while the body making it is still an entry:
         # a garbage decode's `call` protected garbage (see `callers`).
@@ -1912,6 +1920,17 @@ def demo():
     gone = drop_mid_instruction_entries(_read, cat, 0x1000, 0x1000 + len(blob),
                                         verbose=False, weak={0x1000})
     assert gone == 1 and list(cat) == [0x1000], (gone, cat)
+    # ...unless the inner one is 16-aligned right after int3 padding: that is
+    # MSVC's function alignment, and the straddling decode is the false one
+    # (Sven Co-op's hw.dll 0x01D500F0). 0x100C: mov eax, 0xC3CCCCCC; ret.
+    pad = bytes([0xCC] * 12) + bytes([0xB8, 0xCC, 0xCC, 0xCC, 0xC3, 0xC3])
+    def _read_pad(va, n):
+        off = va - 0x1000
+        return pad[off:off + n] if 0 <= off < len(pad) else b""
+    cat = {0x100C: 6, 0x1010: 1}
+    drop_mid_instruction_entries(_read_pad, cat, 0x1000, 0x1000 + len(pad),
+                                 verbose=False, weak={0x100C, 0x1010})
+    assert list(cat) == [0x1010], cat
 
     # ...and a neighbour that had been clamped onto the dropped entry gets its
     # extent back. Left at 2 bytes it would end in a fallthrough to an address
