@@ -1322,7 +1322,12 @@ static HRESULT WINAPI dd_surf(int k, void* self, void* desc, void** out, void* o
         *caps = was;
     }
     if (hr >= 0 && caps && (*caps & 0x200) && out && *out) {      /* DDSCAPS_PRIMARYSURFACE */
-        dd_prime(*out, k);
+        /* By the surface's version, not the DirectDraw's: IDirectDraw2 makes
+         * an IDirectDrawSurface (v1) too. Primed as k=1, its v1 vtable (already
+         * k=0's from an earlier primary) kept the old surface as k=0's primary,
+         * so the Surface2 queried from the new one was never primed and its
+         * blits never reached the host (Allegro 4's windowed DirectDraw: AGS). */
+        dd_prime(*out, k == 1 ? 0 : k);
     }
     return hr;
 }
