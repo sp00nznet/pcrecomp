@@ -8,21 +8,21 @@
  *
  * The 3D target is the size of the 3D on the back buffer (the picture, or
  * wider for Hor+), multisampled. Vertices come in the game's coordinates with
- * Direct3D 3-9's pixel centres (integer coordinates); the vertex shader adds
+ * Direct3D 3-9's pixel centers (integer coordinates); the vertex shader adds
  * half a pixel and scales to the target, and divides by rhw so textures are
- * perspective-correct. Colours and depth are interpolated in screen space, as
- * the cards of the day did (and the software rasterisers titles had before).
- * The fixed-function pixel pipeline (texture blend, colour key, specular,
+ * perspective-correct. Colors and depth are interpolated in screen space, as
+ * the cards of the day did (and the software rasterizers titles had before).
+ * The fixed-function pixel pipeline (texture blend, color key, specular,
  * vertex fog, alpha test) is one pixel shader; alpha blending and the depth
  * test are state objects made once per combination. The target's alpha stays
- * 1 (colour writes only): a 16-bit target of the day had no alpha, so
+ * 1 (color writes only): a 16-bit target of the day had no alpha, so
  * D3DBLEND_DESTALPHA was 1.
  *
  * Textures are converted to BGRA8 as raster.c-style software paths did
  * (each channel to 0..255 by its mask), with a full mip chain for the
- * trilinear and anisotropic filters. A colour-keyed texture without alpha
- * keeps the key in its alpha, and its keyed texels take their neighbours'
- * colour, so bilinear filtering draws no dark fringe.
+ * trilinear and anisotropic filters. A color-keyed texture without alpha
+ * keeps the key in its alpha, and its keyed texels take their neighbors'
+ * color, so bilinear filtering draws no dark fringe.
  *
  * The 2D (gpu3d_present) is premultiplied: a hole is (0,0,0,0), so filtered
  * scaling blends a HUD's edges into the 3D instead of into black. The shaders
@@ -356,7 +356,7 @@ static int make_pipeline(void) {
     bd.RenderTarget[0].DestBlend = bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
     bd.RenderTarget[0].BlendOp = bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
     ID3D11Device_CreateBlendState(G.dev, &bd, &G.bs_over);
-    memset(&bd, 0, sizeof bd);               /* a depth-only clear: no colour */
+    memset(&bd, 0, sizeof bd);               /* a depth-only clear: no color */
     ID3D11Device_CreateBlendState(G.dev, &bd, &G.bs_none);
     D3D11_DEPTH_STENCIL_DESC dd = { 0 };
     dd.DepthFunc = D3D11_COMPARISON_ALWAYS;
@@ -519,7 +519,7 @@ static uint32_t chan(uint32_t v, uint32_t m) {
 }
 
 /* img -> BGRA8 (0xAARRGGBB) in G.px, each channel to 0..255 by its mask as
- * the software rasterisers did. A pixel of value key, or a keyed one, becomes
+ * the software rasterizers did. A pixel of value key, or a keyed one, becomes
  * `keyed` (a hole, or black). */
 static uint32_t* convert(const gpu3d_image* img, int key, uint32_t keyed, int* alpha) {
     size_t n = (size_t)img->w * img->h;
@@ -530,7 +530,7 @@ static uint32_t* convert(const gpu3d_image* img, int key, uint32_t keyed, int* a
     if (bpp == 8)
         for (int i = 0; i < 256; i++) pal[i] = 0xFF000000u | (img->pal ? img->pal[i] & 0xFFFFFFu : (uint32_t)i * 0x010101u);
     *alpha = bpp != 8 && img->amask;
-    /* 16 bits: every value's colour from a table, made again when the masks
+    /* 16 bits: every value's color from a table, made again when the masks
      * change (a channel by its mask was a loop and a divide a channel, ~30 ms
      * a frame for a 1920x1080 back buffer). */
     static uint32_t lut16[65536], lut_masks[4];
@@ -565,7 +565,7 @@ static uint32_t* convert(const gpu3d_image* img, int key, uint32_t keyed, int* a
     return G.px;
 }
 
-/* A keyed texel takes its unkeyed neighbours' colour (its alpha stays 0), so
+/* A keyed texel takes its unkeyed neighbors' color (its alpha stays 0), so
  * a bilinear sample at a hole's edge is not darkened by it. */
 static void bleed(uint32_t* p, int w, int h) {
     static const int dx[4] = { -1, 1, 0, 0 }, dy[4] = { 0, 0, -1, 1 };
@@ -831,7 +831,7 @@ void gpu3d_triangles(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni,
 }
 
 /* A clear of the whole view is the whole target (Hor+'s sides too); of a part
- * of it, two triangles at depth z with the colour or the depth masked off. */
+ * of it, two triangles at depth z with the color or the depth masked off. */
 void gpu3d_clear(int x0, int y0, int x1, int y1, int target, uint32_t rgb, int depth, float z) {
     static ID3D11DepthStencilState* ds_write;
     if (!G.ok || !G.t3d || (!target && !depth)) return;

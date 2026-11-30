@@ -4,7 +4,7 @@
  *
  * native32 runs a 1998-1999 game against Windows' own DirectDraw, whose
  * surfaces end up in system memory (no HAL today), and Direct3D's RGB
- * software rasteriser is the only device that draws into them: 640x480, a
+ * software rasterizer is the only device that draws into them: 640x480, a
  * few frames a second. d3d6 answers the game's QueryInterface for
  * IDirect3D3 with its own, whose device hands the triangles (D3DTLVERTEX
  * DrawPrimitive and DrawIndexedPrimitive) to gpu3d. Everything else stays

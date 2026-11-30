@@ -20,7 +20,7 @@
  * its texture formats, so the game picks what it picked before. CreateDevice
  * then makes d3d6's device, whatever device was asked for. What it draws:
  * DrawPrimitive and DrawIndexedPrimitive of pre-transformed vertices
- * (D3DFVF_XYZRHW, any colours, up to two texture coordinate sets) as lists,
+ * (D3DFVF_XYZRHW, any colors, up to two texture coordinate sets) as lists,
  * strips and fans, with stages 0 and 1 (a lightmap or a detail texture over
  * the base one, as LithTech 2 draws in one pass). Table fog is made vertex fog,
  * from w. What it does not answer logs once (g_d3d6.log or D3D6_LOG=1) and
@@ -149,7 +149,7 @@ static void touched(IDirectDrawSurface4* s) {
 }
 
 /* A surface as gpu3d sees it, locked (unlock it after); a texture's palette
- * and colour key go in too. */
+ * and color key go in too. */
 static int image_of(IDirectDrawSurface4* s, gpu3d_image* img, uint32_t* pal) {
     DDSURFACEDESC2 d;
     memset(&d, 0, sizeof d);
@@ -495,7 +495,7 @@ static int texop(const dev_t* o) {
         if (c != D3DTOP_MODULATE) lg("MODULATE2X/4X drawn as MODULATE");
         return a == D3DTOP_MODULATE ? D3DTBLEND_MODULATEALPHA : D3DTBLEND_MODULATE;
     }
-    lg("a stage 0 colour op drawn as MODULATE");
+    lg("a stage 0 color op drawn as MODULATE");
     return D3DTBLEND_MODULATE;
 }
 
@@ -685,7 +685,7 @@ static HRESULT WINAPI d_gettss(dev_t* o, DWORD s, D3DTEXTURESTAGESTATETYPE t, LP
 static HRESULT WINAPI d_settss(dev_t* o, DWORD s, D3DTEXTURESTAGESTATETYPE t, DWORD v) {
     if (s < 2 && (unsigned)t < 32) o->tss[s][t] = v;
     if (s == 0 && (t == D3DTSS_COLOROP || t == D3DTSS_ALPHAOP)) o->texop_legacy = 0;
-    if (s >= 2 && t == D3DTSS_COLOROP && v != D3DTOP_DISABLE) lg("not drawn: stage 2's colour op or later");
+    if (s >= 2 && t == D3DTSS_COLOROP && v != D3DTOP_DISABLE) lg("not drawn: stage 2's color op or later");
     return D3D_OK;
 }
 static HRESULT WINAPI d_validate(dev_t* o, LPDWORD passes) {

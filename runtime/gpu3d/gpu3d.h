@@ -6,7 +6,7 @@
  * it transformed, lit and clipped them itself) with the fixed-function state
  * of the cards of the day. A title's Direct3D shim -- execute buffers or
  * DrawPrimitive, whichever its game uses, on whatever DirectDraw shim it has
- * -- hands those triangles here instead of to a software rasteriser. They are
+ * -- hands those triangles here instead of to a software rasterizer. They are
  * drawn into a target the size of the picture on screen, so the geometry is
  * as sharp as the window is big, and composited with the game's 2D:
  *
@@ -41,8 +41,8 @@ typedef struct {
     int w, h, pitch;
     int bpp;                   /* 8 (pal), 16 or 32 */
     uint32_t rmask, gmask, bmask, amask;   /* 16 and 32 bits; amask 0: opaque */
-    const uint32_t* pal;       /* 8 bits: 256 colors, 0x00RRGGBB (NULL: grey) */
-    int keyed;                 /* a source colour key: values key_lo..key_hi are holes */
+    const uint32_t* pal;       /* 8 bits: 256 colors, 0x00RRGGBB (NULL: gray) */
+    int keyed;                 /* a source color key: values key_lo..key_hi are holes */
     uint32_t key_lo, key_hi;
 } gpu3d_image;
 
@@ -63,7 +63,7 @@ typedef struct {
     int specular;              /* SPECULARENABLE */
     int fog;                   /* FOGENABLE: vertex fog, by the specular's alpha */
     uint32_t fogcolor;         /* FOGCOLOR, 0x00RRGGBB */
-    int flat;                  /* SHADEMODE flat: a triangle's first vertex colours it */
+    int flat;                  /* SHADEMODE flat: a triangle's first vertex colors it */
     int cull;                  /* CULLMODE: 1 none, 2 clockwise, 3 counter-clockwise */
     /* Stage 1 (Direct3D 6's second texture stage: a lightmap or a detail map
      * over stage 0's result), in Direct3D 6's own values. op2 0 or
