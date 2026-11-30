@@ -7,6 +7,9 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- disasm32: an entry 16-aligned right after `int3` padding is kept like a call target, so a weak
+  decode straddling it goes instead (#230). Sven Co-op's console command handlers, named only by
+  `push offset`, were dropped and never lifted.
 - `tools/drm/popcapdrm.py`: the game out of a PopCap DRM wrapper (`DRMProtectRun2`, PopCap's
   2006-2008 games), statically: the inner PE32 after the `!popcapdrmprotect!` marker, unchanged, to
   the end of its sections or its signature. `--selftest`. Checked on the Steam Peggle Deluxe, Nights
