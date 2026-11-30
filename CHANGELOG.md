@@ -7,6 +7,12 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- recomp16 `ems.h`: EMS 4.0 (INT 67h 40h-4Ch, a frame at E000 over 4 MB) for real-mode guests,
+  header-only, from the copies in the DOS16 game repos (#238). Every call writes back the bytes the
+  guest changed in each window and reloads every window, so a page mapped into two windows reads
+  the same through both; the copies wrote a window back only when it was remapped, and Space
+  Quest I's interpreter read a swapped-out script back stale (SCI error 1). Coherent at each call,
+  not between calls. `-DEMS_SELFTEST`.
 - `runtime/cdda/`: a CD's Red Book audio from the user's BIN/CUE (one BIN, or one per track), for
   any host whose game plays CD tracks (#237). `cdda_mix` adds the play to the host's output at its
   own rate, so the play position is the audio mixed (deterministic under an emulated clock);
