@@ -848,22 +848,8 @@ class Lifter:
         if m in ('ucomiss', 'comiss', 'ucomisd', 'comisd'):
             rd_ = self._sd if m.endswith('sd') else self._ss
             return ['sse_compare(c, %s, %s);' % (rd_(insn, d), rd_(insn, s))]
-
+            
         # ---- compares that write a mask ----
-        mm = SSE_CMP_RE.match(m)
-        if mm:
-            pred, width = mm.group(1), mm.group(2)
-            wide = width == 'sd'
-            rd_ = self._sd if wide else self._ss
-            ctype = 'double' if wide else 'float'
-            n = self._xi(d)
-            lane = 'c->xmm[%d].u64[0]' % n if wide else 'c->xmm[%d].u32[0]' % n
-            ones = '~(uint64_t)0' if wide else '0xFFFFFFFFu'
-            zero = '(uint64_t)0' if wide else '0u'
-            return ['{ %s _a = %s, _b = %s; %s = %s ? %s : %s; }'
-                    % (ctype, rd_(insn, d), rd_(insn, s), lane,
-                       SSE_CMP_PRED[pred], ones, zero)]
-
         pm = PACKED_CMP_RE.match(m)
         if pm:
             pred, width = pm.group(1), pm.group(2)
@@ -880,6 +866,20 @@ class Lifter:
                             % (ctype, n, fld, i, fld, i,
                                n, ufld, i, SSE_CMP_PRED[pred], ones, zero))
             return ['{ XMM _s = %s; %s }' % (self._xm(insn, s), ' '.join(body))]
+
+        mm = SSE_CMP_RE.match(m)
+        if mm:
+            pred, width = mm.group(1), mm.group(2)
+            wide = width == 'sd'
+            rd_ = self._sd if wide else self._ss
+            ctype = 'double' if wide else 'float'
+            n = self._xi(d)
+            lane = 'c->xmm[%d].u64[0]' % n if wide else 'c->xmm[%d].u32[0]' % n
+            ones = '~(uint64_t)0' if wide else '0xFFFFFFFFu'
+            zero = '(uint64_t)0' if wide else '0u'
+            return ['{ %s _a = %s, _b = %s; %s = %s ? %s : %s; }'
+                    % (ctype, rd_(insn, d), rd_(insn, s), lane,
+                       SSE_CMP_PRED[pred], ones, zero)]
 
         # ---- shuffles and unpacks ----
         #
