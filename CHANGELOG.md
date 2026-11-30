@@ -7,6 +7,14 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- `runtime/gpu3d`: a second texture stage (#240). `gpu3d_state` gains `op2` .. `uv2` (Direct3D 6's
+  stage 1 color and alpha ops and arguments, its texture, filter and addressing, its own coordinate
+  set); zeroed, as every caller's memset leaves it, it is off. d3d6 passes stage 1 and a vertex
+  format's second coordinate set, so a game that lightmaps in one pass (KISS Psycho Circus, LithTech
+  2: `D3DFVF_TEX2`, the lightmap `MODULATE`/`MODULATE2X` on stage 1) draws lit. `gpu3d_selftest`
+  has 27 checks (a lightmap over a base texture, and the stage off). The 2D and the textures convert
+  16-bit pixels through a 64K table made once per set of masks: a 1920x1080 back buffer went from
+  about 30 ms a frame to 4 (KISS's menus: 26 to 85 frames a second on the RX 6700).
 - recomp16 `ems.h`: EMS 4.0 (INT 67h 40h-4Ch, a frame at E000 over 4 MB) for real-mode guests,
   header-only, from the copies in the DOS16 game repos (#238). Every call writes back the bytes the
   guest changed in each window and reloads every window, so a page mapped into two windows reads
@@ -51,10 +59,10 @@ versions follow [SemVer](https://semver.org/).
   2006-2008 games), statically: the inner PE32 after the `!popcapdrmprotect!` marker, unchanged, to
   the end of its sections or its signature. `--selftest`. Checked on the Steam Peggle Deluxe, Nights
   and Extreme: each game written out carries PopCap's valid Authenticode signature (#227).
-- native32: `native32_palette_device()`, the display as a 256-colour palette device for a Win9x
+- native32: `native32_palette_device()`, the display as a 256-color palette device for a Win9x
   GDI game made for one. The display's `GetDeviceCaps` say 8 bits with a palette (20 reserved),
   and `GetSystemPaletteEntries`, `RealizePalette`, `AnimatePalette` and `GetSystemPaletteUse`
-  keep a system palette of the 20 static colours and the guest's realized palette, animated in
+  keep a system palette of the 20 static colors and the guest's realized palette, animated in
   place. `native32_system_palette()` hands it to a host that converts at present time, so palette
   cycling moves on screen without a redraw. Opt-in (5 redirects); off by default. Pilot:
   Afterlife (#228).
@@ -279,7 +287,7 @@ versions follow [SemVer](https://semver.org/).
   that is never shown: windows, DirectDraw and Direct3D work there, nothing
   reaches the user's screens, over RDP or not (REPO_RULES section 10).
 - native32: `native32_allow_heap_code()`, the opt-in for Windows' own code
-  run from heap memory (Direct3D's RGB rasteriser), which Shogo and the
+  run from heap memory (Direct3D's RGB rasterizer), which Shogo and the
   Unreal Tournament recomp each had in their host.
 - formats: `lithrez/lithrez.py`, LithTech's REZ archives ("RezMgr Version 1",
   LithTech 1.0 through 2.x): list and extract, `--selftest`. From the Shogo
@@ -487,7 +495,7 @@ versions follow [SemVer](https://semver.org/).
   (`ODDBALLZ.WAD`); it also skips subdirectories that do not exist yet.
   Verified byte-identical against i3comp on every file i3comp does extract
   (Dogz, Oddballz). `--selftest` pins the DCL decoder and the volume join.
-  The decoder is a port of zlib's contrib/blast (zlib licence, NOTICE). (#108)
+  The decoder is a port of zlib's contrib/blast (zlib license, NOTICE). (#108)
 - native32: an import by ordinal can be shimmed, as `"<dll>#<ordinal>"`
   (`"DPLAY.dll#2"`, DLL name in any case). Before, ordinal imports always
   went to LoadLibrary, so one from a DLL modern Windows no longer has
@@ -570,7 +578,7 @@ versions follow [SemVer](https://semver.org/).
   Linux — registration, the palette setup, its MDI main frame — into building
   its menu bar.
 - win32hle: more of the MFC/GDI surface, driven by SimCity 2000 on Linux
-  (its CRT, MFC startup, registration check, 256-colour video warning, and data
+  (its CRT, MFC startup, registration check, 256-color video warning, and data
   loading now run). user32: the WH_CBT hook (`SetWindowsHookExA`/`CallNextHookEx`/
   `UnhookWindowsHookEx`), fired with `HCBT_CREATEWND` before `WM_NCCREATE`, so
   MFC subclasses each window as it is created — how `CWnd` attaches to an `HWND`;
@@ -665,7 +673,7 @@ versions follow [SemVer](https://semver.org/).
   plays its movies and music, runs its menus and dialogs, and plays a
   skirmish with no Windows and no Wine:
   - `ddraw.c`: DirectDraw in software (`IDirectDraw`/`2`, surfaces 1–3,
-    palettes, clippers; blits with colour fill, colour key and stretch, flips),
+    palettes, clippers; blits with color fill, color key and stretch, flips),
     with a 64 KB tail behind every surface for blitters that run past the end;
     `screen.c` shows the primary in an SDL2 window and turns SDL input into
     window messages.
@@ -858,16 +866,16 @@ From #6. Found running SimCity 2000
 (Windows 95, MSVC 2.x) recompiled: its simulation faulted after `div cl`.
 - `Lifter(precise_carry=True)`: `adc`/`sbb` take CF from the `add`/`sub`/`cmp`
   before them instead of the `_cf` variable. Opt-in: Fury3 depends on the old
-  behaviour.
+  behavior.
 - `Lifter(reloc=fn)`: rewrite every absolute displacement and immediate that
   points into a moved block of static data (growing fixed-size tables).
 - `RECOMP_LOCAL_REGS` (opt-in): lifted bodies keep the eight registers in
-  locals, written back around calls and returns, so the optimiser can hold
+  locals, written back around calls and returns, so the optimizer can hold
   them in host registers. `RECOMP_FLAT_MEMORY` (opt-in): no base added per
   guest access. Together about 2x on Gunman's renderer.
 - `lift_function_linear(indirect_targets=...)`: when the caller knows every
   local target of a body's indirect jumps, only those get labels and switch
-  cases, so a function with a `switch` optimises (default unchanged).
+  cases, so a function with a `switch` optimizes (default unchanged).
 
 ### Changed
 
@@ -927,6 +935,10 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   lifted x87 result after that was rounded to a float, and `fistp`'s rounding stopped rounding.
   Red Faction's software-transformed levels drew as streaks. The guest's own control word
   (`g_fpu_cw`) is untouched. On for every title; `native32_selftest` checks it (#239).
+- `gpu3d/d3d6`: `GetCaps` gave empty caps to a game that never enumerated the devices through d3d6
+  (KISS enumerated before asking for `IDirect3D3`): it now enumerates the real ones itself. KISS saw
+  no blend modes and drew no lightmaps (#240). `D3D6_LOG` prints the devices, the caps asked for and
+  each new combination of draw state.
 - native32: a primary surface made through `IDirectDraw2::CreateSurface` is primed as the
   version 1 surface it is, so the `IDirectDrawSurface2` queried from it is hooked and its blits
   reach `native32_on_present` and `native32_on_present_take`. Primed under the Surface2 slot, its
@@ -939,7 +951,7 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   overflows is undefined in C, and MSVC's `cl` has no `-fwrapv` to make it wrap. Default for every
   title at its next lift; `tools/lift/test_wrap_arith.py` checks it (#234).
 - cmake: the generated C is compiled with `-fwrapv` under clang (`/clang:-fwrapv` for clang-cl)
-  and gcc, so signed arithmetic wraps as the CPU's does; optimised (`PCRECOMP_GEN_OPT`), clang
+  and gcc, so signed arithmetic wraps as the CPU's does; optimized (`PCRECOMP_GEN_OPT`), clang
   had folded overflowing adds away and Peggle's alpha blends came out posterized (#229).
 - native32: DirectDraw reached as PopCap's SexyApp reaches it. `GetProcAddress` answers with the
   shim an import of that name gets (`native32_shim_va`), so a game that loads ddraw.dll itself gets
@@ -1608,7 +1620,7 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   (`GetPrivateProfileStringA`/`IntA`, `WritePrivateProfileStringA`) shims every
   Win32 title needs at startup and for load/save — on libc/POSIX. `gdi32.c`
   gains `GetDeviceCaps` (reports a plain 32bpp desktop the size of the
-  framebuffer, so a software renderer takes the truecolour path) and
+  framebuffer, so a software renderer takes the truecolor path) and
   `GetStockObject`. Chosen by the first real title's import census (Fury³: 157
   imports / 5 DLLs; this lifts win32hle's coverage of it from 31 to 46).
   `kernel32_ext_selftest.c` round-trips a file, a `Global` block and an `.ini`
@@ -1704,7 +1716,7 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 - `lift32`: one-operand `mul`, `imul`, `div` and `idiv` at 8 and 16 bits use AX
   and DX:AX. Every width was lifted as the 32-bit EDX:EAX form, so `div cl`
   overwrote EDX. One-operand `mul`/`imul` now set CF and OF; signed
-  `INT_MIN / -1` takes the divide-by-zero path instead of C undefined behaviour.
+  `INT_MIN / -1` takes the divide-by-zero path instead of C undefined behavior.
   (`lift32_cpu` already had this right.) Eight difftest cases: 183/195 match,
   12 known divergences, 0 failures.
 

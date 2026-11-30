@@ -8,21 +8,21 @@
  *
  * The 3D target is the size of the 3D on the back buffer (the picture, or
  * wider for Hor+), multisampled. Vertices come in the game's coordinates with
- * Direct3D 3-9's pixel centres (integer coordinates); the vertex shader adds
+ * Direct3D 3-9's pixel centers (integer coordinates); the vertex shader adds
  * half a pixel and scales to the target, and divides by rhw so textures are
- * perspective-correct. Colours and depth are interpolated in screen space, as
- * the cards of the day did (and the software rasterisers titles had before).
- * The fixed-function pixel pipeline (texture blend, colour key, specular,
+ * perspective-correct. Colors and depth are interpolated in screen space, as
+ * the cards of the day did (and the software rasterizers titles had before).
+ * The fixed-function pixel pipeline (texture blend, color key, specular,
  * vertex fog, alpha test) is one pixel shader; alpha blending and the depth
  * test are state objects made once per combination. The target's alpha stays
- * 1 (colour writes only): a 16-bit target of the day had no alpha, so
+ * 1 (color writes only): a 16-bit target of the day had no alpha, so
  * D3DBLEND_DESTALPHA was 1.
  *
  * Textures are converted to BGRA8 as raster.c-style software paths did
  * (each channel to 0..255 by its mask), with a full mip chain for the
- * trilinear and anisotropic filters. A colour-keyed texture without alpha
- * keeps the key in its alpha, and its keyed texels take their neighbours'
- * colour, so bilinear filtering draws no dark fringe.
+ * trilinear and anisotropic filters. A color-keyed texture without alpha
+ * keeps the key in its alpha, and its keyed texels take their neighbors'
+ * color, so bilinear filtering draws no dark fringe.
  *
  * The 2D (gpu3d_present) is premultiplied: a hole is (0,0,0,0), so filtered
  * scaling blends a HUD's edges into the 3D instead of into black. The shaders
@@ -84,25 +84,56 @@ static const char k_hlsl[] =
 /* ---- the 3D: D3DTLVERTEX triangles, the fixed-function pixel pipeline ---- */
 "Texture2D tex : register(t1);\n"
 "SamplerState s_tex : register(s2);\n"
+"Texture2D tex2 : register(t2);\n"
+"SamplerState s_tex2 : register(s3);\n"
 "cbuffer S : register(b1) {\n"
 "  float4 fogcol; float4 xform;\n"
 "  int texon; int texop; int texalpha; int ckey;\n"
 "  int spec; int fog; int atest; int afunc;\n"
 "  float aref; int flat; int persp; int spad;\n"
+"  int op2; int a1_2; int a2_2; int aop2;\n"            /* stage 1: D3DTOP_*, D3DTA_* */
+"  int aa1_2; int aa2_2; int texon2; int tex2alpha;\n"
 "};\n"
-"struct VI { float4 p : POSITION; float4 c : COLOR0; float4 s : COLOR1; float2 t : TEXCOORD0; };\n"
+"struct VI { float4 p : POSITION; float4 c : COLOR0; float4 s : COLOR1; float2 t : TEXCOORD0; float2 t2 : TEXCOORD1; };\n"
 "struct VO {\n"
 "  float4 p : SV_Position;\n"
 "  noperspective float4 c : COLOR0; noperspective float4 s : COLOR1;\n"
 "  nointerpolation float4 cf : COLOR2; nointerpolation float4 sf : COLOR3;\n"
 "  float2 t : TEXCOORD0; noperspective float2 ta : TEXCOORD1;\n"
+"  float2 t2 : TEXCOORD2; noperspective float2 ta2 : TEXCOORD3;\n"
 "};\n"
 "VO vs_tl(VI i) {\n"
 "  VO o;\n"
 "  float w = i.p.w > 1e-9 ? 1.0 / i.p.w : 1.0;\n"
 "  o.p = float4(((i.p.x + 0.5) * xform.x + xform.y) * w, ((i.p.y + 0.5) * xform.z + xform.w) * w, saturate(i.p.z) * w, w);\n"
-"  o.c = i.c; o.s = i.s; o.cf = i.c; o.sf = i.s; o.t = i.t; o.ta = i.t;\n"
+"  o.c = i.c; o.s = i.s; o.cf = i.c; o.sf = i.s; o.t = i.t; o.ta = i.t; o.t2 = i.t2; o.ta2 = i.t2;\n"
 "  return o;\n"
+"}\n"
+/* a stage's argument (D3DTA_*: diffuse 0, current 1, texture 2, specular 4; complement 0x10, alpha 0x20) */
+"float4 targ(int a, float4 d, float4 cur, float4 t, float4 sp) {\n"
+"  int s = a & 15;\n"
+"  float4 v = s == 0 ? d : s == 2 ? t : s == 4 ? sp : cur;\n"
+"  if (a & 0x10) v = 1.0 - v;\n"
+"  if (a & 0x20) v = v.aaaa;\n"
+"  return v;\n"
+"}\n"
+/* a stage's operation (D3DTOP_*) on its two arguments */
+"float4 top(int op, float4 a, float4 b, float4 d, float4 cur, float4 t) {\n"
+"  if (op == 2) return a;\n"
+"  if (op == 3) return b;\n"
+"  if (op == 4) return a * b;\n"
+"  if (op == 5) return 2 * a * b;\n"
+"  if (op == 6) return 4 * a * b;\n"
+"  if (op == 7) return a + b;\n"
+"  if (op == 8) return a + b - 0.5;\n"
+"  if (op == 9) return 2 * (a + b - 0.5);\n"
+"  if (op == 10) return a - b;\n"
+"  if (op == 11) return a + b - a * b;\n"
+"  if (op == 12) return lerp(b, a, d.a);\n"
+"  if (op == 13) return lerp(b, a, t.a);\n"
+"  if (op == 15) return a + b * (1 - t.a);\n"
+"  if (op == 16) return lerp(b, a, cur.a);\n"
+"  return a * b;\n"
 "}\n"
 "bool cmp(int f, float a, float b) {\n"
 "  return f == 1 ? false : f == 2 ? a < b : f == 3 ? a == b : f == 4 ? a <= b : f == 5 ? a > b :\n"
@@ -119,6 +150,14 @@ static const char k_hlsl[] =
 "    else if (texop == 4) c = c * float4(t.rgb, ta);\n"                 /* MODULATEALPHA */
 "    else if (texop == 8) c = float4(saturate(c.rgb + t.rgb), c.a);\n"  /* ADD */
 "    else c = float4(c.rgb * t.rgb, texalpha ? t.a : c.a);\n"          /* MODULATE */
+"  }\n"
+"  if (op2 > 1) {\n"                                                   /* stage 1 over stage 0's result */
+"    float4 d = flat ? i.cf : i.c, s1 = flat ? i.sf : i.s;\n"
+"    float4 t2 = texon2 ? tex2.Sample(s_tex2, persp ? i.t2 : i.ta2) : float4(1, 1, 1, 1);\n"
+"    if (texon2 && !tex2alpha) t2.a = 1;\n"
+"    float4 r = top(op2, targ(a1_2, d, c, t2, s1), targ(a2_2, d, c, t2, s1), d, c, t2);\n"
+"    float ra = aop2 > 1 ? top(aop2, targ(aa1_2, d, c, t2, s1), targ(aa2_2, d, c, t2, s1), d, c, t2).a : c.a;\n"
+"    c = saturate(float4(r.rgb, ra));\n"
 "  }\n"
 "  if (spec) c.rgb = saturate(c.rgb + sp.rgb);\n"
 "  if (fog) c.rgb = lerp(fogcol.rgb, c.rgb, sp.a);\n"                  /* vertex fog: 1 is no fog */
@@ -151,7 +190,7 @@ static struct {
     ID3D11VertexShader *vs_quad, *vs_tl;
     ID3D11PixelShader *ps_quad, *ps_tl;
     ID3D11InputLayout* layout;
-    ID3D11Buffer *cb_q, *cb_s, *vb, *ib;
+    ID3D11Buffer *cb_q, *cb_s, *vb, *ib, *vb2;   /* vb2: stage 1's coordinates, beside vb's vertices */
     int vpos, ipos;                          /* the rings' next free vertex and index */
     ID3D11SamplerState *s_lin, *s_pt, *s_tex[NSAMP][3];
     ID3D11RasterizerState* rs[4][2];         /* cull mode (D3DCULL_*) x multisampled */
@@ -284,12 +323,14 @@ static int make_pipeline(void) {
         { "COLOR", 0, DXGI_FORMAT_B8G8R8A8_UNORM, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0 },
         { "COLOR", 1, DXGI_FORMAT_B8G8R8A8_UNORM, 0, 20, D3D11_INPUT_PER_VERTEX_DATA, 0 },
         { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 1, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
     };
-    ID3D11Device_CreateInputLayout(G.dev, il, 4, ID3D10Blob_GetBufferPointer(vt), ID3D10Blob_GetBufferSize(vt), &G.layout);
+    ID3D11Device_CreateInputLayout(G.dev, il, 5, ID3D10Blob_GetBufferPointer(vt), ID3D10Blob_GetBufferSize(vt), &G.layout);
     ID3D10Blob_Release(vq); ID3D10Blob_Release(pq); ID3D10Blob_Release(vt); ID3D10Blob_Release(pt);
     G.cb_q = buffer(32, D3D11_BIND_CONSTANT_BUFFER);
-    G.cb_s = buffer(80, D3D11_BIND_CONSTANT_BUFFER);
+    G.cb_s = buffer(112, D3D11_BIND_CONSTANT_BUFFER);
     G.vb = buffer(MAXV * sizeof(gpu3d_vertex), D3D11_BIND_VERTEX_BUFFER);
+    G.vb2 = buffer(MAXV * 8, D3D11_BIND_VERTEX_BUFFER);
     G.ib = buffer(MAXI * 2, D3D11_BIND_INDEX_BUFFER);
     G.s_lin = sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_CLAMP, 1, 0);
     G.s_pt = sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP, 1, 0);
@@ -315,7 +356,7 @@ static int make_pipeline(void) {
     bd.RenderTarget[0].DestBlend = bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
     bd.RenderTarget[0].BlendOp = bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
     ID3D11Device_CreateBlendState(G.dev, &bd, &G.bs_over);
-    memset(&bd, 0, sizeof bd);               /* a depth-only clear: no colour */
+    memset(&bd, 0, sizeof bd);               /* a depth-only clear: no color */
     ID3D11Device_CreateBlendState(G.dev, &bd, &G.bs_none);
     D3D11_DEPTH_STENCIL_DESC dd = { 0 };
     dd.DepthFunc = D3D11_COMPARISON_ALWAYS;
@@ -478,7 +519,7 @@ static uint32_t chan(uint32_t v, uint32_t m) {
 }
 
 /* img -> BGRA8 (0xAARRGGBB) in G.px, each channel to 0..255 by its mask as
- * the software rasterisers did. A pixel of value key, or a keyed one, becomes
+ * the software rasterizers did. A pixel of value key, or a keyed one, becomes
  * `keyed` (a hole, or black). */
 static uint32_t* convert(const gpu3d_image* img, int key, uint32_t keyed, int* alpha) {
     size_t n = (size_t)img->w * img->h;
@@ -489,6 +530,22 @@ static uint32_t* convert(const gpu3d_image* img, int key, uint32_t keyed, int* a
     if (bpp == 8)
         for (int i = 0; i < 256; i++) pal[i] = 0xFF000000u | (img->pal ? img->pal[i] & 0xFFFFFFu : (uint32_t)i * 0x010101u);
     *alpha = bpp != 8 && img->amask;
+    /* 16 bits: every value's color from a table, made again when the masks
+     * change (a channel by its mask was a loop and a divide a channel, ~30 ms
+     * a frame for a 1920x1080 back buffer). */
+    static uint32_t lut16[65536], lut_masks[4];
+    static int lut_made;
+    if (bpp == 16) {
+        uint32_t am = *alpha ? img->amask : 0;
+        if (!lut_made || lut_masks[0] != img->rmask || lut_masks[1] != img->gmask || lut_masks[2] != img->bmask ||
+            lut_masks[3] != am) {
+            for (uint32_t v = 0; v < 65536; v++)
+                lut16[v] = (am ? chan(v, am) : 255) << 24 | chan(v, img->rmask) << 16 | chan(v, img->gmask) << 8 |
+                           chan(v, img->bmask);
+            lut_masks[0] = img->rmask, lut_masks[1] = img->gmask, lut_masks[2] = img->bmask, lut_masks[3] = am;
+            lut_made = 1;
+        }
+    }
     for (int y = 0; y < img->h; y++) {
         const uint8_t* row = (const uint8_t*)img->bits + (size_t)y * img->pitch;
         uint32_t* out = G.px + (size_t)y * img->w;
@@ -499,6 +556,7 @@ static uint32_t* convert(const gpu3d_image* img, int key, uint32_t keyed, int* a
                 continue;
             }
             if (bpp == 8) c = pal[v];
+            else if (bpp == 16) c = lut16[v];
             else c = (*alpha ? chan(v, img->amask) : 255) << 24 | chan(v, img->rmask) << 16 | chan(v, img->gmask) << 8 |
                      chan(v, img->bmask);
             out[x] = c;
@@ -507,7 +565,7 @@ static uint32_t* convert(const gpu3d_image* img, int key, uint32_t keyed, int* a
     return G.px;
 }
 
-/* A keyed texel takes its unkeyed neighbours' colour (its alpha stays 0), so
+/* A keyed texel takes its unkeyed neighbors' color (its alpha stays 0), so
  * a bilinear sample at a hole's edge is not darkened by it. */
 static void bleed(uint32_t* p, int w, int h) {
     static const int dx[4] = { -1, 1, 0, 0 }, dy[4] = { 0, 0, -1, 1 };
@@ -681,20 +739,27 @@ static ID3D11DepthStencilState* depth_for(const gpu3d_state* s) {
     return *slot;
 }
 
-static ID3D11SamplerState* sampler_for(const gpu3d_state* s) {
+static ID3D11SamplerState* sampler_of(int linear, int clamp) {
     int f = g_gpu3d.filter;
-    if (f <= GPU3D_FILTER_GAME || f >= NSAMP) f = s->linear ? GPU3D_FILTER_BILINEAR : GPU3D_FILTER_NEAREST;
-    return G.s_tex[f][s->clamp == 1 ? 2 : s->clamp == 2 ? 1 : 0];   /* wrap, clamp, mirror -> the sampler table's order */
+    if (f <= GPU3D_FILTER_GAME || f >= NSAMP) f = linear ? GPU3D_FILTER_BILINEAR : GPU3D_FILTER_NEAREST;
+    return G.s_tex[f][clamp == 1 ? 2 : clamp == 2 ? 1 : 0];   /* wrap, clamp, mirror -> the sampler table's order */
 }
+static ID3D11SamplerState* sampler_for(const gpu3d_state* s) { return sampler_of(s->linear, s->clamp); }
 
 /* Vertices and indices go into rings, so a draw doesn't wait on the GPU until one wraps. */
-static int put(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni, int* base_v, int* base_i) {
+static int put(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni, const float* uv2, int* base_v, int* base_i) {
     D3D11_MAP how = D3D11_MAP_WRITE_NO_OVERWRITE;
     if (G.vpos + nv > MAXV || G.ipos + ni > MAXI) G.vpos = G.ipos = 0, how = D3D11_MAP_WRITE_DISCARD;
     gpu3d_vertex* vb = (gpu3d_vertex*)map(G.vb, how);
     if (!vb) return 0;
     memcpy(vb + G.vpos, v, (size_t)nv * sizeof *v);
     unmap(G.vb);
+    if (uv2) {   /* at the same place in its ring, so the draw's base vertex is right for both */
+        float* b2 = (float*)map(G.vb2, how);
+        if (!b2) return 0;
+        memcpy(b2 + (size_t)G.vpos * 2, uv2, (size_t)nv * 8);
+        unmap(G.vb2);
+    }
     uint16_t* ib = (uint16_t*)map(G.ib, how);
     if (!ib) return 0;
     memcpy(ib + G.ipos, idx, (size_t)ni * 2);
@@ -709,9 +774,11 @@ static void draw(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni, con
     if (!G.ok || !G.t3d || nv <= 0 || ni <= 0 || nv > MAXV || ni > MAXI) return;
     if (!G.began) gpu3d_begin(NULL, -1);
     int bv, bi;
-    if (!put(v, nv, idx, ni, &bv, &bi)) return;
+    if (!put(v, nv, idx, ni, st->op2 > 1 ? st->uv2 : NULL, &bv, &bi)) return;
     gpu3d_tex* t = st->tex && st->tex->srv ? st->tex : NULL;
-    struct { float fog[4], xform[4]; int texon, texop, texalpha, ckey, spec, fog_on, atest, afunc; float aref; int flat, persp, pad; } cb;
+    struct { float fog[4], xform[4]; int texon, texop, texalpha, ckey, spec, fog_on, atest, afunc; float aref; int flat, persp, pad;
+             int op2, a1, a2, aop2, aa1, aa2, texon2, tex2alpha; } cb;
+    gpu3d_tex* t2 = st->op2 > 1 && st->tex2 && st->tex2->srv ? st->tex2 : NULL;
     cb.fog[0] = (st->fogcolor >> 16 & 255) / 255.0f, cb.fog[1] = (st->fogcolor >> 8 & 255) / 255.0f;
     cb.fog[2] = (st->fogcolor & 255) / 255.0f, cb.fog[3] = 1;
     memcpy(cb.xform, G.xform, sizeof cb.xform);
@@ -719,6 +786,8 @@ static void draw(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni, con
     cb.ckey = t && st->colorkey && t->keyed;
     cb.spec = st->specular, cb.fog_on = st->fog, cb.atest = st->atest, cb.afunc = st->afunc;
     cb.aref = (float)st->aref, cb.flat = st->flat, cb.persp = st->perspective, cb.pad = 0;
+    cb.op2 = st->op2, cb.a1 = st->arg1_2, cb.a2 = st->arg2_2, cb.aop2 = st->aop2, cb.aa1 = st->aarg1_2, cb.aa2 = st->aarg2_2;
+    cb.texon2 = t2 != NULL, cb.tex2alpha = t2 && t2->alpha;
     void* m = map(G.cb_s, D3D11_MAP_WRITE_DISCARD);
     if (!m) return;
     memcpy(m, &cb, sizeof cb);
@@ -728,6 +797,11 @@ static void draw(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni, con
     ID3D11DeviceContext_OMSetRenderTargets(G.ctx, 1, &G.rtv3d, G.dsv3d);
     UINT stride = sizeof(gpu3d_vertex), off = 0;
     ID3D11DeviceContext_IASetVertexBuffers(G.ctx, 0, 1, &G.vb, &stride, &off);
+    {   /* stage 1's coordinates: its own, or the first set again (vb's u, v) */
+        int own = st->op2 > 1 && st->uv2;
+        UINT s2 = own ? 8 : sizeof(gpu3d_vertex), o2 = own ? 0 : 24;
+        ID3D11DeviceContext_IASetVertexBuffers(G.ctx, 1, 1, own ? &G.vb2 : &G.vb, &s2, &o2);
+    }
     ID3D11DeviceContext_IASetIndexBuffer(G.ctx, G.ib, DXGI_FORMAT_R16_UINT, 0);
     ID3D11DeviceContext_IASetInputLayout(G.ctx, G.layout);
     ID3D11DeviceContext_IASetPrimitiveTopology(G.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -739,6 +813,11 @@ static void draw(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni, con
         ID3D11SamplerState* s = sampler_for(st);
         ID3D11DeviceContext_PSSetShaderResources(G.ctx, 1, 1, &t->srv);
         ID3D11DeviceContext_PSSetSamplers(G.ctx, 2, 1, &s);
+    }
+    if (t2) {
+        ID3D11SamplerState* s = sampler_of(st->linear2, st->clamp2);
+        ID3D11DeviceContext_PSSetShaderResources(G.ctx, 2, 1, &t2->srv);
+        ID3D11DeviceContext_PSSetSamplers(G.ctx, 3, 1, &s);
     }
     int cull = st->cull >= CULL_NONE && st->cull <= CULL_CCW ? st->cull : CULL_NONE;
     ID3D11DeviceContext_RSSetState(G.ctx, G.rs[cull][G.ms3d > 1]);
@@ -752,7 +831,7 @@ void gpu3d_triangles(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni,
 }
 
 /* A clear of the whole view is the whole target (Hor+'s sides too); of a part
- * of it, two triangles at depth z with the colour or the depth masked off. */
+ * of it, two triangles at depth z with the color or the depth masked off. */
 void gpu3d_clear(int x0, int y0, int x1, int y1, int target, uint32_t rgb, int depth, float z) {
     static ID3D11DepthStencilState* ds_write;
     if (!G.ok || !G.t3d || (!target && !depth)) return;

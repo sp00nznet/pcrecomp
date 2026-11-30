@@ -20,8 +20,9 @@
  * its texture formats, so the game picks what it picked before. CreateDevice
  * then makes d3d6's device, whatever device was asked for. What it draws:
  * DrawPrimitive and DrawIndexedPrimitive of pre-transformed vertices
- * (D3DFVF_XYZRHW, any colours, one texture coordinate set used) as lists,
- * strips and fans, with stage 0's texture. Table fog is made vertex fog,
+ * (D3DFVF_XYZRHW, any colors, up to two texture coordinate sets) as lists,
+ * strips and fans, with stages 0 and 1 (a lightmap or a detail texture over
+ * the base one, as LithTech 2 draws in one pass). Table fog is made vertex fog,
  * from w. What it does not answer logs once (g_d3d6.log or D3D6_LOG=1) and
  * fails.
  *
@@ -148,7 +149,7 @@ static void touched(IDirectDrawSurface4* s) {
 }
 
 /* A surface as gpu3d sees it, locked (unlock it after); a texture's palette
- * and colour key go in too. */
+ * and color key go in too. */
 static int image_of(IDirectDrawSurface4* s, gpu3d_image* img, uint32_t* pal) {
     DDSURFACEDESC2 d;
     memset(&d, 0, sizeof d);
@@ -413,11 +414,26 @@ static HRESULT WINAPI d_qi(dev_t* o, REFIID r, void** out) {
 }
 static ULONG WINAPI d_addref(dev_t* o) { return ++o->refs; }
 static ULONG WINAPI d_release(dev_t* o) { return o->refs > 0 ? --o->refs : 0; }
+static void know_devices(void);
 static HRESULT WINAPI d_getcaps(dev_t* o, LPD3DDEVICEDESC hal, LPD3DDEVICEDESC hel) {
-    int k = 0;
+    int k = -1;
     for (int i = 0; i < g_ndev; i++) if (!memcmp(&g_guids[i], &o->guid, sizeof(GUID))) k = i;
+    if (k < 0) {   /* a game that never enumerated through d3d6 (KISS: it did before asking for
+                    * IDirect3D3, or not at all): the real devices, now */
+        know_devices();
+        for (int i = 0; i < g_ndev; i++) if (!memcmp(&g_guids[i], &o->guid, sizeof(GUID))) k = i;
+        if (k < 0) k = 0;
+    }
     if (hal && hal->dwSize) { DWORD sz = hal->dwSize; memcpy(hal, &g_hal[k], min(sz, sizeof(D3DDEVICEDESC))); hal->dwSize = sz; }
     if (hel && hel->dwSize) { DWORD sz = hel->dwSize; memcpy(hel, &g_hel[k], min(sz, sizeof(D3DDEVICEDESC))); hel->dwSize = sz; }
+    if (g_d3d6.log) {
+        static int n;
+        if (n++ < 4)
+            fprintf(stderr, "[d3d6] GetCaps: device {%08lX} (%d of %d): hal flags %lX blend %lX/%lX, hel flags %lX blend %lX/%lX\n",
+                    o->guid.Data1, k, g_ndev, g_hal[k].dwFlags, g_hal[k].dpcTriCaps.dwSrcBlendCaps,
+                    g_hal[k].dpcTriCaps.dwDestBlendCaps, g_hel[k].dwFlags, g_hel[k].dpcTriCaps.dwSrcBlendCaps,
+                    g_hel[k].dpcTriCaps.dwDestBlendCaps);
+    }
     return D3D_OK;
 }
 static HRESULT WINAPI d_getstats(dev_t* o, LPD3DSTATS s) { (void)o; DWORD sz = s->dwSize; memset(s, 0, sz); s->dwSize = sz; return D3D_OK; }
@@ -479,9 +495,12 @@ static int texop(const dev_t* o) {
         if (c != D3DTOP_MODULATE) lg("MODULATE2X/4X drawn as MODULATE");
         return a == D3DTOP_MODULATE ? D3DTBLEND_MODULATEALPHA : D3DTBLEND_MODULATE;
     }
-    lg("a stage 0 colour op drawn as MODULATE");
+    lg("a stage 0 color op drawn as MODULATE");
     return D3DTBLEND_MODULATE;
 }
+
+static float g_uv2[65536 * 2];   /* the draw's second coordinate set, if it has one */
+static int g_nuv2;
 
 static void state_of(dev_t* o, gpu3d_state* st) {
     const DWORD* rs = o->rs;
@@ -507,6 +526,20 @@ static void state_of(dev_t* o, gpu3d_state* st) {
     st->fogcolor = rs[D3DRENDERSTATE_FOGCOLOR] & 0xFFFFFF;
     st->flat = rs[D3DRENDERSTATE_SHADEMODE] == D3DSHADE_FLAT;
     st->cull = (int)rs[D3DRENDERSTATE_CULLMODE];
+    /* stage 1, when stage 0 is on (Direct3D stops at the first disabled stage) */
+    DWORD op1 = o->tss[1][D3DTSS_COLOROP];
+    if (o->tss[0][D3DTSS_COLOROP] != D3DTOP_DISABLE && op1 > D3DTOP_DISABLE) {
+        const DWORD* t1 = o->tss[1];
+        st->op2 = (int)op1, st->arg1_2 = (int)t1[D3DTSS_COLORARG1], st->arg2_2 = (int)t1[D3DTSS_COLORARG2];
+        st->aop2 = (int)t1[D3DTSS_ALPHAOP], st->aarg1_2 = (int)t1[D3DTSS_ALPHAARG1], st->aarg2_2 = (int)t1[D3DTSS_ALPHAARG2];
+        if ((t1[D3DTSS_COLORARG1] & D3DTA_SELECTMASK) == D3DTA_TEXTURE || (t1[D3DTSS_COLORARG2] & D3DTA_SELECTMASK) == D3DTA_TEXTURE ||
+            (t1[D3DTSS_ALPHAARG1] & D3DTA_SELECTMASK) == D3DTA_TEXTURE || (t1[D3DTSS_ALPHAARG2] & D3DTA_SELECTMASK) == D3DTA_TEXTURE)
+            st->tex2 = texture_of(o->tex[1]);
+        st->linear2 = t1[D3DTSS_MAGFILTER] >= D3DTFG_LINEAR;
+        st->clamp2 = t1[D3DTSS_ADDRESSU] == D3DTADDRESS_CLAMP ? 1 : t1[D3DTSS_ADDRESSU] == D3DTADDRESS_MIRROR ? 2 : 0;
+        st->uv2 = (t1[D3DTSS_TEXCOORDINDEX] & 0xFFFF) == 1 && g_nuv2 ? g_uv2 : NULL;
+        if ((t1[D3DTSS_TEXCOORDINDEX] & 0xFFFF) > 1) lg("stage 1's coordinates from a third set: the first used");
+    }
 }
 
 /* Table fog, per vertex from w (the cards of the day fogged by w when they
@@ -533,6 +566,7 @@ static uint16_t g_i[65536 * 3];
 static int vertices(dev_t* o, DWORD fvf, const void* v, DWORD n) {
     if ((fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZRHW) { lg("not drawn: untransformed vertices"); return 0; }
     if (n > 65536) n = 65536;
+    g_nuv2 = 0;
     if (fvf == D3DFVF_TLVERTEX) memcpy(g_v, v, n * sizeof *g_v);
     else {
         int ntex = (int)((fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT);
@@ -546,7 +580,9 @@ static int vertices(dev_t* o, DWORD fvf, const void* v, DWORD n) {
             if (fvf & D3DFVF_DIFFUSE) memcpy(&d->color, p, 4), p += 4;
             if (fvf & D3DFVF_SPECULAR) memcpy(&d->specular, p, 4), p += 4;
             if (ntex) memcpy(&d->tu, p, 8);
+            if (ntex > 1) memcpy(&g_uv2[k * 2], p + 8, 8);
         }
+        g_nuv2 = ntex > 1 ? (int)n : 0;
     }
     if (o->rs[D3DRENDERSTATE_FOGENABLE] && o->rs[D3DRENDERSTATE_FOGTABLEMODE] != D3DFOG_NONE)
         for (DWORD k = 0; k < n; k++) g_v[k].specular = (g_v[k].specular & 0xFFFFFF) | (uint32_t)fog_of(o->rs, g_v[k].rhw) << 24;
@@ -583,6 +619,28 @@ static HRESULT draw(dev_t* o, D3DPRIMITIVETYPE t, DWORD fvf, LPVOID v, DWORD nv,
     if (m && frame_3d()) {
         gpu3d_state st;
         state_of(o, &st);
+        if (g_d3d6.log) {   /* each new combination of what a draw asks, once (64 at most) */
+            static uint32_t seen[64];
+            static int ns;
+            const DWORD* s0 = o->tss[0];
+            const DWORD* s1 = o->tss[1];
+            uint32_t k = fvf * 2654435761u ^ (uint32_t)st.texop * 97u ^ (uint32_t)st.op2 * 7919u ^
+                         s1[D3DTSS_COLORARG1] * 131u ^ s1[D3DTSS_COLORARG2] * 1031u ^ (uint32_t)st.blend * 3u ^
+                         (uint32_t)st.src * 17u ^ (uint32_t)st.dst * 257u ^ (st.tex ? 1u : 0u) << 30 ^
+                         (st.tex2 ? 1u : 0u) << 29 ^ (st.uv2 ? 1u : 0u) << 28 ^ s0[D3DTSS_COLOROP] << 20 ^
+                         (o->tex[1] ? 1u : 0u) << 27 ^ (uint32_t)st.texop << 24;
+            int i;
+            for (i = 0; i < ns && seen[i] != k; i++) ;
+            if (i == ns && ns < 64) {
+                seen[ns++] = k;
+                fprintf(stderr, "[d3d6] draw: fvf %lX; stage 0 op %lu (%lX, %lX) tex %d -> texop %d; stage 1 op %lu (%lX, %lX) "
+                        "alpha %lu tex %p/%d uv %lu/%d; blend %d %d/%d; z %d/%d\n", fvf, s0[D3DTSS_COLOROP],
+                        s0[D3DTSS_COLORARG1], s0[D3DTSS_COLORARG2], st.tex != NULL, st.texop, s1[D3DTSS_COLOROP],
+                        s1[D3DTSS_COLORARG1], s1[D3DTSS_COLORARG2], s1[D3DTSS_ALPHAOP], (void*)o->tex[1],
+                        st.tex2 != NULL, s1[D3DTSS_TEXCOORDINDEX], st.uv2 != NULL, st.blend, st.src, st.dst,
+                        st.ztest, st.zwrite);
+            }
+        }
         gpu3d_triangles(g_v, n, g_i, m, &st);
         g_d3d6_counts.draws++, g_d3d6_counts.tris += m / 3;
     }
@@ -618,7 +676,7 @@ static HRESULT WINAPI d_gettex(dev_t* o, DWORD s, LPDIRECT3DTEXTURE2* t) {
 }
 static HRESULT WINAPI d_settex(dev_t* o, DWORD s, LPDIRECT3DTEXTURE2 t) {
     if (s < 2) o->tex[s] = t;
-    if (s > 0 && t) lg("not drawn: a texture on stage 1 or later");
+    if (s > 1 && t) lg("not drawn: a texture on stage 2 or later");
     return D3D_OK;
 }
 static HRESULT WINAPI d_gettss(dev_t* o, DWORD s, D3DTEXTURESTAGESTATETYPE t, LPDWORD v) {
@@ -627,10 +685,15 @@ static HRESULT WINAPI d_gettss(dev_t* o, DWORD s, D3DTEXTURESTAGESTATETYPE t, LP
 static HRESULT WINAPI d_settss(dev_t* o, DWORD s, D3DTEXTURESTAGESTATETYPE t, DWORD v) {
     if (s < 2 && (unsigned)t < 32) o->tss[s][t] = v;
     if (s == 0 && (t == D3DTSS_COLOROP || t == D3DTSS_ALPHAOP)) o->texop_legacy = 0;
-    if (s == 1 && t == D3DTSS_COLOROP && v != D3DTOP_DISABLE) lg("not drawn: stage 1's colour op");
+    if (s >= 2 && t == D3DTSS_COLOROP && v != D3DTOP_DISABLE) lg("not drawn: stage 2's color op or later");
     return D3D_OK;
 }
-static HRESULT WINAPI d_validate(dev_t* o, LPDWORD passes) { (void)o; *passes = 1; return D3D_OK; }
+static HRESULT WINAPI d_validate(dev_t* o, LPDWORD passes) {
+    *passes = 1;
+    if (g_d3d6.stages == 1 && o->tss[0][D3DTSS_COLOROP] != D3DTOP_DISABLE && o->tss[1][D3DTSS_COLOROP] > D3DTOP_DISABLE)
+        return D3DERR_TOOMANYOPERATIONS;
+    return D3D_OK;
+}
 
 /* ---- IDirect3D3: the real one's devices, d3d6's device ---- */
 typedef HRESULT (WINAPI *d3qi_t)(IDirect3D3*, REFIID, void**);
@@ -650,8 +713,15 @@ static HRESULT CALLBACK enum_one(GUID* g, LPSTR desc, LPSTR name, LPD3DDEVICEDES
         g_guids[k] = *g;
         memcpy(&g_hal[k], hal, min(hal->dwSize, sizeof(D3DDEVICEDESC)));
         memcpy(&g_hel[k], hel, min(hel->dwSize, sizeof(D3DDEVICEDESC)));
+        if (g_d3d6.log) fprintf(stderr, "[d3d6] device %d: {%08lX} %s\n", k, g->Data1, name ? name : "");
     }
     return g_enum.cb ? g_enum.cb(g, desc, name, hal, hel, g_enum.ctx) : D3DENUMRET_OK;
+}
+static void know_devices(void) {
+    if (!g_d3d.real) return;
+    g_enum.cb = NULL;
+    g_ndev = 0;
+    g_d3d.real->lpVtbl->EnumDevices(g_d3d.real, enum_one, NULL);
 }
 static HRESULT WINAPI x_enumdev(struct real3d_s* o, LPD3DENUMDEVICESCALLBACK cb, LPVOID ctx) {
     g_enum.cb = cb, g_enum.ctx = ctx;
@@ -731,6 +801,9 @@ static HRESULT WINAPI x_dev(struct real3d_s* o, REFCLSID id, LPDIRECTDRAWSURFACE
     d->tss[0][D3DTSS_COLORARG1] = d->tss[0][D3DTSS_ALPHAARG1] = D3DTA_TEXTURE;
     d->tss[0][D3DTSS_COLORARG2] = d->tss[0][D3DTSS_ALPHAARG2] = D3DTA_CURRENT;
     d->tss[1][D3DTSS_COLOROP] = d->tss[1][D3DTSS_ALPHAOP] = D3DTOP_DISABLE;
+    d->tss[1][D3DTSS_COLORARG1] = d->tss[1][D3DTSS_ALPHAARG1] = D3DTA_TEXTURE;
+    d->tss[1][D3DTSS_COLORARG2] = d->tss[1][D3DTSS_ALPHAARG2] = D3DTA_CURRENT;
+    d->tss[1][D3DTSS_TEXCOORDINDEX] = 1;
     g_target = s;
     hook_surface(s);
     *out = (LPDIRECT3DDEVICE3)d;
@@ -892,6 +965,7 @@ void d3d6_attach(void* ddraw) {
     IDirectDraw* dd = (IDirectDraw*)ddraw;
     if (!dd) return;
     if (getenv("D3D6_LOG")) g_d3d6.log = 1;
+    if (getenv("D3D6_STAGES")) g_d3d6.stages = atoi(getenv("D3D6_STAGES"));
     hook(K_DDQI1, dd, 0, (void*)d3d6_ddqi1);
     if (g_d3d6.force16) hook(K_EDM, dd, 8, (void*)h_edm);
     /* a palette's vtable, for SetEntries: made once here and let go */

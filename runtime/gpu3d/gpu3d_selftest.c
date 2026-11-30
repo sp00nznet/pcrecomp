@@ -2,11 +2,12 @@
  * gpu3d_selftest.c - gpu3d's checks, offscreen: no window and no game, so it
  * runs over ssh (session 0) and on WARP. Each check draws a few D3DTLVERTEX
  * triangles with one piece of the fixed-function pipeline and reads the
- * picture back: Gouraud colour, a texture through the game's nearest filter,
- * the colour key, alpha blending, vertex fog, flat shading, the 2D over the
+ * picture back: Gouraud color, a texture through the game's nearest filter,
+ * the color key, alpha blending, vertex fog, flat shading, the 2D over the
  * 3D with its holes, 2D between two parts of the 3D (gpu3d_overlay), Hor+,
- * a texture made again for a new version, and the mouse's way back to the
- * game's coordinates.
+ * a texture made again for a new version, a second texture stage (a
+ * lightmap MODULATE2X over the base texture, with coordinates of its own),
+ * and the mouse's way back to the game's coordinates.
  *
  *   clang-cl /I. gpu3d_selftest.c gpu3d.c d3d11.lib dxgi.lib dxguid.lib user32.lib
  *   gpu3d_selftest [out.bmp]       (GPU3D_DRIVER=warp: on WARP)
@@ -58,7 +59,7 @@ static gpu3d_state base(void) {
     return s;
 }
 
-/* A rectangle as two triangles, colour c0 at its top-left (c1 elsewhere), uv over it. */
+/* A rectangle as two triangles, color c0 at its top-left (c1 elsewhere), uv over it. */
 static void rect(float x0, float y0, float x1, float y1, uint32_t c0, uint32_t c1, uint32_t spec, const gpu3d_state* st) {
     gpu3d_vertex v[4] = {
         { x0, y0, 0.5f, 1, c0, spec, 0, 0 }, { x1, y0, 0.5f, 1, c1, spec, 1, 0 },
@@ -91,8 +92,8 @@ int main(int argc, char** argv) {
     rect(100, 100, 200, 200, 0xFFFF0000u, 0xFFFF0000u, 0, &st);                 /* solid red */
     st.tex = tex;                                                              /* MODULATE by white */
     rect(300, 100, 400, 200, 0xFFFFFFFFu, 0xFFFFFFFFu, 0, &st);
-    gpu3d_state grey = base();
-    rect(450, 100, 550, 200, 0xFF808080u, 0xFF808080u, 0, &grey);              /* grey, then the keyed texture on it */
+    gpu3d_state gray = base();
+    rect(450, 100, 550, 200, 0xFF808080u, 0xFF808080u, 0, &gray);              /* gray, then the keyed texture on it */
     st.tex = keyed, st.colorkey = 1;
     rect(450, 100, 550, 200, 0xFFFFFFFFu, 0xFFFFFFFFu, 0, &st);
     gpu3d_state bl = base();                                                   /* half-white over black */
@@ -120,8 +121,8 @@ int main(int argc, char** argv) {
     expect("texture green texel", 375, 125, 0x00FF00, 1);
     expect("texture blue texel", 325, 175, 0x0000FF, 1);
     expect("texture white texel", 375, 175, 0xFFFFFF, 1);
-    expect("colour key: the hole shows what is under", 475, 175, 0x808080, 2);
-    expect("colour key: unkeyed texel", 475, 125, 0xFF0000, 1);
+    expect("color key: the hole shows what is under", 475, 175, 0x808080, 2);
+    expect("color key: unkeyed texel", 475, 125, 0xFF0000, 1);
     expect("alpha blend: half white over black", 150, 300, 0x808080, 2);
     expect("vertex fog", 350, 300, 0x0000FF, 1);
     expect("flat shading", 540, 340, 0x00FF00, 1);
@@ -157,7 +158,7 @@ int main(int argc, char** argv) {
 
     /* the under picture: the 2D before the 3D, its key black */
     static uint16_t under[640 * 480];
-    for (int i = 0; i < 640 * 480; i++) under[i] = 0x8410;   /* grey */
+    for (int i = 0; i < 640 * 480; i++) under[i] = 0x8410;   /* gray */
     under[240 * 640 + 320] = 0x0001;
     gpu3d_image ui = { under, 640, 480, 1280, 16, 0xF800, 0x07E0, 0x001F, 0, NULL, 0, 0, 0 };
     gpu3d_begin(&ui, 0x0001);
@@ -179,6 +180,33 @@ int main(int argc, char** argv) {
         expect("overlay: over the 3D before it", 150, 150, 0xFFFFFF, 1);
         expect("overlay: its holes show the 3D before it", 75, 150, 0xFF0000, 1);
         expect("overlay: the 3D after it is over it", 275, 150, 0x00FF00, 1);
+    }
+
+    {   /* stage 1: a lightmap over the base texture, MODULATE2X, its own coordinates */
+        static const uint16_t gray4[4] = { 0x8410, 0x8410, 0x8410, 0x8410 };   /* 0.52 gray */
+        static const uint16_t lm[4] = { 0xFFFF, 0x0000, 0x8410, 0x8410 };     /* white, black / gray */
+        gpu3d_image gi = { gray4, 2, 2, 4, 16, 0xF800, 0x07E0, 0x001F, 0, NULL, 0, 0, 0 };
+        gpu3d_image li = gi;
+        li.bits = lm;
+        gpu3d_tex *base_t = NULL, *lm_t = NULL;
+        gpu3d_texture(&base_t, 1, &gi);
+        gpu3d_texture(&lm_t, 1, &li);
+        gpu3d_begin(NULL, -1);
+        gpu3d_state s5 = base();
+        s5.tex = base_t;
+        s5.op2 = 5, s5.arg1_2 = 2, s5.arg2_2 = 1;   /* D3DTOP_MODULATE2X: TEXTURE, CURRENT */
+        s5.tex2 = lm_t;
+        float uv2[8] = { 0, 0, 0.5f, 0, 0.5f, 1, 0, 1 };   /* the lightmap's left column only */
+        s5.uv2 = uv2;
+        rect(100, 100, 200, 200, 0xFFFFFFFFu, 0xFFFFFFFFu, 0, &s5);
+        s5.op2 = 1;                                  /* D3DTOP_DISABLE: the base alone */
+        rect(300, 100, 400, 200, 0xFFFFFFFFu, 0xFFFFFFFFu, 0, &s5);
+        gpu3d_present(NULL, -1);
+        expect("stage 1: lightmap white, 2X", 150, 125, 0xFFFFFF, 6);
+        expect("stage 1: lightmap gray, 2X", 150, 175, 0x878287, 3);
+        expect("stage 1 off: the base alone", 350, 150, 0x848484, 3);
+        gpu3d_texture_free(&base_t);
+        gpu3d_texture_free(&lm_t);
     }
 
     {   /* the mouse: a client point to the game's */

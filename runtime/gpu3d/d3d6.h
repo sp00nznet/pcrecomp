@@ -4,7 +4,7 @@
  *
  * native32 runs a 1998-1999 game against Windows' own DirectDraw, whose
  * surfaces end up in system memory (no HAL today), and Direct3D's RGB
- * software rasteriser is the only device that draws into them: 640x480, a
+ * software rasterizer is the only device that draws into them: 640x480, a
  * few frames a second. d3d6 answers the game's QueryInterface for
  * IDirect3D3 with its own, whose device hands the triangles (D3DTLVERTEX
  * DrawPrimitive and DrawIndexedPrimitive) to gpu3d. Everything else stays
@@ -40,6 +40,8 @@ typedef struct {
     int mode_w, mode_h;   /* a display mode IDirectDraw::EnumDisplayModes adds (16-bit): the size a
                            * windowed game must find listed to draw at (with force16, which also
                            * lists every mode as 16-bit) */
+    int stages;           /* texture stages ValidateDevice passes: 2 (0 is 2), or 1 for a game that
+                           * should take its one-stage paths (D3D6_STAGES=1 too) */
 } d3d6_settings;
 extern d3d6_settings g_d3d6;   /* { 1, 1.0, 0, 0, 0, 1, NULL, 0, 0 } */
 

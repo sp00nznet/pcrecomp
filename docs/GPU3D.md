@@ -4,9 +4,9 @@ The games of 1995-1999 hand Direct3D screen-space triangles: `D3DTLVERTEX`, tran
 clipped by the game itself, drawn with the fixed-function state of the cards of the day. A lifted
 game has to answer that Direct3D somehow. Today's DirectDraw has no hardware 3D at all (a 3D-device
 surface in video memory fails with `DDERR_NODIRECTDRAWHW`), so titles have answered it with a
-software rasteriser of their own (GTA2's `raster.c`, MechWarrior 2's copy of it) or Direct3D's RGB
+software rasterizer of their own (GTA2's `raster.c`, MechWarrior 2's copy of it) or Direct3D's RGB
 device (Shogo's `+RGBRast`): 640x480, and slow. MechWarrior 2 ran at 2.2 frames a second, 95% of
-each frame in the rasteriser.
+each frame in the rasterizer.
 
 `gpu3d` draws those triangles with Direct3D 11 instead, at the window's size. Whatever a title's
 Direct3D shim is (execute buffers or `DrawPrimitive`, on whichever DirectDraw shim it has), it hands
@@ -22,7 +22,7 @@ gpu3d the vertices with a state block in Direct3D's own values, and gpu3d does t
 
 ## Why its own module, and why not the whole of Direct3D
 
-The part every title of this era shares is the rasterising: screen-space triangles and the
+The part every title of this era shares is the rasterizing: screen-space triangles and the
 fixed-function pipeline. X-Wing's `gpu.c` (xwing-recomp) is that part for execute buffers, and it has
 been copied into TIE Fighter, X-Wing vs. TIE Fighter and X-Wing Alliance, where a fix made in one
 (XWA's texture cache) never reached the others. gpu3d is that renderer once, generalised, so a title
@@ -52,29 +52,34 @@ presenter's shaders (sharp-bilinear by default, smooth, CRT, nearest, integer), 
 filtered HUD edge blends into the 3D and not into black.
 
 **Coordinates.** Vertices come in the game's coordinates (`gpu3d_view(640, 480, wide)`) with
-Direct3D 3-9's pixel centres, integer coordinates; the vertex shader adds half a pixel and scales to
-the target, and divides by `rhw`, so textures are perspective-correct while colours, fog and depth
-are interpolated in screen space, as the cards (and the software rasterisers titles had) did.
+Direct3D 3-9's pixel centers, integer coordinates; the vertex shader adds half a pixel and scales to
+the target, and divides by `rhw`, so textures are perspective-correct while colors, fog and depth
+are interpolated in screen space, as the cards (and the software rasterizers titles had) did.
 
 **Hor+.** `wide` above 1 makes the 3D target wider than the picture, up to the window's edges, with
 the game's view in its middle (`gpu3d_wide_max()` says how wide the window allows). It shows
 something only if the title makes its game draw past the edges of its screen: the game must emit
 vertices with x below 0 and above 640, and not cull what lies wholly outside its 4:3 view. MechWarrior
 2's host widens the renderer plugin's 2D clip rectangle, runs the sim's object culling with a zoom
-`wide` times wider, and stretches the sky-colour fill it draws over exactly 0..640 to the wider edges.
+`wide` times wider, and stretches the sky-color fill it draws over exactly 0..640 to the wider edges.
 The game's 2D layers stay 4:3.
 
 **The fixed-function state** (`gpu3d_state`, Direct3D's values): `D3DTBLEND_` DECAL, MODULATE,
-DECALALPHA, MODULATEALPHA, COPY and ADD; the colour key (a keyed texture without alpha keeps the key
-in its alpha, its keyed texels take their neighbours' colour so bilinear filtering draws no fringe);
+DECALALPHA, MODULATEALPHA, COPY and ADD; the color key (a keyed texture without alpha keeps the key
+in its alpha, its keyed texels take their neighbors' color so bilinear filtering draws no fringe);
 specular; vertex fog (the specular's alpha); the alpha test; alpha blending (`D3DBLEND_` ZERO to
 SRCALPHASAT are Direct3D 11's own numbers, BOTHSRCALPHA and BOTHINVSRCALPHA set both ends); the depth
 test (`ZENABLE` off is no test and no write); flat shading (a triangle's first vertex, the provoking
-vertex); culling. The target's alpha stays 1: a 16-bit target of the day had none, so `DESTALPHA` was
-1. Lines and points are not drawn yet (no title has needed them).
+vertex); culling; and a second texture stage over the first (`op2` .. `uv2`: Direct3D 6's
+`D3DTOP_` SELECTARG1 to BLENDCURRENTALPHA on `D3DTA_` DIFFUSE, CURRENT, TEXTURE and SPECULAR with
+the complement and alpha-replicate modifiers, the stage's own filter and addressing, and its own
+coordinates or the first set). The target's alpha stays 1: a 16-bit target of the day had none, so
+`DESTALPHA` was 1. Lines and points are not drawn yet (no title has needed them).
 
 **Textures** are made from the game's surface (8 bits with a palette, 16 or 32 with masks), each
-channel to 0..255 by its mask as the software rasterisers did, with a full mip chain. The title keeps
+channel to 0..255 by its mask as the software rasterizers did (16 bits through a 64K-entry table
+made once for the masks: the 2D of a 1920x1080 back buffer went from about 30 ms to 4), with a full
+mip chain. The title keeps
 the handle (`gpu3d_tex*`) with its surface and frees it with it, so a new surface at a freed one's
 address never draws the old one's picture (XWA's bug, fixed there by a version serial).
 
@@ -116,11 +121,13 @@ clang-cl /I. gpu3d_selftest.c gpu3d.c d3d11.lib dxgi.lib dxguid.lib user32.lib
 gpu3d_selftest [out.bmp]          (GPU3D_DRIVER=warp: on WARP)
 ```
 
-24 checks, offscreen at 960x480: a solid triangle, a 2x2 texture's four texels through the game's
-nearest filter, the colour key (its hole shows what is under), half-white alpha blending over black,
+27 checks, offscreen at 960x480: a solid triangle, a 2x2 texture's four texels through the game's
+nearest filter, the color key (its hole shows what is under), half-white alpha blending over black,
 vertex fog, flat shading, Gouraud, the 2D over the 3D and its holes, the bars outside the picture,
 Hor+ drawing left of the picture, a texture made again for a new version, the under layer and its
-key, 2D between two parts of the 3D (over the 3D before it, under the 3D after), the mouse's way back to the game's coordinates, and textures freed. They pass on the Radeon
+key, 2D between two parts of the 3D (over the 3D before it, under the 3D after), a second texture
+stage (a lightmap `MODULATE2X` over the base texture with coordinates of its own, and the base alone
+with it off), the mouse's way back to the game's coordinates, and textures freed. They pass on the Radeon
 RX 6700 and on WARP.
 
 ## Direct3D 6 over the real DirectDraw: d3d6
@@ -148,19 +155,29 @@ the function it found first, which ends a chain that would call itself.
 the paths it took in software (Shogo: 8-bit and 4-4-4-4 textures, two-pass lightmapping). Its
 `CreateDevice` makes d3d6's device, whatever device was asked for. The device draws
 `DrawPrimitive` and `DrawIndexedPrimitive` of pre-transformed vertices (`D3DFVF_XYZRHW`, any
-colours, the first texture coordinates) as lists, strips and fans with stage 0's texture and ops
-(`SetTextureStageState`, or the older `TEXTUREMAPBLEND`); table fog becomes vertex fog from w.
+colors, up to two texture coordinate sets) as lists, strips and fans with stage 0's texture and ops
+(`SetTextureStageState`, or the older `TEXTUREMAPBLEND`) and stage 1's (its texture, color and alpha
+ops and arguments, its coordinate set; `gpu3d_state.op2` .. `uv2`); table fog becomes vertex fog
+from w.
 Textures stay the game's real surfaces and are uploaded when a lock, blit or palette changed them.
 What d3d6 does not answer logs once (`D3D6_LOG=1`) and fails: execute buffers, lights, vertex
-buffers, untransformed vertices, stage 1 and later (a game that sees one stage, as on the RGB device,
-lightmaps in two passes, which gpu3d's blending draws), lines and points.
+buffers, untransformed vertices, stage 2 and later, lines and points. Which stages a game uses
+follows the RGB device's caps and `ValidateDevice` (one pass here; `g_d3d6.stages = 1` or
+`D3D6_STAGES=1` fails a second stage, for the game's one-stage paths): Shogo (LithTech 1) lightmaps
+in two passes with blending, KISS Psycho Circus (LithTech 2) in one, with the lightmap on stage 1.
+`GetCaps` answers the real device's caps even for a game that never enumerated the devices through
+d3d6 (KISS did it before it asked for `IDirect3D3`): with empty caps it saw no blend modes and drew
+no lightmaps at all. `D3D6_LOG=1` also prints the devices, the caps a game asked for and each new
+combination of draw state once (its vertex format, both stages, blending and depth): the census a
+title starts from.
 
 The 2D: the game's blits and locks go into its real back buffer. When it next draws 3D, d3d6 puts
 the back buffer in as a layer (`gpu3d_overlay`) and fills it with the key, so the 2D lands where it
 was drawn in the order. The game's present (a blit of the back buffer to the primary) becomes
 `gpu3d_present`. With `g_d3d6.gpu` 0 the real device draws as before and only the present goes
 through gpu3d: the original picture in gpu3d's window. `g_d3d6_counts` has the draws, uploads,
-layers and time a frame for a title's frame-rate line. Pilot: Shogo (shogo-recomp).
+layers and time a frame for a title's frame-rate line. Pilot: Shogo (shogo-recomp); stage 1 came
+with KISS Psycho Circus (kiss-recomp).
 
 ## Adopting it
 
@@ -174,4 +191,4 @@ the game's mode, `gpu3d_begin` at a frame's first 3D (with the back buffer as th
 key the viewport), `gpu3d_texture` for the texture a draw binds, `gpu3d_triangles` for its
 triangles (strips and fans as lists), and `gpu3d_present` at the flip with the back buffer as the
 over layer. MechWarrior 2 (`src/runtime/d3d5.c`, `src/runtime/softdd.c`) is the worked example; its
-same-frame comparison (`cmp=`) draws one frame with both its software rasteriser and gpu3d.
+same-frame comparison (`cmp=`) draws one frame with both its software rasterizer and gpu3d.
