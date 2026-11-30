@@ -7,7 +7,7 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
-- `runtime/gpu3d`: a second texture stage (#PR). `gpu3d_state` gains `op2` .. `uv2` (Direct3D 6's
+- `runtime/gpu3d`: a second texture stage (#240). `gpu3d_state` gains `op2` .. `uv2` (Direct3D 6's
   stage 1 color and alpha ops and arguments, its texture, filter and addressing, its own coordinate
   set); zeroed, as every caller's memset leaves it, it is off. d3d6 passes stage 1 and a vertex
   format's second coordinate set, so a game that lightmaps in one pass (KISS Psycho Circus, LithTech
@@ -937,7 +937,7 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   (`g_fpu_cw`) is untouched. On for every title; `native32_selftest` checks it (#239).
 - `gpu3d/d3d6`: `GetCaps` gave empty caps to a game that never enumerated the devices through d3d6
   (KISS enumerated before asking for `IDirect3D3`): it now enumerates the real ones itself. KISS saw
-  no blend modes and drew no lightmaps (#PR). `D3D6_LOG` prints the devices, the caps asked for and
+  no blend modes and drew no lightmaps (#240). `D3D6_LOG` prints the devices, the caps asked for and
   each new combination of draw state.
 - native32: a primary surface made through `IDirectDraw2::CreateSurface` is primed as the
   version 1 surface it is, so the `IDirectDrawSurface2` queried from it is hooked and its blits
