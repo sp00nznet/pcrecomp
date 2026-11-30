@@ -900,7 +900,7 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   `idiv`'s 64-bit dividend is built unsigned; `mmx_pmaddwd` and lift32_cpu's SSE `pmaddwd` sum
   their products unsigned. The low half of a product is the same either way, but a signed one that
   overflows is undefined in C, and MSVC's `cl` has no `-fwrapv` to make it wrap. Default for every
-  title at its next lift; `tools/lift/test_wrap_arith.py` checks it (#PR).
+  title at its next lift; `tools/lift/test_wrap_arith.py` checks it (#234).
 - cmake: the generated C is compiled with `-fwrapv` under clang (`/clang:-fwrapv` for clang-cl)
   and gcc, so signed arithmetic wraps as the CPU's does; optimised (`PCRECOMP_GEN_OPT`), clang
   had folded overflowing adds away and Peggle's alpha blends came out posterized (#229).
