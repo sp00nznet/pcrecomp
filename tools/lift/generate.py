@@ -30,7 +30,7 @@ import lift32
 from pe_analyze import analyze_pe, build_iat_map
 from lift32 import Lifter
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
-from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_REG_CS
+from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG, X86_REG_CS
 from disasm32 import decode
 
 
@@ -762,6 +762,37 @@ def _jump_table(ins, code, code_start, lo, hi, limit=1024, read=None):
     return arms
 
 
+def _computed_jump(recent, lo, hi):
+    """Targets of `and r, M; ...; neg r; add r, imm; jmp r`: imm - 0 .. imm - M.
+
+    AMD's MMX memcpy (memcpy_amd, inlined as appMemcpy into every Unreal
+    Engine 2 module) copies the odd tail with a run of one-byte movsb/movsd
+    and enters the run part-way by computing the address: `and ecx, 7`, `neg
+    ecx`, `add ecx, <end of run>`, `jmp ecx`. Nothing branches to the run, so
+    the walk never reached it and every tail copy was an unresolved ITAIL
+    (Unreal Tournament 2004's Core.dll, 0x101011CE). The targets are exact:
+    one byte per step, from the end of the run back M bytes. `recent` is the
+    instructions before the jmp and the jmp, oldest first."""
+    if len(recent) < 4:
+        return []
+    jmp, add, neg = recent[-1], recent[-2], recent[-3]
+    if not (jmp.operands and jmp.operands[0].type == X86_OP_REG and add.mnemonic == 'add'
+            and neg.mnemonic == 'neg' and len(add.operands) == 2
+            and add.operands[0].type == X86_OP_REG and add.operands[1].type == X86_OP_IMM
+            and add.operands[0].reg == jmp.operands[0].reg and neg.operands
+            and neg.operands[0].type == X86_OP_REG and neg.operands[0].reg == jmp.operands[0].reg):
+        return []
+    reg, end = jmp.operands[0].reg, add.operands[1].imm & 0xFFFFFFFF
+    for ins in reversed(recent[:-3]):
+        if (ins.mnemonic == 'and' and len(ins.operands) == 2 and ins.operands[0].type == X86_OP_REG
+                and ins.operands[0].reg == reg and ins.operands[1].type == X86_OP_IMM):
+            m = ins.operands[1].imm & 0xFFFFFFFF
+            if m < 64 and lo <= end - m and end < hi:
+                return [end - k for k in range(m + 1)]
+            return []
+    return []
+
+
 def true_extent(md, code, code_start, start, hard_end, entries, reached=None, behind=None,
                 called=None, seeds=(), far=None, read=None):
     """Exact end of the body at `start`: the highest address reached by
@@ -791,6 +822,10 @@ def true_extent(md, code, code_start, start, hard_end, entries, reached=None, be
       each dword is an arm while it lands inside [start, hard_end). Without
       this every arm past the table was outside the body and CRT memcpy's
       tail copies became unresolved ITAILs (The Movies, 0x00ACDE33).
+
+    * A computed `jmp reg` into a run of one-byte copies (`and r, M; neg r;
+      add r, imm; jmp r`: memcpy_amd) takes imm - 0 .. imm - M as roots
+      (_computed_jump).
 
     `clean` is False when no path reached ret, int3, a tail call or another
     entry: a health metric for the catalog, not an error.
@@ -827,7 +862,9 @@ def true_extent(md, code, code_start, start, hard_end, entries, reached=None, be
             if va in seen or not (low <= va < hard_end):
                 continue
             after_call = False
+            recent = []
             for ins in decode(md, view[va - code_start:hard_end - code_start], va):
+                recent = recent[-5:] + [ins]
                 if ins.address in seen:
                     break
                 if after_call and ins.address in entries:
@@ -865,7 +902,8 @@ def true_extent(md, code, code_start, start, hard_end, entries, reached=None, be
                     work.append(t)
                 if m == 'jmp':
                     if t is None:
-                        arms = _jump_table(ins, code, code_start, start, hard_end, read=read)
+                        arms = (_jump_table(ins, code, code_start, start, hard_end, read=read)
+                                or _computed_jump(recent, start, hard_end))
                         work.extend(a for a in arms if a not in entries)
                         deferred.update(a for a in arms if a in entries)
                         clean = clean or not arms   # an indirect tail call ends the body
@@ -1004,6 +1042,16 @@ def _selftest():
     # ...and with an indirect jump present, every instruction gets a label.
     labels = re.findall(r'(?m)^\s*(L_[0-9A-Fa-f]{8})\s*:', out)
     assert len(labels) >= len(insns) - 1, (len(labels), len(insns))
+
+    # memcpy_amd's tail: a computed jmp into a run of one-byte movsb. The run
+    # is reached only through `add ecx, <end of run>; jmp ecx`.
+    #   0x1000: and ecx,3 / neg ecx / add ecx,0x1010 / jmp ecx /
+    #   0x100D: movsb*3 / 0x1010: ret
+    amd = bytes([0x83, 0xE1, 0x03, 0xF7, 0xD9, 0x81, 0xC1, 0x10, 0x10, 0x00, 0x00,
+                 0xFF, 0xE1, 0xA4, 0xA4, 0xA4, 0xC3])
+    seen = set()
+    true_extent(md, amd, 0x1000, 0x1000, 0x1000 + len(amd), set(), reached=seen)
+    assert {0x100D, 0x100E, 0x100F, 0x1010} <= seen, sorted(seen)
 
     # int3 is padding BETWEEN functions and unreachable filler INSIDE one.
     #   cmp ebx,0x6c / jbe +1 / int3 / xor eax,eax / ret
