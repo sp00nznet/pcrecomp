@@ -1670,9 +1670,16 @@ class Lifter:
                 lines.append(f"if (MEM32({at}) != RECOMP_RETADDR) {{ uint32_t _rt = MEM32({at}); esp += {4 + n};"
                              f" RECOMP_FLAGS_OUT(); RECOMP_RET_JUMP(_rt); return; }}")
             if self._push_jmp and not ops:
+                # Unless what was pushed is the dummy return address itself:
+                # MSVC's __EH_epilog3 pops its own return address, tears down
+                # the caller's frame and ends `push ecx; ret`. That is a plain
+                # return, and dispatching the dummy as a jump missed and
+                # zeroed eax, so every function using __EH_prolog3 returned 0
+                # (Sven Co-op's std::locale::_Init).
                 at = "SS_BASE + esp" if self._ss_fn else "esp"
                 lines.append(f"{{ uint32_t _rt = MEM32({at}); esp += 4; RECOMP_FLAGS_OUT();"
-                             f" RECOMP_RET_JUMP(_rt); return; }} /* push; ret: a jump */ {comment}")
+                             f" if (_rt != RECOMP_RETADDR) RECOMP_RET_JUMP(_rt); return; }}"
+                             f" /* push; ret: a jump */ {comment}")
             elif ops and ops[0].type == X86_OP_IMM:
                 n = ops[0].imm
                 lines.append(f"RECOMP_FLAGS_OUT(); esp += {4 + n}; return; {comment}")

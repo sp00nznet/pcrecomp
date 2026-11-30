@@ -59,6 +59,11 @@ def main():
         if ("RECOMP_RET_JUMP(_rt)" in out) != (not labels):
             print("FAIL push; mov; ret with labels %s:\n%s" % (labels, out))
             bad += 1
+        # ...and a pushed dummy return address (__EH_epilog3's `push ecx; ret`)
+        # is a return, not a jump through the dummy.
+        if not labels and "if (_rt != RECOMP_RETADDR) RECOMP_RET_JUMP(_rt); return;" not in out:
+            print("FAIL push; ret of the dummy return address is not a return:\n%s" % out)
+            bad += 1
     print("computed_ret: %s" % ("FAIL" if bad else "ok"))
     return 1 if bad else 0
 
