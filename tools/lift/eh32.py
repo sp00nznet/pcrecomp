@@ -127,6 +127,35 @@ def frame(md, read, insns):
         if table is not None and tgt is not None and (read(tgt, len(SEH_PROLOG)) or b'')[5:] == SEH_PROLOG[5:]:
             out = {h for flt, h in scope_table(read, table, max(try_levels(insns), 64)) if flt}
             return (out, 4) if out else None
+    # VC8 and later: `push ebp; mov ebp, esp; push -1; push handler; mov eax,
+    # fs:[0]; push eax`, then the locals, the /GS cookie and the saved
+    # registers, and only then `lea eax, [ebp-0Ch]; mov fs:[0], eax`. The
+    # record is at ebp-0Ch, so the handlers' ebp is the function's own.
+    ops = [(i.mnemonic, i.op_str) for i in insns[:4]]
+    if ops[:3] == [('push', 'ebp'), ('mov', 'ebp, esp'), ('push', '-1')] and len(ops) == 4 \
+            and ops[3][0] == 'push' and _int(ops[3][1]) is not None:
+        if any(i.mnemonic == 'mov' and i.op_str == 'dword ptr fs:[0], eax'
+               for i in insns[4:4 + 3 * PROLOGUE_WINDOW]):
+            fi = funcinfo(read, _int(ops[3][1]) & 0xFFFFFFFF)
+            if fi is not None:
+                out = set()
+                for f in catch_funclets(read, fi):
+                    out |= funclet_returns(md, read, f)
+                return out, 4
+    # `push locals; mov eax, handler; call __EH_prolog3` (and its _catch/_GS
+    # forms): the helper builds the same record, with ebp at the caller's
+    # entry esp - 4 (where it saved the caller's ebp over `locals`).
+    if len(insns) >= 3 and [i.mnemonic for i in insns[:3]] == ['push', 'mov', 'call'] \
+            and insns[1].op_str.startswith('eax, '):
+        handler, tgt = _int(insns[1].op_str[5:]), _int(insns[2].op_str)
+        if handler is not None and tgt is not None and \
+                (read(tgt, 8) or b'') == bytes.fromhex('5064ff3500000000'):
+            fi = funcinfo(read, handler)
+            if fi is not None:
+                out = set()
+                for f in catch_funclets(read, fi):
+                    out |= funclet_returns(md, read, f)
+                return out, 4
     depth, imms = 0, []      # bytes pushed since entry; immediates pushed
     for ins in insns[:PROLOGUE_WINDOW]:
         m, op = ins.mnemonic, ins.op_str
@@ -203,6 +232,17 @@ def _selftest():
     put(0x1800, bytes.fromhex('6a20' '6800400000' 'e8f4470000'))
     xp = list(md.disasm(read(0x1800, 12), 0x1800))
     assert frame(md, read, xp) == ({0x1710}, 4), frame(md, read, xp)
+    # VC8+: the locals, /GS cookie and saved registers come before
+    # `lea eax, [ebp-0Ch]; mov fs:[0], eax` (Sven Co-op's client.dll).
+    put(0x1900, bytes.fromhex('558bec6aff6800200000' '64a100000000' '50' '81ec88010000'
+                              'a100700000' '33c5' '8945ec' '53' '56' '57' '50' '8d45f4' '64a300000000'))
+    vc14 = list(md.disasm(read(0x1900, 64), 0x1900))
+    assert frame(md, read, vc14) == ({0x1050}, 4), frame(md, read, vc14)
+    # `push 8; mov eax, handler; call __EH_prolog3` (at 0x6100).
+    put(0x6100, bytes.fromhex('5064ff3500000000'))
+    put(0x1A00, bytes.fromhex('6a08' 'b800200000' 'e8f4460000'))
+    p3 = list(md.disasm(read(0x1A00, 12), 0x1A00))
+    assert frame(md, read, p3) == ({0x1050}, 4), frame(md, read, p3)
     print('eh32 selftest: ok')
 
 
