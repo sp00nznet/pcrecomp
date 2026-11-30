@@ -1376,6 +1376,12 @@ class Lifter:
                     write = lambda v: self._fmt_write(ops[0], v)
                 lines.append(f"/* {m} {a}, {idx} */ {comment}")
                 lines.append(self._flag_capture(a, idx))
+                # CF is the bit, for whatever reads the carry next: the CRT's
+                # _ftol2 does `btr ecx, 15; sbb edx, edx` to take the sign, and
+                # a stale _cf there turned every negative float into its
+                # absolute value (Sven Co-op's surface extents, then
+                # "AllocBlock: full").
+                lines.append("_cf = (_flag_a >> _flag_b) & 1u;")
                 self._flag_state = ('bt', "_flag_a, _flag_b")
                 if m != 'bt':
                     op = {'bts': '|', 'btr': '& ~', 'btc': '^'}[m]

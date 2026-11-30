@@ -613,6 +613,14 @@ CASES = [
          regs={'eax': 0x45}, undef=('OF', 'SF', 'AF', 'PF', 'ZF')),
     Case('btr.imm', bytes.fromhex('0fbaf3070f92c1'),                # btr ebx,7; setc cl
          undef=('OF', 'SF', 'AF', 'PF', 'ZF')),
+    # The carry a bt leaves is read by sbb/adc too: the CRT's _ftol2 takes a
+    # float's sign with `btr ecx, 15; sbb edx, edx`.
+    Case('btr.sbb.sign-set', bytes.fromhex('0fbaf10f1bd2'),          # btr ecx,15; sbb edx,edx
+         regs={'ecx': 0xC003, 'edx': 0x1234}, undef=('OF', 'SF', 'AF', 'PF', 'ZF')),
+    Case('btr.sbb.sign-clear', bytes.fromhex('0fbaf10f1bd2'),
+         regs={'ecx': 0x4003, 'edx': 0x1234}, undef=('OF', 'SF', 'AF', 'PF', 'ZF')),
+    Case('bt.adc', bytes.fromhex('0fa3d883d100'),                    # bt eax,ebx; adc ecx,0
+         regs={'eax': 0x10, 'ebx': 4, 'ecx': 7}, undef=('OF', 'SF', 'AF', 'PF', 'ZF')),
     # `bt; jae` takes the branch on CF=0; setae is the same condition code.
     Case('bt.setae.bit-clear', bytes.fromhex('0fa3060f93c1'),        # bt [esi],eax; setae cl
          regs={'eax': 69}, mem={SCRATCH: bytes(32)},
