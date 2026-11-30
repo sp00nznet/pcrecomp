@@ -7,6 +7,9 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- eh32 outside native32: `EH32_STANDALONE` builds `runtime/native32/eh32.c` into any recomp32 host
+  (C++ frames only), and `eh32.frame` knows MSVC 2005+'s inline prologue and `__EH_prolog3`
+  (#236). Sven Co-op's host is the first: its client catches Crypto++ throws in game.
 - `runtime/gpu3d/d3d6.c`: Direct3D 6 on gpu3d for a game on the real DirectDraw (a native32
   title), with nothing for the title to write but `d3d6_attach(ddraw)` after its
   `DirectDrawCreate`. `IDirect3D3` wraps Windows' (its devices, caps and the RGB device's texture

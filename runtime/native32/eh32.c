@@ -32,6 +32,11 @@
  * so the host's crash report sees it as before.
  *
  * Included at the end of native32.c, so hosts need no change to their build.
+ * Another recomp32 host (Gunman's, Sven Co-op's) compiles it on its own with
+ * EH32_STANDALONE defined, calls eh32_standalone_init() before guest code
+ * runs, and sends RaiseException(0xE06D7363, ...) to native32_cxx_raise.
+ * native32's __try/__except frames (seh32.c) and callback guards are not
+ * there, so only C++ frames are caught.
  *
  * A frame's ebp is the record + 12 whichever way its function was compiled:
  * with `push ebp; mov ebp, esp` first, that is the function's own ebp (entry
@@ -60,6 +65,11 @@
 #include <string.h>
 
 #include "recomp_types.h"
+
+#ifdef EH32_STANDALONE
+#include <setjmp.h>
+static const int seh_trace = 0;   /* native32's seh32.c */
+#endif
 
 #define EH_MAGIC_VC6   0x19930520u
 #define EH_MAGIC_VC7   0x19930521u
@@ -304,6 +314,7 @@ int native32_cxx_raise(uint32_t n, uint32_t args) {
     if (!info) obj = t_cur_obj, info = t_cur_info;          /* `throw;` */
     if (info) dispatch(obj, info);
     if (eh_trace) fprintf(stderr, "[eh32] %s: no guest frame catches it\n", throw_type(info));
+#ifndef EH32_STANDALONE
     if (t_cb_guard) {
         /* Inside a callback: unwind the guest frames it entered and end it
          * (cb_run's guard). */
@@ -316,10 +327,16 @@ int native32_cxx_raise(uint32_t n, uint32_t args) {
         t_frames = g->frames;
         longjmp(g->jb, 1);
     }
+#endif
     return 0;
 }
 
+#ifdef EH32_STANDALONE
+/* Set once, before any guest code runs. */
+void eh32_standalone_init(void) { recomp_eh_jump_hook = recomp_eh_jump; }
+#else
 static struct recomp_ehframe* eh32_frames(void) { return t_frames; }
 
 /* Set once, before any guest code runs (native32_init). */
 static void eh32_init(void) { recomp_eh_jump_hook = recomp_eh_jump; recomp_trap_hook = seh_trap; }
+#endif
