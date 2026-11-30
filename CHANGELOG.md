@@ -7,6 +7,13 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- `runtime/cdda/`: a CD's Red Book audio from the user's BIN/CUE (one BIN, or one per track), for
+  any host whose game plays CD tracks (#237). `cdda_mix` adds the play to the host's output at its
+  own rate, so the play position is the audio mixed (deterministic under an emulated clock);
+  `cdda_mscdex` answers an MSCDEX device request in real-mode memory (track table, play, stop,
+  resume, Q channel, busy, volume), and `cdda_device_header` makes the driver header for games that
+  call its entries themselves. C library only, so a DOS16 machine links it as is. First user:
+  Corridor 7, whose score now plays from the disc image. `-DCDDA_SELFTEST` is its self-test.
 - eh32 outside native32: `EH32_STANDALONE` builds `runtime/native32/eh32.c` into any recomp32 host
   (C++ frames only), and `eh32.frame` knows MSVC 2005+'s inline prologue and `__EH_prolog3`
   (#236). Sven Co-op's host is the first: its client catches Crypto++ throws in game.
