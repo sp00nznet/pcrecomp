@@ -850,14 +850,28 @@ static void u_DefFrameProcA(void)    { RET(def_proc(A32(0), A32(2), A32(3), A32(
 static void u_DefMDIChildProcA(void) { RET(def_proc(A32(0), A32(1), A32(2), A32(3)), 4); }
 
 /* ---- the standard controls ---- */
-static void owner_draw(win_t *x, uint32_t type, int item, uint32_t state, int l, int t, int r, int b) {
+static void owner_draw_as(win_t *x, uint32_t type, int item, uint32_t action, uint32_t state, int l, int t, int r, int b) {
     win_t *p = W(x->parent);
     if (!p) return;
-    uint32_t dis[12] = { type, x->id, (uint32_t)item, 1u /* ODA_DRAWENTIRE */, state, x->hwnd, 0x0DC00001u,
+    uint32_t dis[12] = { type, x->id, (uint32_t)item, action, state, x->hwnd, 0x0DC00001u,
                          (uint32_t)l, (uint32_t)t, (uint32_t)r, (uint32_t)b, item >= 0 && item < x->nitems ? x->items[item].data : 0 };
     uint32_t mark = hle_scratch_mark();                  /* DRAWITEMSTRUCT */
     hle_send(p->hwnd, WM_DRAWITEM, x->id, hle_scratch_copy(dis, sizeof dis));
     hle_scratch_release(mark);
+}
+static void owner_draw(win_t *x, uint32_t type, int item, uint32_t state, int l, int t, int r, int b) {
+    owner_draw_as(x, type, item, 1u /* ODA_DRAWENTIRE */, state, l, t, r, b);
+}
+/* An owner-drawn button whose pushed state changed: Windows draws it then and
+ * there, a WM_DRAWITEM to the parent with ODA_SELECT and ODS_SELECTED while it
+ * is down, not only from WM_PAINT. A game that paints its buttons itself (its
+ * own WM_PAINT, never the button's) learns of the press only this way: Red
+ * Alert 2's and Yuri's Revenge's menu buttons showed no pressed frame. */
+static void button_select_changed(win_t *x) {
+    uint32_t h = x->hwnd;
+    if ((x->style & 0xF) != 0xB) return;                 /* BS_OWNERDRAW */
+    owner_draw_as(x, 4 /* ODT_BUTTON */, 0, 2u /* ODA_SELECT */, (x->state ? 1u : 0u) | (g_focus == h ? 0x10u : 0u) |
+                  (x->style & WS_DISABLED ? 4u : 0u), 0, 0, x->w, x->h);
 }
 
 static void radio_group_clear(win_t *x) {
@@ -885,7 +899,13 @@ static uint32_t button_proc(win_t *x, uint32_t m, uint32_t w, uint32_t l) {
     case 0x00F0u: return (uint32_t)x->check;            /* BM_GETCHECK */
     case 0x00F1u: x->check = (int)w; invalidate(x, 0); return 0;   /* BM_SETCHECK */
     case 0x00F2u: return (uint32_t)x->check | (x->state ? 4u : 0u) | (g_focus == h ? 8u : 0u);    /* BM_GETSTATE */
-    case 0x00F3u: x->state = w != 0; invalidate(x, 0); return 0;   /* BM_SETSTATE */
+    case 0x00F3u: {                                      /* BM_SETSTATE */
+        int was = x->state;
+        x->state = w != 0;
+        invalidate(x, 0);
+        if (x->state != was) button_select_changed(x);
+        return 0;
+    }
     case 0x00F4u: x->style = (x->style & 0xFFFF0000u) | (w & 0xFFFF); invalidate(x, 0); return 0;  /* BM_SETSTYLE */
     case 0x00F5u: button_click(x); return 0;            /* BM_CLICK */
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK:
@@ -893,6 +913,7 @@ static uint32_t button_proc(win_t *x, uint32_t m, uint32_t w, uint32_t l) {
         x->state = 1, g_capture = h;
         set_focus(h);
         invalidate(x, 0);
+        if ((x = W(h))) button_select_changed(x);
         return 0;
     case WM_LBUTTONUP: {
         int was = x->state;
@@ -900,7 +921,8 @@ static uint32_t button_proc(win_t *x, uint32_t m, uint32_t w, uint32_t l) {
         x->state = 0;
         if (g_capture == h) g_capture = 0;
         invalidate(x, 0);
-        if (was && cx >= 0 && cy >= 0 && cx < x->w && cy < x->h) button_click(x);
+        if (was) button_select_changed(x);
+        if ((x = W(h)) && was && cx >= 0 && cy >= 0 && cx < x->w && cy < x->h) button_click(x);
         return 0;
     }
     case WM_KEYUP: if (w == ' ') button_click(x); return 0;
