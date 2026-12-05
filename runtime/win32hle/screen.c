@@ -384,6 +384,15 @@ static void present(int flip) {
         g_dst.w = w * k, g_dst.h = h * k;
     }
     g_dst.x = (ww - g_dst.w) / 2, g_dst.y = (wh - g_dst.h) / 2;
+    {   /* a crop (hle_screen_crop_hook): that part fills the window, the rest of the picture past its edges */
+        int cx, cy, cw, ch;
+        if (hle_screen_crop_hook && hle_screen_crop_hook(w, h, &cx, &cy, &cw, &ch) && cw > 0 && ch > 0
+            && cx >= 0 && cy >= 0 && cx + cw <= w && cy + ch <= h && (cw < w || ch < h)) {
+            double k = (double)ww / cw < (double)wh / ch ? (double)ww / cw : (double)wh / ch;
+            g_dst.w = (int)(w * k + 0.5), g_dst.h = (int)(h * k + 0.5);
+            g_dst.x = (int)((ww - cw * k) / 2 - cx * k), g_dst.y = (int)((wh - ch * k) / 2 - cy * k);
+        }
+    }
     SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 255);
     SDL_RenderClear(g_ren);
     if (g_bars && (g_dst.w < ww || g_dst.h < wh)) {     /* the bars: the picture, tiny then stretched, dark */
@@ -472,6 +481,7 @@ static void present(int flip) {
  * Alert 2) uses the Windows cursor there: its host's hook says when, and the
  * window shows the cursor the game set, built from its resources. */
 int (*hle_screen_cursor_hook)(void);
+int (*hle_screen_crop_hook)(int, int, int *, int *, int *, int *);
 int (*hle_screen_key_hook)(int sdl_scancode, int down);
 void (*hle_screen_poll_hook)(void);
 
@@ -817,6 +827,14 @@ static void confine_update(void) {
     int want = g_confine && !g_released && !g_menu_depth && g_dst.w > 0 && g_dst.h > 0
                && (SDL_GetWindowFlags(g_win) & SDL_WINDOW_INPUT_FOCUS);
     SDL_Rect r = want ? to_points(g_dst) : (SDL_Rect){ 0, 0, 0, 0 };
+    if (want) {                                          /* a crop puts the picture past the window's edges */
+        int ww, wh;
+        SDL_GetWindowSize(g_win, &ww, &wh);
+        if (r.x < 0) r.w += r.x, r.x = 0;
+        if (r.y < 0) r.h += r.y, r.y = 0;
+        if (r.x + r.w > ww) r.w = ww - r.x;
+        if (r.y + r.h > wh) r.h = wh - r.y;
+    }
     int rel = want && g_want_rel;
     if (rel != g_rel) {
         SDL_SetRelativeMouseMode(rel ? SDL_TRUE : SDL_FALSE);
