@@ -737,6 +737,13 @@ void hle_input_mouse(uint32_t message, int sx, int sy) {
     }
     /* DirectInput hears of it whether or not a window is there to message
      * (a game reading the mouse before its window, or over none of it) */
+    /* Windows asks the window under a moving mouse what is there (WM_NCHITTEST, screen
+     * coordinates) before it hears of the move. A dialog can watch the pointer that way:
+     * Red Alert 2's and Yuri's Revenge's campaign screens light their side emblems
+     * (statics, transparent to the mouse) from it, and stayed dark without it. Only for
+     * a dialog, which the default answers HTCLIENT, and not while a window has the mouse. */
+    if (t && message == WM_MOUSEMOVE && !(g_capture && W(g_capture)) && W(t) && W(t)->kind == K_DIALOG)
+        q_push(t, WM_NCHITTEST, 0, ((uint32_t)(sy & 0xFFFF) << 16) | (uint32_t)(sx & 0xFFFF));
     if (t) q_push(t, message, mk_state(), ((uint32_t)(cy & 0xFFFF) << 16) | (uint32_t)(cx & 0xFFFF));
     if (hle_input_hook) hle_input_hook();
 }
