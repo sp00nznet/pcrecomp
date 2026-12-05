@@ -544,16 +544,25 @@ static int next_message(msg_t *out, uint32_t hwnd, uint32_t lo, uint32_t hi, int
             }
         }
     if (!(lo || hi) || (WM_TIMER >= lo && WM_TIMER <= hi)) {
+        /* The most overdue timer first. Taking the first due one in the table let a short
+         * timer that was due again by the time its message was handled win every time, and
+         * the timers after it starved: Red Alert 2's menu radar (its own window's timer)
+         * went seconds without a WM_TIMER while the menu's other animations had theirs,
+         * whenever a frame took longer than the shortest timer (in a window, not headless). */
         uint32_t now = hle_ticks_ms();
+        int best = -1;
         for (int i = 0; i < MAX_TIMERS; i++)
             if (g_timer[i].used && (int32_t)(now - g_timer[i].due) >= 0 &&
-                (!hwnd || g_timer[i].hwnd == hwnd || is_descendant(g_timer[i].hwnd, hwnd))) {
-                memset(out, 0, sizeof *out);
-                out->hwnd = g_timer[i].hwnd, out->message = WM_TIMER, out->wParam = g_timer[i].id;
-                out->lParam = g_timer[i].proc, out->time = now;
-                if (remove) g_timer[i].due = now + g_timer[i].elapse;
-                return 1;
-            }
+                (!hwnd || g_timer[i].hwnd == hwnd || is_descendant(g_timer[i].hwnd, hwnd)) &&
+                (best < 0 || (int32_t)(g_timer[i].due - g_timer[best].due) < 0))
+                best = i;
+        if (best >= 0) {
+            memset(out, 0, sizeof *out);
+            out->hwnd = g_timer[best].hwnd, out->message = WM_TIMER, out->wParam = g_timer[best].id;
+            out->lParam = g_timer[best].proc, out->time = now;
+            if (remove) g_timer[best].due = now + g_timer[best].elapse;
+            return 1;
+        }
     }
     return 0;
 }
