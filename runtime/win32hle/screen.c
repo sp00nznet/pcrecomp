@@ -799,7 +799,9 @@ static SDL_Rect to_points(SDL_Rect r) {
 #define RELEASE_KEYS "Ctrl+Super"
 #endif
 static int g_confine = 1, g_released, g_regrab_up;
-void hle_screen_confine(int on) { g_confine = on != 0; }
+/* 0 never, 1 always while focused, 2 only while the game draws its own cursor
+ * (a battle: hle_screen_cursor_hook says the menus' Windows cursor is not up) */
+void hle_screen_confine(int on) { g_confine = on; }
 /* A game holding the mouse for its movement alone (dinput.c): while the
  * mouse is held, the window gives that (SDL's relative mode), so the game's
  * cursor goes on where the desktop's pointer would stop at the edge. */
@@ -815,6 +817,7 @@ static void confine_update(void) {
     static SDL_Rect at;
     if (!g_win || !g_ren) return;
     int want = g_confine && !g_released && !g_menu_depth && g_dst.w > 0 && g_dst.h > 0
+               && !(g_confine == 2 && hle_screen_cursor_hook && hle_screen_cursor_hook())
                && (SDL_GetWindowFlags(g_win) & SDL_WINDOW_INPUT_FOCUS);
     SDL_Rect r = want ? to_points(g_dst) : (SDL_Rect){ 0, 0, 0, 0 };
     int rel = want && g_want_rel;
