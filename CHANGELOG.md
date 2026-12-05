@@ -934,6 +934,12 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- win32hle user32: a mouse moving over a dialog sends it WM_NCHITTEST (the screen point) before
+  WM_MOUSEMOVE, as Windows asks the window under the pointer what is there. Red Alert 2's and Yuri's
+  Revenge's campaign screens light the side emblem under the pointer from it (the emblems are
+  statics, transparent to the mouse), and stayed dark. Only for a dialog, and not while a window
+  has the mouse captured. `nchittest_selftest.c` checks the order, the coordinates and both
+  exceptions.
 - native32: guest setjmp/longjmp imported from msvcrt. drive32 gives each call to
   `_setjmp3`/`_setjmp` (direct or through a `jmp [IAT]` thunk) a landing pad after it, and
   native32's shims save and restore the guest's registers and resume the body that owns the saved
