@@ -404,13 +404,52 @@ void native32_redirect(const char* name, void* fn) {
     else fprintf(stderr, "[redirect] table full: %s not redirected\n", name);
 }
 
+/* On native32_headless's desktop, which is never shown, Windows makes no
+ * WM_PAINT: every window's visible region there is empty, so invalidating
+ * leaves nothing to paint and RDW_UPDATENOW sends nothing. A game that draws
+ * only in WM_PAINT then never draws a frame (Fury3, Hellbender's title and
+ * every mission frame, which is RedrawWindow(RDW_INVALIDATE | RDW_UPDATENOW)).
+ * In the headless child the paint is delivered as Windows would on a shown
+ * desktop: posted after an invalidate, sent at once for RDW_UPDATENOW. The
+ * paint's clip is then empty, which a shot or a presenter reading the game's
+ * blits does not mind.
+ * ponytail: UpdateWindow alone stays as it is (with no update region to ask
+ * about, it would paint every call); add it when a title draws that way. */
+static int headless_child(void) { return GetEnvironmentVariableA("NATIVE32_HEADLESS", NULL, 0) != 0; }
+static BOOL WINAPI hl_InvalidateRect(HWND w, const RECT* r, BOOL erase) {
+    BOOL ok = InvalidateRect(w, r, erase);
+    if (w) PostMessageA(w, WM_PAINT, 0, 0);
+    return ok;
+}
+static BOOL WINAPI hl_InvalidateRgn(HWND w, HRGN rgn, BOOL erase) {
+    BOOL ok = InvalidateRgn(w, rgn, erase);
+    if (w) PostMessageA(w, WM_PAINT, 0, 0);
+    return ok;
+}
+static BOOL WINAPI hl_RedrawWindow(HWND w, const RECT* r, HRGN rgn, UINT fl) {
+    BOOL ok = RedrawWindow(w, r, rgn, fl);
+    if (w && (fl & RDW_INVALIDATE)) {
+        if (fl & RDW_UPDATENOW) SendMessageA(w, WM_PAINT, 0, 0);
+        else PostMessageA(w, WM_PAINT, 0, 0);
+    }
+    return ok;
+}
+static const struct { const char* name; void* fn; } g_headless_funcs[] = {
+    { "InvalidateRect", (void*)hl_InvalidateRect }, { "InvalidateRgn", (void*)hl_InvalidateRgn },
+    { "RedrawWindow", (void*)hl_RedrawWindow },
+};
+
 /* The replacement for an import by this name, or 0: a host redirect, then
- * (while a code page is set) the code page's. */
+ * (in native32_headless's child) the headless paint, then (while a code page
+ * is set) the code page's. */
 uint32_t codepage_func(const char* name) {   /* extern for the selftest */
     if ((uintptr_t)name < 0x10000) return 0;
     for (int i = 0; i < g_nredir; i++)
         if (!strcmp(g_redir[i].name, name)) return (uint32_t)(uintptr_t)g_redir[i].fn;
-    if (!g_cp && !g_nredir) return 0;
+    if (headless_child())
+        for (int i = 0; i < (int)(sizeof g_headless_funcs / sizeof g_headless_funcs[0]); i++)
+            if (!strcmp(g_headless_funcs[i].name, name)) return (uint32_t)(uintptr_t)g_headless_funcs[i].fn;
+    if (!g_cp && !g_nredir && !headless_child()) return 0;
     if (!strcmp(name, "GetProcAddress")) return (uint32_t)(uintptr_t)cp_GetProcAddress;
     if (!g_cp) return 0;
     for (int i = 0; i < (int)(sizeof g_cp_funcs / sizeof g_cp_funcs[0]); i++)
