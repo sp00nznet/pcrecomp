@@ -7,6 +7,12 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- `native32_guest_stack(below, size)`: the first guest thread's stack goes as high as it fits
+  under `below` instead of 4 MB wherever `VirtualAlloc` puts it (#252). `native32_hold_image`
+  reserves it in the suspended child before WOW64 and the heaps fill the low 4 MB. Opt-in. For a
+  program that depends on its stack lying below its image: Nocturne's WinMain probes its stack
+  down until a word it reads is above the probe address, and with the stack above the image it
+  never found one.
 - `lift64_cpu`: `sqrtpd`, `roundss`/`roundsd` (SSE4.1: the imm8 mode, or MXCSR.RC with bit 2) and
   `tzcnt` (BMI1: the operand width for a zero source, CF/ZF as defined) are lifted instead of
   left as `RECOMP_TODO` (#243). Found in Project Zomboid's server DLLs (PZBullet64 has 181
