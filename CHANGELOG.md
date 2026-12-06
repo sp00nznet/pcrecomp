@@ -7,6 +7,10 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- win32hle: `LoadAcceleratorsA` answers the `RT_ACCELERATOR` resource and `TranslateAcceleratorA`
+  matches key downs (virtual key, Shift/Ctrl/Alt) and characters against it, sending `WM_COMMAND`
+  as Windows does (#253). It answered 0 before, so menu keys a game defines only in its
+  accelerator table did nothing (Fury3's F2 New Game on Linux).
 - `native32_guest_stack(below, size)`: the first guest thread's stack goes as high as it fits
   under `below` instead of 4 MB wherever `VirtualAlloc` puts it (#252). `native32_hold_image`
   reserves it in the suspended child before WOW64 and the heaps fill the low 4 MB. Opt-in. For a
