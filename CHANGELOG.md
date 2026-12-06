@@ -948,6 +948,10 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- x87: a `fild qword` value's exact 64 bits now survive `fld st(i)`, `fcmovcc` and a host built
+  for the x87, where `fp_st0_to_i64` compared st0 with a 64-bit `(double)shadow` and never matched
+  past 2^53 (#255). Watcom's 8-byte copies through `fild`/`fistp` rounded: Nocturne lost a vertex's
+  "reproject" flag and its span filler faulted in about one HQ run in three.
 - native32: guest setjmp/longjmp imported from msvcrt. drive32 gives each call to
   `_setjmp3`/`_setjmp` (direct or through a `jmp [IAT]` thunk) a landing pad after it, and
   native32's shims save and restore the guest's registers and resume the body that owns the saved
