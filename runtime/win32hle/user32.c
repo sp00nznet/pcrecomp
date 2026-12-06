@@ -2013,7 +2013,28 @@ static void u_CharUpperA(void) { uint32_t s = A32(0); if (s < 0x10000u) RET(s >=
 static void u_CharLowerA(void) { uint32_t s = A32(0); if (s < 0x10000u) RET(s >= 'A' && s <= 'Z' ? s + 32 : s, 1); for (char *p = ASTR(0); *p; p++) if (*p >= 'A' && *p <= 'Z') *p += 32; RET(s, 1); }
 static void u_RegisterHotKey(void) { RET(1, 4); }
 static void u_UnregisterHotKey(void) { RET(1, 2); }
-static void u_TranslateAcceleratorA(void) { RET(0, 3); }
+/* An accelerator table is its RT_ACCELERATOR resource's bytes: ACCELTABLEENTRY
+ * {fFlags, wAnsi, wId, pad}, 8 bytes each, the last flagged 0x80. A key down
+ * that matches one (its virtual key and Shift/Ctrl/Alt, or its character)
+ * is WM_COMMAND to hwnd, as Windows sends it (Fury3's F2 New Game). */
+#define ACC_NONE 0x1C000005u   /* LoadAcceleratorsA's answer for a table it has not */
+static void u_TranslateAcceleratorA(void) {               /* (hwnd, haccel, MSG*) */
+    uint32_t t = A32(1), msg = A32(2);
+    if (!t || t == ACC_NONE || !msg) RET(0, 3);
+    uint32_t m = MEM32(msg + 4), key = MEM32(msg + 8);
+    int virt = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+    if (!virt && m != WM_CHAR && m != WM_SYSCHAR) RET(0, 3);
+    int mods = (hle_input_vk(VK_SHIFT) & 0x80 ? 0x04 : 0) | (hle_input_vk(VK_CONTROL) & 0x80 ? 0x08 : 0) |
+               (hle_input_vk(VK_MENU) & 0x80 ? 0x10 : 0);
+    for (int i = 0; i < 1024; i++, t += 8) {
+        uint32_t f = MEM16(t), k = MEM16(t + 2), id = MEM16(t + 4);
+        int match = (f & 0x01) ? virt && k == key && (f & 0x1C) == (uint32_t)mods   /* FVIRTKEY; FSHIFT, FCONTROL, FALT */
+                               : !virt && k == key;
+        if (match) { hle_send(A32(0), WM_COMMAND, id | 1u << 16, 0); RET(1, 3); }
+        if (f & 0x80) break;
+    }
+    RET(0, 3);
+}
 static void u_WinHelpA(void) { RET(0, 4); }
 static void u_WaitForInputIdle(void) { RET(0, 2); }
 static void u_MessageBeep(void) { RET(1, 1); }
@@ -2160,7 +2181,11 @@ static void u_LoadBitmapA(void) {                        /* (hinst, name) */
     uint32_t hb = load_bitmap(A32(0), A32(1), 0);
     RET(hb ? hb : 0x1C000004u, 2);
 }
-static void u_LoadAcceleratorsA(void){ RET(0x1C000005u, 2); }  /* nonzero: games treat NULL as fatal */
+static void u_LoadAcceleratorsA(void) {                  /* (hinst, name): the resource's bytes */
+    uint32_t r = hle_find_resource(A32(0), A32(1), 9), n = 0;   /* RT_ACCELERATOR */
+    uint32_t t = r ? hle_resource_data(A32(0), r, &n) : 0;
+    RET(t && n >= 8 ? t : ACC_NONE, 2);                  /* nonzero: games treat NULL as fatal */
+}
 /* ---- menus ----
  * A menu is a flat list of items; a popup item carries a submenu handle. Menus
  * are not drawn (no menu bar on the surface yet), but a game queries and edits
