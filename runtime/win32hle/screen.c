@@ -850,7 +850,14 @@ static void confine_update(void) {
         fprintf(stderr, "[screen] mouse %s\n", rel ? "relative: the game has its movement" : "absolute");
     }
     if (want == held && (!want || !memcmp(&r, &at, sizeof r))) return;
-    SDL_SetWindowMouseRect(g_win, want ? &r : NULL);
+    /* Not under gamescope: SDL holds the mouse in a rectangle with XFixes
+     * pointer barriers, which gamescope's Xwayland refuses (BadValue from
+     * CreatePointerBarrier), and Xlib's default error handler ends the game
+     * as a battle starts. gamescope gives the game the whole screen anyway;
+     * the grab below still keeps the mouse in the window. */
+    static int gamescope = -1;
+    if (gamescope < 0) gamescope = getenv("GAMESCOPE_WAYLAND_DISPLAY") != NULL;
+    if (!gamescope) SDL_SetWindowMouseRect(g_win, want ? &r : NULL);
     SDL_SetWindowMouseGrab(g_win, want ? SDL_TRUE : SDL_FALSE);
     if (want) fprintf(stderr, "[screen] mouse held in the picture: %dx%d at %d,%d\n", r.w, r.h, r.x, r.y);
     else fprintf(stderr, "[screen] mouse let go\n");
