@@ -124,6 +124,18 @@ int native32_hold_image(const char* path, uint32_t base);
  * real-mode memory sits at linear = paragraph * 16. */
 void native32_hold_range(uint32_t base, uint32_t size);   /* up to 8 spans, one per call */
 
+/* The first guest thread's stack: size bytes, as high as they fit below
+ * `below`, instead of 4 MB wherever VirtualAlloc puts them (anywhere still, if
+ * nothing that low is free). Call it before native32_hold_image, which
+ * reserves the span before the WOW64 layer and the heaps fill the low memory
+ * (after, only small holes are left there). For a program that relies
+ * on where Windows put its stack: below its image, at its PE's stack reserve.
+ * Nocturne's WinMain touches the stack downward until it reads a word at
+ * least as high as the address it read; with the stack above the image every
+ * stale return address is lower, and it ran off the bottom. Other threads
+ * keep their own 4 MB anywhere. */
+void native32_guest_stack(uint32_t below, uint32_t size);
+
 /* Give this process a 16-bit (or 8-bit) DirectDraw. On a 32-bit desktop
  * DirectDraw enumerates and sets only 32-bit modes, so a game that wants
  * 640x480x16 fails at startup. Windows' "reduced color mode" compatibility
