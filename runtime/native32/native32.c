@@ -88,6 +88,12 @@ static DWORD g_mach_tls = TLS_OUT_OF_INDEXES;
 #define BRIDGE_SLOTS 24
 
 #define GUEST_STACK (4u << 20)
+/* native32_guest_stack: the first guest thread's stack goes as high as it
+ * fits below this, if not anywhere VirtualAlloc likes. g_stack0_at is where
+ * native32_hold_image reserved it in this process before it ran (written
+ * from the launching process: the same image at the same base). */
+static uint32_t g_stack0_below, g_stack0_size, g_stack0_at;
+static volatile LONG g_stack0_taken;
 
 /* Static TLS (__declspec(thread), Borland's threadvars): the guest reads its
  * block as fs:[2Ch][index]. Windows sets that up only for modules its loader
@@ -213,16 +219,32 @@ void mach_enter(void) {
         ULONG guarantee = 64 * 1024;
         SetThreadStackGuarantee(&guarantee);
         m = (mstate*)calloc(1, sizeof *m);
-        uint32_t lo = (uint32_t)(uintptr_t)VirtualAlloc(NULL, GUEST_STACK,
-                          MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        uint32_t size = GUEST_STACK, lo = 0;
+        if (g_stack0_size && !InterlockedExchange(&g_stack0_taken, 1)) {
+            if (g_stack0_at)
+                lo = (uint32_t)(uintptr_t)VirtualAlloc((void*)(uintptr_t)g_stack0_at, g_stack0_size, MEM_COMMIT, PAGE_READWRITE);
+            /* Else the highest free span of that size below the limit, in 64 KB steps. */
+            for (uint32_t at = (g_stack0_below - g_stack0_size) & ~0xFFFFu; !lo && at >= 0x10000u && at < g_stack0_below;
+                 at -= 0x10000u) {
+                MEMORY_BASIC_INFORMATION mi;
+                if (VirtualQuery((void*)(uintptr_t)at, &mi, sizeof mi) && mi.State == MEM_FREE &&
+                    (uint32_t)(uintptr_t)mi.BaseAddress + mi.RegionSize >= at + g_stack0_size)
+                    lo = (uint32_t)(uintptr_t)VirtualAlloc((void*)(uintptr_t)at, g_stack0_size,
+                                                           MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            }
+            if (lo) size = g_stack0_size;
+            else fprintf(stderr, "[native32] no 0x%X bytes free below 0x%08X for the guest stack: placed anywhere\n",
+                         g_stack0_size, g_stack0_below);
+        }
+        if (!lo) lo = (uint32_t)(uintptr_t)VirtualAlloc(NULL, GUEST_STACK, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         /* The bridge copies BRIDGE_SLOTS words up from esp whatever the
          * callee takes, so the first call made from an empty stack must not
          * read off the end of it. With 64 bytes of headroom it did, and faulted
          * whenever ASLR left the next page unmapped: the selftest crashed on
          * about two runs in three. */
         regs_save(&m->r);                 /* selectors as they stood (a new thread used to inherit them) */
-        m->r.esp = lo + GUEST_STACK - BRIDGE_SLOTS * 4 - 64;
-        m->r.fs = make_tib(lo, lo + GUEST_STACK);
+        m->r.esp = lo + size - BRIDGE_SLOTS * 4 - 64;
+        m->r.fs = make_tib(lo, lo + size);
         m->r.fpu_cw = 0x027F;
         m->r.mxcsr = 0x1F80;              /* exceptions masked, round to nearest */
         TlsSetValue(g_mach_tls, m);
@@ -406,6 +428,10 @@ void native32_hold_range(uint32_t base, uint32_t size) {
     for (int i = 0; i < 8; i++) if (!g_hold_range[i][1]) { g_hold_range[i][0] = base; g_hold_range[i][1] = size; return; }
 }
 
+void native32_guest_stack(uint32_t below, uint32_t size) {
+    g_stack0_below = below, g_stack0_size = size;
+}
+
 int native32_hold_image(const char* path, uint32_t base) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);   /* no box on the real desktop; children inherit it */
     char flag[16], me[MAX_PATH];
@@ -446,7 +472,17 @@ int native32_hold_image(const char* path, uint32_t base) {
         int held = VirtualAllocEx(pi.hProcess, (void*)(uintptr_t)base, span, MEM_RESERVE, PAGE_NOACCESS) != NULL;
         for (int r = 0; held && r < 8 && g_hold_range[r][1]; r++)
             held = VirtualAllocEx(pi.hProcess, (void*)(uintptr_t)g_hold_range[r][0], g_hold_range[r][1], MEM_RESERVE, PAGE_NOACCESS) != NULL;
-        if (held) break;
+        if (held) {
+            /* The guest stack below the image, before the WOW64 layer and
+             * the heaps take the low memory (native32_guest_stack). */
+            for (uint32_t at = (g_stack0_below - g_stack0_size) & ~0xFFFFu; g_stack0_size && at >= 0x10000u &&
+                 at < g_stack0_below; at -= 0x10000u)
+                if (VirtualAllocEx(pi.hProcess, (void*)(uintptr_t)at, g_stack0_size, MEM_RESERVE, PAGE_READWRITE)) {
+                    WriteProcessMemory(pi.hProcess, &g_stack0_at, &at, sizeof at, NULL);
+                    break;
+                }
+            break;
+        }
         DWORD err = GetLastError();
         TerminateProcess(pi.hProcess, 1);
         CloseHandle(pi.hThread);
