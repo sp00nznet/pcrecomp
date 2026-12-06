@@ -7,6 +7,10 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- native32: in `native32_headless`'s child, `InvalidateRect`/`InvalidateRgn` post `WM_PAINT` and
+  `RedrawWindow(RDW_INVALIDATE)` posts it, or sends it with `RDW_UPDATENOW` (#254). Windows
+  makes no paint on that never-shown desktop, so a game that draws only in `WM_PAINT` drew
+  nothing headless (Hellbender's mission frames). A host's own redirect still wins.
 - win32hle: `LoadAcceleratorsA` answers the `RT_ACCELERATOR` resource and `TranslateAcceleratorA`
   matches key downs (virtual key, Shift/Ctrl/Alt) and characters against it, sending `WM_COMMAND`
   as Windows does (#253). It answered 0 before, so menu keys a game defines only in its

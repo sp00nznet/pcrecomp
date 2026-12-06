@@ -40,6 +40,12 @@ static int __stdcall to_single(int unused) {
     return 0;
 }
 
+static int g_paints;
+static LRESULT CALLBACK paint_count_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == WM_PAINT) { PAINTSTRUCT ps; BeginPaint(w, &ps); EndPaint(w, &ps); g_paints++; return 0; }
+    return DefWindowProcA(w, m, wp, lp);
+}
+
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
 
@@ -322,6 +328,25 @@ int main(void) {
         CHECK(after == esp0);                            /* ret 4: the callee popped its argument */
         g_ebp = ebp0;
         VirtualFree(code, 0, MEM_RELEASE);
+    }
+
+    /* native32_headless's child: RedrawWindow(RDW_INVALIDATE | RDW_UPDATENOW) paints at once
+     * even where Windows would not (a hidden window here, any window on that desktop). */
+    {
+        uint32_t codepage_func(const char* name);
+        WNDCLASSA wc = { 0 };
+        wc.lpfnWndProc = paint_count_proc, wc.lpszClassName = "native32-selftest-paint";
+        RegisterClassA(&wc);
+        HWND w = CreateWindowA(wc.lpszClassName, "", WS_OVERLAPPED, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+        CHECK(w && codepage_func("RedrawWindow") == 0);              /* off outside the child */
+        SetEnvironmentVariableA("NATIVE32_HEADLESS", "selftest");
+        uint32_t rw = codepage_func("RedrawWindow"), after;
+        CHECK(rw && codepage_func("InvalidateRect") && codepage_func("UpdateWindow") == 0);
+        uint32_t a[4] = { (uint32_t)(uintptr_t)w, 0, 0, RDW_INVALIDATE | RDW_UPDATENOW };
+        g_paints = 0;
+        CHECK(rw && call((void*)(uintptr_t)rw, 4, a, &after) && g_paints == 1);
+        SetEnvironmentVariableA("NATIVE32_HEADLESS", NULL);
+        DestroyWindow(w);
     }
 
     /* Code page 932 for the guest: "\x93\xfa\x96\x7b" is Shift-JIS for U+65E5 U+672C,
