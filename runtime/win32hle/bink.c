@@ -466,7 +466,7 @@ static void k_NextFrame(void) {
     bink_t *b = (bink_t *)APTR(0);
     if (b->FrameNum < b->Frames) b->FrameNum++;
     else {
-        av_seek_frame(b->fmt, b->vs, 0, AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_BYTE);
+        av_seek_frame(b->fmt, b->vs, 0, AVSEEK_FLAG_BACKWARD);
         avcodec_flush_buffers(b->vdec);
         b->done = 0, b->FrameNum = 1;
         /* the timeline goes on: frame 1 is due a frame after the last, not now */
@@ -500,7 +500,7 @@ static void k_SetVolume(void) {                          /* (bink, volume) 32768
 static void k_Goto(void) {                               /* (bink, frame, flags): back to the start, then forward */
     bink_t *b = (bink_t *)APTR(0);
     uint32_t to = A32(1) ? A32(1) : 1;
-    av_seek_frame(b->fmt, b->vs, 0, AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_BYTE);
+    av_seek_frame(b->fmt, b->vs, 0, AVSEEK_FLAG_BACKWARD);
     avcodec_flush_buffers(b->vdec);
     b->done = 0, b->FrameNum = 1;
     while (b->FrameNum < to && decode_frame(b)) b->FrameNum++;
