@@ -1163,9 +1163,17 @@ static inline double fp_round_cw(double v, uint16_t cw) {
 }
 #define fp_to_int(v) fp_round_cw((v), _fpu_cw)
 
-/* fistp qword: the exact shadow while st0 is still the value fild loaded. */
+/* fistp qword: the exact shadow while st0 is still the value fild loaded.
+ * The test rounds the shadow through a double in memory, as the push stored
+ * it: on a host compiled for the x87 (clang-cl for i686 has no SSE2 unless
+ * asked) a plain (double)shadow stays in a register with all 64 bits, never
+ * equals the rounded st0 past 2^53, and the fistp wrote the rounded value.
+ * Watcom copies structs 8 bytes at a time through fild/fistp: a vertex's
+ * sx = -1 ("project me") with sy above it came out as sx = 0, sy + 1, and
+ * Nocturne's rasterizer read a span 65,535 pixels long. */
 static inline int64_t fp_st0_to_i64(double v0, int64_t shadow, uint16_t cw) {
-    return (v0 == (double)shadow) ? shadow : (int64_t)fp_round_cw(v0, cw);
+    volatile double as_pushed = (double)shadow;
+    return (v0 == as_pushed) ? shadow : (int64_t)fp_round_cw(v0, cw);
 }
 
 /* The 80-bit extended format, for `fld/fstp xword`. The model's stack is

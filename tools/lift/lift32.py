@@ -1783,7 +1783,11 @@ class Lifter:
                         addr = self._fmt_mem_addr(ops[0].mem)
                         lines.append(f"fp_push(fp_ld80((const uint8_t*)ADDR({addr}))); {comment}")
                 else:
-                    lines.append(f"fp_push(_st[{ops[0].reg - X86_REG_ST0}]); {comment}")  # ST(i) hack
+                    # st(i) and its fild shadow both: Watcom's memset is
+                    # fild qword pattern, then fld st(0); fistp qword a loop
+                    i = ops[0].reg - X86_REG_ST0
+                    lines.append(f"{{ double _v = _st[{i}]; int64_t _s = g_st_i64[{i}]; fp_push(_v); "
+                                 f"g_st_i64[0] = _s; }} {comment}")
 
         elif m == 'fild':
             if ops and ops[0].type == X86_OP_MEM:
@@ -1942,7 +1946,8 @@ class Lifter:
         # unlifted sites in SamHD.exe and 6,215 in SamHD_TSE.exe.
         elif m in FCMOV_JCC:
             i = ops[-1].reg - X86_REG_ST0 if ops else 1
-            lines.append(f"if ({self._make_condition(FCMOV_JCC[m])}) _st[0] = _st[{i}]; {comment}")
+            lines.append(f"if ({self._make_condition(FCMOV_JCC[m])}) {{ _st[0] = _st[{i}]; g_st_i64[0] = g_st_i64[{i}]; }} "
+                         f"{comment}")
 
         # FPU stack-pointer ops. In our fixed-window stack (st[0] is always top),
         # `fincstp; ffree st(7)` is the standard "pop without storing" idiom, so we
