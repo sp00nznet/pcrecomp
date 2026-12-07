@@ -77,6 +77,45 @@ int main(void) {
     vcall(g->s2, 2, 0, NULL);
     vcall(g->stg, 2, 0, NULL);
 
+    /* A file as Windows writes it, ending at its data in a part sector:
+     * [header][FAT][directory][a 5000-byte stream in 10 sectors, the last
+     * 392 bytes long]. The stream must read back whole. */
+    {
+        static uint8_t f[512 * 3 + 5000];
+        uint32_t *h = (uint32_t *)f, *fat = (uint32_t *)(f + 512);
+        static const uint8_t sig[8] = { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 };
+        memcpy(f, sig, 8);
+        f[24] = 0x3E, f[26] = 3, f[28] = 0xFE, f[29] = 0xFF, f[30] = 9, f[32] = 6;
+        h[11] = 1, h[12] = 1, h[14] = 4096, h[15] = 0xFFFFFFFEu, h[17] = 0xFFFFFFFEu;
+        h[19] = 0;                                       /* the FAT is sector 0 */
+        for (int i = 1; i < 109; i++) h[19 + i] = 0xFFFFFFFFu;
+        for (int i = 0; i < 128; i++) fat[i] = 0xFFFFFFFFu;
+        fat[0] = 0xFFFFFFFDu, fat[1] = 0xFFFFFFFEu;      /* FAT, directory */
+        for (int i = 2; i < 12; i++) fat[i] = i + 1 < 12 ? (uint32_t)i + 1 : 0xFFFFFFFEu;
+        uint8_t *root = f + 1024, *e = root + 128;
+        const char *rn = "Root Entry";
+        for (int i = 0; rn[i]; i++) root[2 * i] = (uint8_t)rn[i];
+        root[64] = 22, root[66] = 5, root[67] = 1;
+        for (int i = 0; i < 4; i++) root[68 + i] = root[72 + i] = 0xFF;
+        *(uint32_t *)(root + 76) = 1, *(uint32_t *)(root + 116) = 0xFFFFFFFEu;
+        for (int i = 0; i < 4; i++) e[2 * i] = (uint8_t)"Data"[i];
+        e[64] = 10, e[66] = 2, e[67] = 1;
+        for (int i = 0; i < 4; i++) e[68 + i] = e[72 + i] = e[76 + i] = 0xFF;
+        *(uint32_t *)(e + 116) = 2, *(uint32_t *)(e + 120) = 5000;
+        memcpy(f + 1536, g->bigdata, 5000);
+        FILE *fp = fopen("/tmp/win32hle_storage.sav", "wb");
+        ok("write the part-sector file", fp && fwrite(f, 1, sizeof f, fp) == sizeof f);
+        if (fp) fclose(fp);
+        ok("StgOpenStorage (part sector)", call("StgOpenStorage", 6, o) == 0 && g->stg);
+        uint32_t r3[5] = { P(g->big), 0, 0x10u, 0, P(&g->stm) };
+        ok("OpenStream (part sector)", vcall(g->stg, 4, 5, r3) == 0 && g->stm);
+        memset(g->back, 0, sizeof g->back);
+        vcall(g->stm, 3, 3, rd);
+        ok("read back (part sector)", g->n == 5000 && !memcmp(g->back, g->bigdata, 5000));
+        vcall(g->stm, 2, 0, NULL);
+        vcall(g->stg, 2, 0, NULL);
+    }
+
     mach_leave();
     if (fails == 0) printf("storage_selftest: all checks passed\n");
     return fails != 0;
