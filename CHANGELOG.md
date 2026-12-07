@@ -979,6 +979,9 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   heard of a press: Red Alert 2's and Yuri's Revenge's menu buttons showed no pushed frame (the
   dialog's WM_DRAWITEM sets it). `ownerdraw_selftest.c` checks the click, BM_SETSTATE and a plain
   push button (none).
+- win32hle screen (macOS): full screen is a borderless window over the whole display, not a Space
+  of its own. In a Space macOS slides the menu bar in at the top edge and the Dock at the bottom
+  whenever the pointer reaches them, which is where a strategy game scrolls its map (Red Alert 2).
 - native32: guest setjmp/longjmp imported from msvcrt. drive32 gives each call to
   `_setjmp3`/`_setjmp` (direct or through a `jmp [IAT]` thunk) a landing pad after it, and
   native32's shims save and restore the guest's registers and resume the body that owns the saved
