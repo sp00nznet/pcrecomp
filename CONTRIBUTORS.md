@@ -58,6 +58,17 @@ to the presenter without the game waiting, and the frame pacing split out of it
 into its own change. Theme Park World on an M1 Pro went from 7 to 80 frames a
 second.
 
+**Jurassic Park's input and movies, and Theme Park World's frame rate** (#194,
+#198, #199, #201): DirectInput's `DIPROP_AXISMODE` the right way about (relative
+axes had reported the cursor's place, and the pointer ran away), `Acquire` and
+`Unacquire` answering `DI_NOEFFECT` when nothing changes (the game flushed its
+input every frame), and `BinkGoto` seeking with the Bink demuxer, so a looped
+movie finds its frames again. The frame pacer lets a frame run 60% of a refresh
+over before holding every frame longer, and the texture cache converts through
+a table: Theme Park World no longer drops to 30 fps while it streams textures
+(measured on a Steam Deck). Found and proved with Jurassic Park: Operation
+Genesis and Theme Park World.
+
 ### Haukur Rósinkranz ([@hauxir](https://github.com/hauxir))
 **win32hle in the browser** (#148): an Emscripten/WebAssembly host for the
 win32hle layer, so a lifted game runs in a web page. The guest image sits in
@@ -107,3 +118,34 @@ compile. They now dispatch with `RECOMP_ITAIL` and return, as `jmp` and `jcc`
 do, through one helper (`_branch_to`), with a test
 (`tools/lift/test_loop_exits.py`). Found on Operation Neptune's `ONWIN32.EXE`.
 A follow-up test covers `jcxz` with the address-size prefix (#191).
+
+### GatoHusmeador ([@GatoHusmeador](https://github.com/GatoHusmeador))
+**Red Alert 2 on a Mac, native** (#245, #246, #247, #248, #249, #250, #251):
+the Windows behaviour Red Alert 2's and Yuri's Revenge's menus count on, found on
+an M1 Mac's native host. A dialog under a moving mouse hears `WM_NCHITTEST` first
+(the campaign screens light their side emblems from it); the most overdue timer
+gets its `WM_TIMER` first (the menu radar's movie stood still while shorter timers
+won every turn); an owner-drawn button tells its parent when it is pushed
+(`WM_DRAWITEM`, `ODA_SELECT`), so the menu buttons show their pressed frame; and
+a Bink movie loops past its last frame, its clock starting at the first frame
+taken (an in-battle animation had frozen the game). For the macOS window: full
+screen without a Space of its own, so the menu bar and Dock stay out of the
+map's scrolling edges; `hle_screen_confine(2)`, the mouse held only in a battle;
+and `hle_screen_crop_hook`, so an 800x600 menu fills a large screen. Each
+user32 fix came with a selftest.
+
+### Erik Ozzetti Martins ([@erikomis](https://github.com/erikomis))
+**GTA and GTA2, and DirectX 7** (#200): what GTA1's and GTA2's native hosts
+(sp00nznet/gta#1) needed, each learned from a fault or a capture. `Flip` honours
+its target, as SciTech MGL's page flipping expects; Direct3D lists RGB Emulation
+before the HAL, as Windows does; `IDirectDraw7`, `DirectInput8Create`,
+`DirectDrawCreateClipper` and DirectMusic's module; Bink movies into a
+DirectDraw primary; a host presenting on its game's frame boundary
+(`hle_screen_hold`); and lift32's `pushaw`/`popaw`, whose absence put GTA2's
+timestamp read onto its caller's saved registers.
+
+### wheatleyinspace ([@wheatleyinspace](https://github.com/wheatleyinspace))
+**Packed SSE compares in lift64** (#222): `cmpXXps` and `cmpXXpd` were caught by
+the scalar pattern and wrote lane 0 only; the masks are now written in every
+lane. Found as a tilted camera and broken geometry in a 64-bit game's 8,772-function
+lift.

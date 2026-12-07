@@ -7,6 +7,15 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- win32hle, for a DirectX 7 game (GTA1's and GTA2's native hosts, sp00nznet/gta#1): `IDirectDraw7`
+  is its own object (the 4's slots, then `StartModeTests` and `EvaluateMode`; slot 27 read past the
+  4's vtable), `DirectDrawCreateClipper`, `DirectInput8Create`, `dmusic` and `dsound3d` as
+  pseudo-modules, `BinkBufferSetDDPrimary` (a movie blitted into the DirectDraw primary,
+  `hle_dd_touch`) and `BinkBufferCheckWinPos`. `hle_screen_hold(ms)` and `hle_screen_present()`
+  let a host present on its game's frame boundary. `hle_com_vtable_ext` builds a vtable from two
+  shim tables. lift32 lifts `pushaw`/`popaw` (they were dropped: GTA2's TSC read stored onto its
+  caller's saved registers). `HLE_DDTRACE` prints flip and vblank counts once a second
+  (#200, by [@erikomis](https://github.com/erikomis)).
 - native32: in `native32_headless`'s child, `InvalidateRect`/`InvalidateRgn` post `WM_PAINT` and
   `RedrawWindow(RDW_INVALIDATE)` posts it, or sends it with `RDW_UPDATENOW` (#254). Windows
   makes no paint on that never-shown desktop, so a game that draws only in `WM_PAINT` drew
@@ -25,11 +34,11 @@ versions follow [SemVer](https://semver.org/).
   draws its own cursor, as in a battle, and lets it go while `hle_screen_cursor_hook` says a menu's
   Windows cursor is up. The default (1, always while focused) is unchanged. For a host that wants
   the desktop's pointer free in the menus: on a Mac the menus' mouse was held too, and there is no
-  other way out than Ctrl+Cmd.
+  other way out than Ctrl+Cmd (#250, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
 - win32hle screen: `hle_screen_crop_hook`, for a host to have one part of the picture fill the
   window (a game's 800x600 menu centred on a larger screen). The whole picture is drawn, larger,
   its rest past the window's edges, so the mouse maps through the same rectangle as ever and clicks
-  land where they did; the held mouse's rectangle is clipped to the window.
+  land where they did; the held mouse's rectangle is clipped to the window (#251, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
 - `lift64_cpu`: `sqrtpd`, `roundss`/`roundsd` (SSE4.1: the imm8 mode, or MXCSR.RC with bit 2) and
   `tzcnt` (BMI1: the operand width for a zero source, CF/ZF as defined) are lifted instead of
   left as `RECOMP_TODO` (#243). Found in Project Zomboid's server DLLs (PZBullet64 has 181
@@ -957,6 +966,27 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- win32hle ddraw: `Flip(target)` swaps the front with that target, and does nothing when the
+  target is the front itself. SciTech MGL (GTA1) flips by page, the second `Flip` naming the
+  primary; swapping there put the frame from two before back on screen every other frame.
+  `IDirect3D3::EnumDevices` lists RGB Emulation before the HAL, as Windows does: GTA2 takes the
+  second device its callback accepts (#200, by [@erikomis](https://github.com/erikomis)).
+- win32hle dinput: `Acquire` and `Unacquire` return `DI_NOEFFECT` when the device is already in
+  that state. Jurassic Park: Operation Genesis acquires every frame and flushes its input whenever
+  `Acquire` says `DI_OK`, so every frame's mouse and keys were lost. `dinput_selftest.c` covers
+  both (#201, by [@cpressland](https://github.com/cpressland)).
+- win32hle: the frame pacer steps up to holding each frame an extra refresh only once frames run
+  60% of a refresh over, not 10%: Theme Park World, streaming textures at 17-20 ms a frame, sat
+  at an even 30 fps for seconds; its lowest second while streaming went from 29.7 to 47.3 fps on
+  a Steam Deck. The texture cache converts a 16-bit format through a 65,536-entry table made once
+  per format, and an 8-bit texture through its palette's, bit for bit as before and 10-20x faster
+  (#194, by [@cpressland](https://github.com/cpressland)).
+- `lift64_cpu`: `cmpXXps`/`cmpXXpd` write their mask in every lane. The scalar pattern matched
+  the packed forms first and wrote lane 0 only; a mask then ANDed across the register zeroed
+  vector components (a camera's view matrix tilted). `tools/lift/test_lift64_packed_cmp.py`
+  (#222, by [@wheatleyinspace](https://github.com/wheatleyinspace)).
+- win32hle bink: a movie blitted into a 32-bit DirectDraw primary keeps its colours (the blit
+  from #200 swapped red into green and blue; GTA2's primary is 16-bit).
 - x87: a `fild qword` value's exact 64 bits now survive `fld st(i)`, `fcmovcc` and a host built
   for the x87, where `fp_st0_to_i64` compared st0 with a 64-bit `(double)shadow` and never matched
   past 2^53 (#255). Watcom's 8-byte copies through `fild`/`fistp` rounded: Nocturne lost a vertex's
@@ -968,29 +998,29 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   game that opens a movie and takes the first frame later (the battle's radar, once its panel has
   opened) found the opening second already overdue and ran through it at once.
   Both the loop and `BinkGoto` go back to the start by time, not by byte: a byte seek to 0 put the
-  Bink demuxer on the file header, and no frame came after it (a looping menu movie stopped).
+  Bink demuxer on the file header, and no frame came after it (a looping menu movie stopped; #248, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
 - win32hle user32: a mouse moving over a dialog sends it WM_NCHITTEST (the screen point) before
   WM_MOUSEMOVE, as Windows asks the window under the pointer what is there. Red Alert 2's and Yuri's
   Revenge's campaign screens light the side emblem under the pointer from it (the emblems are
   statics, transparent to the mouse), and stayed dark. Only for a dialog, and not while a window
   has the mouse captured. `nchittest_selftest.c` checks the order, the coordinates and both
-  exceptions.
+  exceptions (#245, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
 - win32hle user32: of several timers due at once, the most overdue gets its WM_TIMER first. The
   first due one in the table did: a short timer that was due again by the time its message was
   handled won every time and the rest starved. Red Alert 2's main menu runs an animation on each
   control's own timer; in a window its loop was slower than the shortest, and the radar's timer
   went seconds without a message (its movie stood still, then raced to catch up).
   `timer_selftest.c`: a 10 ms and a 30 ms timer under a 20 ms loop; the 30 ms one had 0 of 30
-  passes before, 13 now.
+  passes before, 13 now (#246, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
 - win32hle user32: an owner-drawn button sends its parent WM_DRAWITEM with ODA_SELECT when it is
   pushed and let go (by the mouse or BM_SETSTATE), ODS_SELECTED while it is down, as Windows draws
   it then. It was drawn only from its own WM_PAINT, and a game that paints its buttons itself never
   heard of a press: Red Alert 2's and Yuri's Revenge's menu buttons showed no pushed frame (the
   dialog's WM_DRAWITEM sets it). `ownerdraw_selftest.c` checks the click, BM_SETSTATE and a plain
-  push button (none).
+  push button (none) (#247, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
 - win32hle screen (macOS): full screen is a borderless window over the whole display, not a Space
   of its own. In a Space macOS slides the menu bar in at the top edge and the Dock at the bottom
-  whenever the pointer reaches them, which is where a strategy game scrolls its map (Red Alert 2).
+  whenever the pointer reaches them, which is where a strategy game scrolls its map (Red Alert 2; #249, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
 - native32: guest setjmp/longjmp imported from msvcrt. drive32 gives each call to
   `_setjmp3`/`_setjmp` (direct or through a `jmp [IAT]` thunk) a landing pad after it, and
   native32's shims save and restore the guest's registers and resume the body that owns the saved
@@ -1062,7 +1092,7 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 - win32hle dinput: `DIPROP_AXISMODE` had its values the wrong way about
   (`DIPROPAXISMODE_ABS` is 0, `_REL` 1), setting and getting: a game that asked
   for relative axes got the cursor's place, every read. Jurassic Park:
-  Operation Genesis's pointer ran away. `dinput_selftest.c` covers both modes.
+  Operation Genesis's pointer ran away. `dinput_selftest.c` covers both modes (#198, by [@cpressland](https://github.com/cpressland)).
 - win32hle screen: the mouse reaches the picture's right and bottom edges.
   It is held to the points wholly inside the picture, and unless the picture
   is a whole number of pixels a point (a full-screen window below a MacBook's
@@ -1072,7 +1102,7 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 - win32hle bink: `BinkGoto` found no frames after a whole movie. It sought by
   bytes, round the Bink demuxer's own seek, whose frame count stayed at the
   end. It now seeks with the demuxer, flushes the sound's decoder too, and
-  drops the sound queued from before the seek or of the frames passed over.
+  drops the sound queued from before the seek or of the frames passed over (#199, by [@cpressland](https://github.com/cpressland)).
 - native32 regbox32: the guest OS's own keys are never read from the host,
   whether or not the box has them: HKCU `...\CurrentVersion\Explorer` and
   `Policies`, `Environment`, `Volatile Environment`; HKLM `Explorer\Shell
