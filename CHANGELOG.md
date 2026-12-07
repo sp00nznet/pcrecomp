@@ -966,6 +966,13 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   statics, transparent to the mouse), and stayed dark. Only for a dialog, and not while a window
   has the mouse captured. `nchittest_selftest.c` checks the order, the coordinates and both
   exceptions.
+- win32hle user32: of several timers due at once, the most overdue gets its WM_TIMER first. The
+  first due one in the table did: a short timer that was due again by the time its message was
+  handled won every time and the rest starved. Red Alert 2's main menu runs an animation on each
+  control's own timer; in a window its loop was slower than the shortest, and the radar's timer
+  went seconds without a message (its movie stood still, then raced to catch up).
+  `timer_selftest.c`: a 10 ms and a 30 ms timer under a 20 ms loop; the 30 ms one had 0 of 30
+  passes before, 13 now.
 - native32: guest setjmp/longjmp imported from msvcrt. drive32 gives each call to
   `_setjmp3`/`_setjmp` (direct or through a `jmp [IAT]` thunk) a landing pad after it, and
   native32's shims save and restore the guest's registers and resume the body that owns the saved
