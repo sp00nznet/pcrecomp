@@ -973,6 +973,12 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   went seconds without a message (its movie stood still, then raced to catch up).
   `timer_selftest.c`: a 10 ms and a 30 ms timer under a 20 ms loop; the 30 ms one had 0 of 30
   passes before, 13 now.
+- win32hle user32: an owner-drawn button sends its parent WM_DRAWITEM with ODA_SELECT when it is
+  pushed and let go (by the mouse or BM_SETSTATE), ODS_SELECTED while it is down, as Windows draws
+  it then. It was drawn only from its own WM_PAINT, and a game that paints its buttons itself never
+  heard of a press: Red Alert 2's and Yuri's Revenge's menu buttons showed no pushed frame (the
+  dialog's WM_DRAWITEM sets it). `ownerdraw_selftest.c` checks the click, BM_SETSTATE and a plain
+  push button (none).
 - native32: guest setjmp/longjmp imported from msvcrt. drive32 gives each call to
   `_setjmp3`/`_setjmp` (direct or through a `jmp [IAT]` thunk) a landing pad after it, and
   native32's shims save and restore the guest's registers and resume the body that owns the saved
