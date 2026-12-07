@@ -362,6 +362,10 @@ extern void (*hle_screen_poll_hook)(void);
 int hle_screen_relative(void);
 void hle_screen_title(const char *title);
 extern int (*hle_screen_cursor_hook)(void);   /* nonzero: show the cursor the guest set (its Win32 menus); unset: the game draws its own */
+/* Optional: a part of the w x h picture to fill the window with (*x, *y, *cw, *ch); nonzero
+ * when it should. The whole picture is still drawn, larger, its rest off the window, so
+ * the mouse maps through the same rectangle (a Red Alert 2 menu centred on a big screen). */
+extern int (*hle_screen_crop_hook)(int w, int h, int *x, int *y, int *cw, int *ch);
 extern void (*hle_screen_frame_hook)(const uint8_t *px, int w, int h, int pitch, int bpp);   /* each shown frame */
 extern int (*hle_screen_compose_hook)(const uint8_t *px16, int pitch, int w, int h, uint32_t *out);   /* a 2x picture */
 /* Preferred over compose_hook when set: the presenter scales the 1x frame and

@@ -26,6 +26,10 @@ versions follow [SemVer](https://semver.org/).
   Windows cursor is up. The default (1, always while focused) is unchanged. For a host that wants
   the desktop's pointer free in the menus: on a Mac the menus' mouse was held too, and there is no
   other way out than Ctrl+Cmd.
+- win32hle screen: `hle_screen_crop_hook`, for a host to have one part of the picture fill the
+  window (a game's 800x600 menu centred on a larger screen). The whole picture is drawn, larger,
+  its rest past the window's edges, so the mouse maps through the same rectangle as ever and clicks
+  land where they did; the held mouse's rectangle is clipped to the window.
 - `lift64_cpu`: `sqrtpd`, `roundss`/`roundsd` (SSE4.1: the imm8 mode, or MXCSR.RC with bit 2) and
   `tzcnt` (BMI1: the operand width for a zero source, CF/ZF as defined) are lifted instead of
   left as `RECOMP_TODO` (#243). Found in Project Zomboid's server DLLs (PZBullet64 has 181
