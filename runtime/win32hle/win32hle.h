@@ -424,7 +424,7 @@ void hle_reg_load(const char *file);
 uint32_t hle_com_vtable(const win32hle_shim *methods);
 /* Two tables concatenated: an interface that extends another's, its own
  * slots last (DirectDraw7 on DirectDraw4's). */
-uint32_t hle_com_vtable7(const win32hle_shim *base, const win32hle_shim *ext);
+uint32_t hle_com_vtable_ext(const win32hle_shim *base, const win32hle_shim *ext);
 uint32_t hle_com_new(uint32_t vtable, uint32_t size);
 void     hle_com_free(uint32_t obj);                  /* the last Release of an hle_com_new object */
 void     hle_com_register_class(const uint8_t *clsid, uint32_t (*create)(const uint8_t *iid, uint32_t *out));

@@ -621,8 +621,8 @@ static void k_BufferBlit(void) {                         /* (buf, rects, n): the
                     uint32_t p = src[x];
                     int r = (p >> 16) & 255, g = (p >> 8) & 255, bl = p & 255;
                     if (dbpp == 16) ((uint16_t *)row)[tx] = (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | bl >> 3);
-                    else if (dbpp == 8) row[tx] = (uint8_t)((r * 30 + g * 59 + bl * 11) / 100);
-                    else ((uint32_t *)row)[tx] = 0xFF000000u | (p >> 8 & 0xFF00u) | (p & 0xFFu) << 16 | p >> 16 & 0xFFu;
+                    else if (dbpp == 8) row[tx] = (uint8_t)((r * 30 + g * 59 + bl * 11) / 100);   /* ponytail: grey, not the palette; match it if an 8-bit game plays a movie this way */
+                    else ((uint32_t *)row)[tx] = 0xFF000000u | p;   /* the buffer is XRGB, as the primary */
                 }
             }
             hle_dd_touch();                              /* as a guest blit: the presenter shows it */

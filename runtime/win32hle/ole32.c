@@ -60,7 +60,7 @@ uint32_t hle_com_vtable(const win32hle_shim *methods) {
 }
 /* A vtable from two shim tables concatenated: an interface that extends
  * another's, its own slots last (DirectDraw7 on DirectDraw4's). */
-uint32_t hle_com_vtable7(const win32hle_shim *base, const win32hle_shim *ext) {
+uint32_t hle_com_vtable_ext(const win32hle_shim *base, const win32hle_shim *ext) {
     int n = 0, m = 0;
     while (base[n].name) n++;
     while (ext[m].name) m++;

@@ -81,7 +81,7 @@ typedef struct { uint32_t entries[256]; int refs; } pal_t;   /* PALETTEENTRY: r,
 
 static surf_t *g_primary;
 static uint32_t g_vt_dd, g_vt_dd2, g_vt_dd4, g_vt_dd7, g_vt_surf, g_vt_pal, g_vt_clip;
-static uint32_t g_dd, g_dd2, g_dd4, g_dd7;                      /* the one DirectDraw object, all three faces */
+static uint32_t g_dd, g_dd2, g_dd4, g_dd7;                      /* the one DirectDraw object, all four faces */
 static volatile unsigned g_frame_seq;                    /* bumped when the primary may have changed */
 static int g_flipping;                                   /* marking the primary for a Flip */
 int hle_dd_flipping(void) { return g_flipping; }
@@ -380,7 +380,7 @@ static void dd_GetFourCCCodes(void) { if (A32(1)) MEM32(A32(1)) = 0; RET(DD_OK, 
 static void dd_GetGDISurface(void) { if (!g_primary) RET(DDERR_NOTFOUND, 2); MEM32(A32(1)) = g_primary->self; MEM32(g_primary->self + 4)++; RET(DD_OK, 2); }
 static void dd_GetMonitorFrequency(void) { if (A32(1)) MEM32(A32(1)) = 60; RET(DD_OK, 2); }
 
-/* Pacing diagnostics (GTA_TRACE): how a guest's frame loop waits and flips,
+/* Pacing diagnostics (HLE_DDTRACE): how a guest's frame loop waits and flips,
  * once a second. A loop that waits N vblanks and flips should show N waits
  * per flip; a loss between the two is the host's overhead per tick. */
 static uint32_t g_pace_wait, g_pace_status, g_pace_scan, g_pace_flip, g_pace_flip_at, g_pace_flip_gap, g_pace_tick;
@@ -392,7 +392,7 @@ static void pace_note_flip(void) {
         if (gap > g_pace_flip_gap) g_pace_flip_gap = gap;
     }
     g_pace_flip_at = now;
-    if ((int32_t)(now - g_pace_tick) >= 1000 && getenv("GTA_TRACE")) {
+    if ((int32_t)(now - g_pace_tick) >= 1000 && trace()) {
         fprintf(stderr, "[pace] %u flips, %u vblank waits, %u status polls, %u scanlines (worst gap %u ms)\n",
                 g_pace_flip, g_pace_wait, g_pace_status, g_pace_scan, g_pace_flip_gap);
         g_pace_tick = now;
@@ -901,7 +901,7 @@ static void vtables(void) {
         { "IDirectDraw7::StartModeTests", dd7_StartModeTests },
         { "IDirectDraw7::EvaluateMode", dd7_EvaluateMode },
         { 0, 0 } };
-    g_vt_dd7 = hle_com_vtable7(dd4, dd7);
+    g_vt_dd7 = hle_com_vtable_ext(dd4, dd7);
     g_vt_surf = hle_com_vtable(sf);
     g_vt_pal = hle_com_vtable(pl);
     g_vt_clip = hle_com_vtable(cl);
