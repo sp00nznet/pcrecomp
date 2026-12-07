@@ -326,6 +326,7 @@ typedef struct {
     SwrContext *swr;
     int stream;                   /* the sound's mixer stream */
     int paused, have_frame, done;
+    int started;                  /* the clock runs from the first frame taken, not from BinkOpen */
     uint32_t start_ms, paused_at;
     float volume;
 } bink_t;
@@ -445,13 +446,32 @@ static void k_Close(void) { if (A32(0)) close_bink((bink_t *)APTR(0)); RETV(1); 
 
 static void k_DoFrame(void) {                            /* decode the current frame */
     bink_t *b = (bink_t *)APTR(0);
+    /* As Bink does, the movie's time starts with its first frame: a game that
+     * opens a movie and takes the first frame later (the radar's, once its
+     * panel has opened) would otherwise find the opening second already
+     * overdue, and its "while (!BinkWait)" loop ran through it at once. */
+    if (!b->started) {
+        b->started = 1;
+        b->start_ms = hle_ticks_ms() - (uint32_t)((uint64_t)(b->FrameNum - 1) * 1000u * b->FrameRateDiv / b->FrameRate);
+    }
     b->have_frame = decode_frame(b);
     b->LastFrameNum = b->FrameNum;
     RET(0, 1);
 }
+/* As Bink does: past the last frame, back to frame 1, the movie playing again
+ * from the start in real time. A game's loop is "do frame; copy; next; while
+ * (!BinkWait)": held on the last frame, that frame stays overdue, BinkWait
+ * never says wait and the loop never ends (an in-battle animation froze). */
 static void k_NextFrame(void) {
     bink_t *b = (bink_t *)APTR(0);
     if (b->FrameNum < b->Frames) b->FrameNum++;
+    else {
+        av_seek_frame(b->fmt, b->vs, 0, AVSEEK_FLAG_BACKWARD);
+        avcodec_flush_buffers(b->vdec);
+        b->done = 0, b->FrameNum = 1;
+        /* the timeline goes on: frame 1 is due a frame after the last, not now */
+        b->start_ms += (uint32_t)((uint64_t)b->Frames * 1000u * b->FrameRateDiv / b->FrameRate);
+    }
     RETV(1);
 }
 /* BinkWait: nonzero while it is not yet time for the next frame. */
@@ -498,6 +518,7 @@ static void k_Goto(void) {
     b->done = 0, b->FrameNum = 1;
     while (b->FrameNum < to && decode_frame(b)) b->FrameNum++;
     b->stream = stream;
+    b->started = 1;
     b->start_ms = b->paused_at = hle_ticks_ms();
     b->start_ms -= (uint32_t)((uint64_t)(b->FrameNum - 1) * 1000u * b->FrameRateDiv / b->FrameRate);
     RETV(3);

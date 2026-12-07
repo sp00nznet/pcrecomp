@@ -133,14 +133,14 @@ int main(void) {
     int32_t *st = (int32_t *)hle_alloc(16);
     uint32_t sa[3] = { mouse, 16, A(st) };
     ok("relative axes say so", axis_mode(mouse, 1) == 1);
-    hle_input_mouse(WM_MOUSEMOVE, 30, 25);
+    hle_input_mouse(WM_MOUSEMOVE, 34, 25);              /* from 14,5 */
     ok("...and report movement", call("IDirectInputDeviceA::GetDeviceState", 3, sa) == 0 && st[0] == 20 && st[1] == 20);
     ok("...once", call("IDirectInputDeviceA::GetDeviceState", 3, sa) == 0 && st[0] == 0 && st[1] == 0);
-    hle_input_mouse(WM_MOUSEMOVE, 23, 24);
+    hle_input_mouse(WM_MOUSEMOVE, 27, 24);
     ok("...backwards too", call("IDirectInputDeviceA::GetDeviceState", 3, sa) == 0 && st[0] == -7 && st[1] == -1);
     ok("absolute axes say so", axis_mode(mouse, 0) == 0);
-    ok("...and report the place", call("IDirectInputDeviceA::GetDeviceState", 3, sa) == 0 && st[0] == 23 && st[1] == 24);
-    ok("...again", call("IDirectInputDeviceA::GetDeviceState", 3, sa) == 0 && st[0] == 23 && st[1] == 24);
+    ok("...and report the place", call("IDirectInputDeviceA::GetDeviceState", 3, sa) == 0 && st[0] == 27 && st[1] == 24);
+    ok("...again", call("IDirectInputDeviceA::GetDeviceState", 3, sa) == 0 && st[0] == 27 && st[1] == 24);
 
     /* the keyboard: a key down and up, by its DIK code */
     uint32_t keyboard = device(di, 0x6F1D2B61u, 256, 256);

@@ -952,6 +952,14 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   for the x87, where `fp_st0_to_i64` compared st0 with a 64-bit `(double)shadow` and never matched
   past 2^53 (#255). Watcom's 8-byte copies through `fild`/`fistp` rounded: Nocturne lost a vertex's
   "reproject" flag and its span filler faulted in about one HQ run in three.
+- win32hle bink (ffmpeg): past the last frame `BinkNextFrame` goes back to frame 1, the timeline
+  going on, as Bink loops; it held on the last frame, which then stayed overdue, so a game's
+  "do frame; copy; next; while (!BinkWait)" loop never ended (Red Alert 2: an in-battle animation
+  froze the game). And a movie's clock starts at its first `BinkDoFrame`, not at `BinkOpen`: a
+  game that opens a movie and takes the first frame later (the battle's radar, once its panel has
+  opened) found the opening second already overdue and ran through it at once.
+  Both the loop and `BinkGoto` go back to the start by time, not by byte: a byte seek to 0 put the
+  Bink demuxer on the file header, and no frame came after it (a looping menu movie stopped).
 - native32: guest setjmp/longjmp imported from msvcrt. drive32 gives each call to
   `_setjmp3`/`_setjmp` (direct or through a `jmp [IAT]` thunk) a landing pad after it, and
   native32's shims save and restore the guest's registers and resume the body that owns the saved
