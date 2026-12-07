@@ -1021,6 +1021,9 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 - win32hle screen (macOS): full screen is a borderless window over the whole display, not a Space
   of its own. In a Space macOS slides the menu bar in at the top edge and the Dock at the bottom
   whenever the pointer reaches them, which is where a strategy game scrolls its map (Red Alert 2; #249, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
+- `tools/lift/difftest.py` links its generated C with `-lm`, as its `--pe` build already did.
+  glibc keeps `sqrt`, `floor`, `nearbyint` and the rest in libm, so on Linux the default run
+  stopped at the link with undefined references and tested nothing.
 - native32: guest setjmp/longjmp imported from msvcrt. drive32 gives each call to
   `_setjmp3`/`_setjmp` (direct or through a `jmp [IAT]` thunk) a landing pad after it, and
   native32's shims save and restore the guest's registers and resume the body that owns the saved
