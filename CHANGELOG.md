@@ -21,6 +21,11 @@ versions follow [SemVer](https://semver.org/).
   program that depends on its stack lying below its image: Nocturne's WinMain probes its stack
   down until a word it reads is above the probe address, and with the stack above the image it
   never found one.
+- win32hle screen: `hle_screen_confine(2)` holds the mouse in the picture only while the game
+  draws its own cursor, as in a battle, and lets it go while `hle_screen_cursor_hook` says a menu's
+  Windows cursor is up. The default (1, always while focused) is unchanged. For a host that wants
+  the desktop's pointer free in the menus: on a Mac the menus' mouse was held too, and there is no
+  other way out than Ctrl+Cmd.
 - `lift64_cpu`: `sqrtpd`, `roundss`/`roundsd` (SSE4.1: the imm8 mode, or MXCSR.RC with bit 2) and
   `tzcnt` (BMI1: the operand width for a zero source, CF/ZF as defined) are lifted instead of
   left as `RECOMP_TODO` (#243). Found in Project Zomboid's server DLLs (PZBullet64 has 181
