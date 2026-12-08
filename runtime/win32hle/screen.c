@@ -26,6 +26,11 @@
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 #include <SDL2/SDL_vulkan.h>
+#ifdef __APPLE__
+#include <SDL2/SDL_syswm.h>
+#include <objc/runtime.h>
+#include <objc/message.h>
+#endif
 #include "win32hle.h"
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -84,12 +89,25 @@ static void settings_changed(void) {
 }
 static void menu_draw(void);
 static int g_menu_depth;                                 /* hle_screen_menu's levels open; 0: closed */
+/* macOS full screen (a window over the display, not a Space of its own):
+ * the Dock and the menu bar hidden while the game is the active app
+ * (NSApplicationPresentationHideDock | HideMenuBar), not only covered by the
+ * window, as a full-screen game has them. */
+static void mac_presentation(int full) {
+#ifdef __APPLE__
+    id app = ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+    if (app) ((void (*)(id, SEL, unsigned long))objc_msgSend)(app, sel_registerName("setPresentationOptions:"), full ? 10ul : 0ul);
+#else
+    (void)full;
+#endif
+}
 static void set_fullscreen(int on) {
     g_fullscreen = on, g_menu_depth = 0;
 #ifdef __EMSCRIPTEN__
     (void)on;                                              /* the page does it, on the key itself (a gesture) */
 #else
     if (g_win) SDL_SetWindowFullscreen(g_win, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    if (g_win) mac_presentation(on);
 #endif
     settings_changed();
 }
@@ -192,6 +210,12 @@ static uint32_t scan_of(SDL_Scancode s) {
  * picture is a whole number of pixels a point, that point's pixel maps a
  * pixel or two short of the right and bottom edges, so a game that scrolls
  * at its screen's last pixel (Red Alert 2) never scrolled right or down. */
+/* macOS full screen: the mouse is held one point inside the screen's edges,
+ * so that it never reaches a corner (a hot corner would open Mission
+ * Control or a Quick Note in the middle of a battle). The points it can
+ * reach, in window points; the outermost of them count as the picture's
+ * edge. w 0: not held that way. */
+static SDL_Rect g_held_inset;
 static void to_game(int x, int y, int *gx, int *gy) {
     int w = g_src_w, h = g_src_h, bpp, pw = 0, ph = 0, ww = 0, wh = 0;
     int px = x, py = y;                                 /* in points, as events count */
@@ -218,6 +242,13 @@ static void to_game(int x, int y, int *gx, int *gy) {
     if (*gy < 0) *gy = 0;
     if (*gx >= w) *gx = w - 1;
     if (*gy >= h) *gy = h - 1;
+    if (g_held_inset.w > 0) {
+        const SDL_Rect *k = &g_held_inset;
+        if (px <= k->x) *gx = 0;
+        if (px >= k->x + k->w - 1) *gx = w - 1;
+        if (py <= k->y) *gy = 0;
+        if (py >= k->y + k->h - 1) *gy = h - 1;
+    }
 }
 
 #ifdef __EMSCRIPTEN__
@@ -813,6 +844,9 @@ static SDL_Rect to_points(SDL_Rect r) {
 #define RELEASE_KEYS "Ctrl+Super"
 #endif
 static int g_confine = 1, g_released, g_regrab_up;
+/* The window moved or changed size: the hold is set again a moment later,
+ * for the window where it stands then. */
+static uint32_t g_reconfine_at;
 /* 0 never, 1 always while focused, 2 only while the game draws its own cursor
  * (a battle: hle_screen_cursor_hook says the menus' Windows cursor is not up) */
 void hle_screen_confine(int on) { g_confine = on; }
@@ -825,6 +859,83 @@ static void want_relative(int on) { g_want_rel = on; }
 int hle_screen_relative(void) { return g_rel; }
 static void warp(int x, int y);
 static void warp_to_cursor(void) { int x, y; hle_input_position(&x, &y); warp(x, y); }
+#ifdef __APPLE__
+/* macOS: the mouse held by the window's mouseConfinementRect, set here rather
+ * than through SDL's mouse rectangle and grab. SDL (3.4's Cocoa, under
+ * sdl2-compat) turns its rectangle over with the content layout rectangle's
+ * height, which after a trip from full screen to a window and back was taller
+ * than the window: the rectangle sat 15 points up, and the mouse never got to
+ * the bottom row, where a battle scrolls down. */
+typedef struct { double x, y, w, h; } ns_rect;
+static SDL_Rect g_mac_held;                              /* the picture's rectangle while held; w 0: let go */
+static id mac_window(void) {
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (!g_win || !SDL_GetWindowWMInfo(g_win, &info) || info.subsystem != SDL_SYSWM_COCOA) return NULL;
+    return (id)info.info.cocoa.window;
+}
+static ns_rect mac_rect(void) {                          /* window points, from the bottom left */
+    /* turned over with the content view's own height: SDL's window size
+     * follows a switch to or from full screen only an event later */
+    double wh = 0;
+    id w = mac_window(), v = w ? ((id (*)(id, SEL))objc_msgSend)(w, sel_registerName("contentView")) : NULL;
+    if (v) wh = ((ns_rect (*)(id, SEL))objc_msgSend)(v, sel_registerName("bounds")).h;
+    if (wh <= 0) { int iw, ih; SDL_GetWindowSize(g_win, &iw, &ih); wh = ih; }
+    SDL_Rect k = g_mac_held;
+    g_held_inset.w = 0;
+    if (k.w <= 0) return (ns_rect){ 0, 0, 0, 0 };
+    if (g_fullscreen && k.w > 2 && k.h > 2) k.x++, k.y++, k.w -= 2, k.h -= 2, g_held_inset = k;
+    return (ns_rect){ k.x, wh - k.y - k.h, k.w, k.h };
+}
+/* The window server keeps a rectangle set while a switch to full screen is
+ * still settling where the window was then (15 points short of the bottom,
+ * after the pointer sat on the window's bottom edge), and a clear and a set in
+ * the same moment do not replace it; letting go for a while (Ctrl+Cmd) does.
+ * So a rectangle is cleared now and set a moment later, and set once more when
+ * a switch has settled. */
+static ns_rect g_mac_pending, g_mac_frame;               /* ...and the window when it was set */
+static uint32_t g_mac_pending_at, g_mac_settle_at;
+static ns_rect mac_frame(id w) { return ((ns_rect (*)(id, SEL))objc_msgSend)(w, sel_registerName("frame")); }
+static void mac_set_rect(id w, ns_rect n) {
+    ((void (*)(id, SEL, ns_rect))objc_msgSend)(w, sel_registerName("setMouseConfinementRect:"), (ns_rect){ 0, 0, 0, 0 });
+    g_mac_pending = n, g_mac_frame = mac_frame(w);
+    g_mac_pending_at = n.w > 0 ? (SDL_GetTicks() + 200) | 1 : 0;
+}
+static void mac_confine(const SDL_Rect *r) {
+    id w = mac_window();
+    g_mac_held = r ? *r : (SDL_Rect){ 0, 0, 0, 0 };
+    if (!w) return;
+    mac_set_rect(w, mac_rect());
+    g_mac_settle_at = r ? (SDL_GetTicks() + 1500) | 1 : 0;
+}
+/* While the mouse is held: the pending rectangle in, the settled one again,
+ * and twice a second, ours back if AppKit or SDL replaced it or the window
+ * moved since. */
+static void mac_confine_check(void) {
+    static uint32_t next;
+    id w = mac_window();
+    if (!w) return;
+    if (g_mac_pending_at) {
+        if ((int32_t)(SDL_GetTicks() - g_mac_pending_at) < 0) return;
+        g_mac_pending_at = 0;
+        ((void (*)(id, SEL, ns_rect))objc_msgSend)(w, sel_registerName("setMouseConfinementRect:"), g_mac_pending);
+        return;
+    }
+    if (!g_mac_held.w || (int32_t)(SDL_GetTicks() - next) < 0) return;
+    next = SDL_GetTicks() + 500;
+    ns_rect have = ((ns_rect (*)(id, SEL))objc_msgSend)(w, sel_registerName("mouseConfinementRect")), want = mac_rect();
+    ns_rect fr = mac_frame(w);
+    if (g_mac_settle_at && (int32_t)(SDL_GetTicks() - g_mac_settle_at) >= 0) {
+        g_mac_settle_at = 0;
+        mac_set_rect(w, want);
+        return;
+    }
+    if (!memcmp(&have, &want, sizeof have) && !memcmp(&fr, &g_mac_frame, sizeof fr)) return;
+    fprintf(stderr, "[screen] mouse rectangle was %.0f,%.0f %.0fx%.0f, set again to %.0f,%.0f %.0fx%.0f (window %.0f,%.0f %.0fx%.0f)\n",
+            have.x, have.y, have.w, have.h, want.x, want.y, want.w, want.h, fr.x, fr.y, fr.w, fr.h);
+    mac_set_rect(w, want);
+}
+#endif
 static void confine_update(void) {
 #if !defined(__EMSCRIPTEN__) && SDL_VERSION_ATLEAST(2, 0, 18)
     static int held;
@@ -842,16 +953,31 @@ static void confine_update(void) {
         if (r.x + r.w > ww) r.w = ww - r.x;
         if (r.y + r.h > wh) r.h = wh - r.y;
     }
-    int rel = want && g_want_rel;
-    if (rel != g_rel) {
+    int rel = want && g_want_rel, rel_changed = rel != g_rel;
+    if (rel_changed) {
         SDL_SetRelativeMouseMode(rel ? SDL_TRUE : SDL_FALSE);
         g_rel = rel, g_rel_fx = g_rel_fy = 0;
         if (!rel && want) warp_to_cursor();              /* the desktop's pointer where the game's cursor is */
         fprintf(stderr, "[screen] mouse %s\n", rel ? "relative: the game has its movement" : "absolute");
     }
-    if (want == held && (!want || !memcmp(&r, &at, sizeof r))) return;
+    int again = g_reconfine_at && (int32_t)(SDL_GetTicks() - g_reconfine_at) >= 0;
+#ifdef __APPLE__
+    if (rel_changed) again = 1;                          /* SDL clears the rectangle when it changes mode */
+#else
+    (void)rel_changed;
+#endif
+    if (again) g_reconfine_at = 0;
+#ifdef __APPLE__
+    if (want && held && !again) mac_confine_check();
+#endif
+    if (!(again && want && held) && want == held && (!want || !memcmp(&r, &at, sizeof r))) return;
+#ifdef __APPLE__
+    mac_confine(want ? &r : NULL);
+#else
+    if (again && want && held) SDL_SetWindowMouseRect(g_win, NULL);   /* else SDL sees no change */
     SDL_SetWindowMouseRect(g_win, want ? &r : NULL);
     SDL_SetWindowMouseGrab(g_win, want ? SDL_TRUE : SDL_FALSE);
+#endif
     if (want) fprintf(stderr, "[screen] mouse held in the picture: %dx%d at %d,%d\n", r.w, r.h, r.x, r.y);
     else fprintf(stderr, "[screen] mouse let go\n");
     held = want, at = r;
@@ -952,6 +1078,8 @@ void hle_screen_pump(void) {
         }
         case SDL_WINDOWEVENT:
             if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) g_menu_depth = 0;   /* placed for the old size */
+            if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_MOVED)
+                g_reconfine_at = (SDL_GetTicks() + 300) | 1;
             if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_EXPOSED) g_shown_seq = ~0u;
             break;
         default: break;
@@ -1012,6 +1140,7 @@ int hle_screen_open(const char *title, int fullscreen, int headless) {
                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)
                              | (hle_screen_gl == 2 ? SDL_WINDOW_VULKAN : hle_screen_gl ? SDL_WINDOW_OPENGL : 0));
     if (!g_win) { fprintf(stderr, "[screen] window: %s\n", SDL_GetError()); return -1; }
+    if (fullscreen) mac_presentation(1);
     if (hle_screen_gl) {                                 /* the host's GL layer draws; no SDL renderer */
         SDL_ShowCursor(SDL_DISABLE);
         hle_cursor_hook = warp;
