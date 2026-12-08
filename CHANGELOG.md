@@ -23,6 +23,11 @@ versions follow [SemVer](https://semver.org/).
   caps is listed when Windows has none with HAL caps; lines and points are drawn (one-pixel
   quads); `D3D6_TRACE=N` prints every call of frames N to N+2. native32 DirectInput: a mouse
   `SetCooperativeLevel(EXCLUSIVE|BACKGROUND)` that fails is retried as NONEXCLUSIVE|FOREGROUND.
+- win32hle user32: `hle_proc_filter`, beside `hle_proc_hook`: a host may hand a window procedure
+  another lParam for a message, the one the filter returns (the hook sees that one too). For a
+  host's own text in a control the game keeps emptying: Red Alert 2's main menu strip is set to ""
+  on every mouse move off a button, and a text put back after it flickered. `procfilter_selftest`
+  has 8 checks.
 - win32hle, for a DirectX 7 game (GTA1's and GTA2's native hosts, sp00nznet/gta#1): `IDirectDraw7`
   is its own object (the 4's slots, then `StartModeTests` and `EvaluateMode`; slot 27 read past the
   4's vtable), `DirectDrawCreateClipper`, `DirectInput8Create`, `dmusic` and `dsound3d` as
