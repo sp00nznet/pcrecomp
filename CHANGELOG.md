@@ -7,7 +7,7 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
-- gpu3d/d3d6, for the Zipper GameZ games (Crimson Skies, MechWarrior 3, Recoil) (#PRNUM):
+- gpu3d/d3d6, for the Zipper GameZ games (Crimson Skies, MechWarrior 3, Recoil) (#266):
   `g_d3d6.windowed` (on by default) keeps a full-screen game in its window: the exclusive
   level is the normal one, `SetDisplayMode` is remembered and `GetDisplayMode` answers it, the
   primary and its back buffer are mode-sized system-memory surfaces, `GetAttachedSurface` hands out
