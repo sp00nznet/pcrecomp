@@ -570,14 +570,25 @@ static void put_msg(uint32_t lp, const msg_t *m) {
     MEM32(lp) = m->hwnd, MEM32(lp + 4) = m->message, MEM32(lp + 8) = m->wParam, MEM32(lp + 12) = m->lParam;
     MEM32(lp + 16) = m->time, MEM32(lp + 20) = (uint32_t)m->x, MEM32(lp + 24) = (uint32_t)m->y;
 }
+static uint32_t g_pumped;                                /* when the host input was last read */
 static void pump(void) {
+    g_pumped = hle_ticks_ms();
     hle_ws_poll();
     if (g_pump) g_pump();
+}
+/* The pump also runs while messages are waiting, once 4 ms have gone by since
+ * the last: it used to run only when the queue was empty, and a window whose
+ * timer was due again by the time its WM_TIMER was handled (Red Alert 2's Load
+ * screen, its WM_PAINT and WM_TIMER outrunning a slow frame) kept the queue
+ * from ever being empty, so the clicks and keys behind them never came in. */
+static void pump_due(void) {
+    if (g_pump && hle_ticks_ms() - g_pumped >= 4) pump();
 }
 /* An empty queue with nothing to pump it is the end of a headless loop (the
  * selftests); with a pump, GetMessage waits, giving the machine up. */
 static int wait_message(msg_t *m, uint32_t hwnd, uint32_t lo, uint32_t hi) {
     for (;;) {
+        pump_due();
         if (next_message(m, hwnd, lo, hi, 1)) return 1;
         if (!g_pump) { memset(m, 0, sizeof *m); m->message = WM_QUIT; return 1; }
         pump();
@@ -597,6 +608,7 @@ static void u_GetMessageA(void) {                        /* (msg, hwnd, min, max
 static void u_PeekMessageA(void) {                       /* (msg, hwnd, min, max, remove) */
     msg_t m;
     int remove = A32(4) & 1;
+    pump_due();
     if (!next_message(&m, A32(1), A32(2), A32(3), remove)) {
         pump();
         if (!next_message(&m, A32(1), A32(2), A32(3), remove)) RET(0, 5);

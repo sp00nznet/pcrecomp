@@ -982,6 +982,10 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- win32hle user32: `GetMessageA` and `PeekMessageA` run the pump (the host's input) once 4 ms have
+  gone by, not only when the queue is empty. A window whose timer is due again by the time its
+  WM_TIMER is handled never empties the queue, and clicks and keys never came in (Red Alert 2's Load
+  screen: Load and Back did nothing for minutes). New `pump_timers_selftest.c`.
 - win32hle ddraw: `Flip(target)` swaps the front with that target, and does nothing when the
   target is the front itself. SciTech MGL (GTA1) flips by page, the second `Flip` naming the
   primary; swapping there put the frame from two before back on screen every other frame.
