@@ -7,7 +7,7 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
-- gpu3d/d3d6, for a DirectX 5 game (Recoil) (#PRNUM): `IDirectDraw2` takes the `IDirectDraw4` hooks
+- gpu3d/d3d6, for a DirectX 5 game (Recoil) (#267): `IDirectDraw2` takes the `IDirectDraw4` hooks
   (CreateSurface with a `DDSURFACEDESC`, full screen kept in the window at 640x480x16),
   `IDirect3D2` is d3d6's and its device an `IDirect3DDevice2` over d3d6's device (textures by
   `GetHandle` and `D3DRENDERSTATE_TEXTUREHANDLE`, `D3DVERTEXTYPE` draws), and the surface hooks
