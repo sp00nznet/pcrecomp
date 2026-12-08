@@ -966,6 +966,17 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- win32hle screen (macOS): the held mouse reaches the picture's bottom row after a switch from a
+  window back to full screen. SDL's rectangle (3.4's Cocoa, under sdl2-compat) sat 15 points up,
+  turned over with a content layout height taller than the window; the window server also kept a
+  rectangle set while the switch was settling. The host now sets the window's
+  `mouseConfinementRect` itself, from the content view's height, clears it and sets it a moment
+  later (as letting go with Ctrl+Cmd did), sets it again when the window moves, resizes or has
+  settled, and checks twice a second that it still stands. In full screen the mouse is held one
+  point inside the screen's edges, so a hot corner (Quick Note, Mission Control) does not open
+  in the middle of a battle, the outermost point counting as the edge; and the Dock and the menu
+  bar are hidden (presentation options) rather than only covered. Red Alert 2 never scrolled down
+  after a trip to a window and back.
 - win32hle ddraw: `Flip(target)` swaps the front with that target, and does nothing when the
   target is the front itself. SciTech MGL (GTA1) flips by page, the second `Flip` naming the
   primary; swapping there put the frame from two before back on screen every other frame.
