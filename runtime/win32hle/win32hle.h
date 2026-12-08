@@ -284,6 +284,12 @@ int   hle_exe_path(char *out, size_t n);           /* this program's own path (t
  * NULL module is the main image. */
 int      hle_module_add(const char *guest_path, uint32_t base, uint32_t rsrc_rva, uint32_t rsrc_size, int main_image);
 uint32_t hle_find_resource(uint32_t hmod, uint32_t name, uint32_t type);   /* HRSRC, or 0 */
+uint32_t hle_first_resource(uint32_t hmod, uint32_t type);                /* the first of a type: HRSRC, or 0 */
+/* The main EXE's own icon, from its first icon group: the largest DIB image
+ * as RGBA rows (malloc'd; free it), 0 if none; the largest PNG image as
+ * stored, NULL if none. */
+int hle_main_icon_rgba(uint8_t **rgba, int *w, int *h);
+const uint8_t *hle_main_icon_png(uint32_t *size);
 uint32_t hle_resource_data(uint32_t hmod, uint32_t hrsrc, uint32_t *size); /* its bytes' VA */
 int      hle_load_string(uint32_t hmod, uint32_t id, char *buf, int n);
 uint32_t hle_dialog_resource_id(uint32_t tmpl);   /* the RT_DIALOG id a template came from, or 0 */

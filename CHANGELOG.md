@@ -23,6 +23,12 @@ versions follow [SemVer](https://semver.org/).
   caps is listed when Windows has none with HAL caps; lines and points are drawn (one-pixel
   quads); `D3D6_TRACE=N` prints every call of frames N to N+2. native32 DirectInput: a mouse
   `SetCooperativeLevel(EXCLUSIVE|BACKGROUND)` that fails is retried as NONEXCLUSIVE|FOREGROUND.
+- win32hle: the game's own icon for its window, read from the main EXE's first icon group when the
+  window opens. On macOS it is the Dock's (the largest PNG image, through NSImage: Red Alert 2 and
+  Yuri's Revenge ship 256x256 ones); elsewhere the largest DIB image (4, 8, 24 or 32 bits, with its
+  AND mask) goes to `SDL_SetWindowIcon`. New: `hle_first_resource` (the first resource of a type,
+  whatever its name), `hle_main_icon_png`, `hle_main_icon_rgba`. Without it the Dock showed a
+  blank program icon.
 - win32hle, for a DirectX 7 game (GTA1's and GTA2's native hosts, sp00nznet/gta#1): `IDirectDraw7`
   is its own object (the 4's slots, then `StartModeTests` and `EvaluateMode`; slot 27 read past the
   4's vtable), `DirectDrawCreateClipper`, `DirectInput8Create`, `dmusic` and `dsound3d` as
