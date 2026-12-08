@@ -982,6 +982,11 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- win32hle storage: `StgOpenStorage` reads a compound file that ends in a part sector. Windows
+  writes a file only up to the end of its data; the reader was handed the bytes on disk only, and
+  the last sector of the biggest stream came back short. Red Alert 2 and Yuri's Revenge saves made
+  by the original game on Windows crashed on load (69 of 84 in one player's folder). The file is
+  read into whole sectors, the rest zeros, as Windows reads it. `storage_selftest.c` covers it.
 - win32hle ddraw: `Flip(target)` swaps the front with that target, and does nothing when the
   target is the front itself. SciTech MGL (GTA1) flips by page, the second `Flip` naming the
   primary; swapping there put the frame from two before back on screen every other frame.
