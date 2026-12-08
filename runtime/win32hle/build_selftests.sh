@@ -49,11 +49,25 @@ else
     exit 1
   fi
 fi
+CFLAGS="$ARCH -O1 -Wall -Wno-unused-function -Wno-unused-but-set-variable -I../recomp32 -I."
+# The layer is compiled once, in parallel, and each test is linked against it.
+# Each run has its own object folder, so two runs at once cannot mix them.
+OBJ=$(mktemp -d "$TMP/hle-obj.XXXXXX") || exit 1
+trap 'rm -rf "$OBJ"' EXIT
+# Compiling takes SDL's compiler flags only: clang warns about each -L and -l.
+SDLC=
+for f in $LIBS; do case $f in -L*|-l*|-Wl,*) ;; *) SDLC="$SDLC $f" ;; esac; done
+for c in $CORE; do
+  # shellcheck disable=SC2086  # CFLAGS and SDLC are lists
+  { $CC $CFLAGS $SDLC -c "$c" -o "$OBJ/${c%.c}.o" || echo "BUILD FAIL  $c" > "$OBJ/${c%.c}.fail"; } &
+done
+wait
+if ls "$OBJ"/*.fail > /dev/null 2>&1; then cat "$OBJ"/*.fail; exit 1; fi
 fail=0
 for t in *_selftest.c; do
   exe=$TMP/${t%.c}
-  # shellcheck disable=SC2086  # CORE, ARCH and LIBS are lists
-  if $CC $ARCH -O1 -Wall -Wno-unused-function -Wno-unused-but-set-variable -I../recomp32 -I. $CORE "$t" $LIBS -lpthread -lm -o "$exe"; then
+  # shellcheck disable=SC2086  # CFLAGS and LIBS are lists
+  if $CC $CFLAGS "$OBJ"/*.o "$t" $LIBS -lpthread -lm -o "$exe"; then
     if SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$exe" > "$exe.out" 2>&1; then echo "ok    $t"; else echo "FAIL  $t"; tail -5 "$exe.out"; fail=1; fi
   else
     echo "BUILD FAIL  $t"; fail=1

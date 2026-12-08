@@ -916,6 +916,10 @@ From #6. Found running SimCity 2000
 
 ### Changed
 
+- `runtime/win32hle/build_selftests.sh` compiles the layer once, in parallel, and links each
+  selftest against it, instead of compiling all of it again for each of the 18 tests. A full run
+  went from 315 to 14 seconds (gcc, 8 cores). The objects go in a folder of the run's own, so two
+  runs at once do not share them.
 - win32hle: a thread handing the machine over (`hle_yield`, `hle_block_end`)
   sleeps on a condition variable the taker signals, for at most 2 ms, instead
   of spinning on `sched_yield` (the browser keeps its spin). Theme Park World
