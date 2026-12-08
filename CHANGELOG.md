@@ -982,6 +982,9 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- win32hle screen: no `SDL_SetWindowMouseRect` under gamescope. SDL's XFixes pointer barriers
+  are refused there (BadValue), and Xlib's default error handler ended the game when the mouse was
+  first held (Red Alert 2, as a battle started). The window grab still holds the mouse.
 - win32hle ddraw: `Flip(target)` swaps the front with that target, and does nothing when the
   target is the front itself. SciTech MGL (GTA1) flips by page, the second `Flip` naming the
   primary; swapping there put the frame from two before back on screen every other frame.
