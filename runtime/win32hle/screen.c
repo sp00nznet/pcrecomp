@@ -26,6 +26,10 @@
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 #include <SDL2/SDL_vulkan.h>
+#ifdef __APPLE__
+#include <objc/runtime.h>
+#include <objc/message.h>
+#endif
 #include "win32hle.h"
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -1012,6 +1016,28 @@ int hle_screen_open(const char *title, int fullscreen, int headless) {
                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)
                              | (hle_screen_gl == 2 ? SDL_WINDOW_VULKAN : hle_screen_gl ? SDL_WINDOW_OPENGL : 0));
     if (!g_win) { fprintf(stderr, "[screen] window: %s\n", SDL_GetError()); return -1; }
+    {   /* the game's own icon for the window (on macOS, the Dock's) */
+        uint8_t *px; int iw, ih;
+#ifdef __APPLE__
+        uint32_t psz = 0;
+        const uint8_t *png = hle_main_icon_png(&psz);
+        id data = png ? ((id (*)(id, SEL, const void *, unsigned long))objc_msgSend)((id)objc_getClass("NSData"),
+                            sel_registerName("dataWithBytes:length:"), png, (unsigned long)psz) : NULL;
+        id img = data ? ((id (*)(id, SEL, id))objc_msgSend)(((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("NSImage"),
+                            sel_registerName("alloc")), sel_registerName("initWithData:"), data) : NULL;
+        if (img) {
+            id app = ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+            ((void (*)(id, SEL, id))objc_msgSend)(app, sel_registerName("setApplicationIconImage:"), img);
+            fprintf(stderr, "[screen] icon: the game's (%u-byte PNG)\n", psz);
+        } else
+#endif
+        if (hle_main_icon_rgba(&px, &iw, &ih)) {
+            SDL_Surface *ic = SDL_CreateRGBSurfaceWithFormatFrom(px, iw, ih, 32, iw * 4, SDL_PIXELFORMAT_RGBA32);
+            if (ic) SDL_SetWindowIcon(g_win, ic), SDL_FreeSurface(ic);
+            free(px);
+            fprintf(stderr, "[screen] icon: the game's, %dx%d\n", iw, ih);
+        }
+    }
     if (hle_screen_gl) {                                 /* the host's GL layer draws; no SDL renderer */
         SDL_ShowCursor(SDL_DISABLE);
         hle_cursor_hook = warp;

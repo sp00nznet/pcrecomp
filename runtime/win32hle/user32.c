@@ -2147,6 +2147,65 @@ static uint32_t load_mono_cursor(uint32_t hinst, uint32_t id) {
     return c->handle;
 }
 
+/* The EXE's icon for the host's window (the Dock's, on macOS), from its
+ * first icon group: the largest PNG image as it is (the games ship a 256x256
+ * one), and the largest DIB image (4, 8, 24 or 32 bits, with its AND mask)
+ * as RGBA. */
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static const uint8_t *icon_image(int want_png, uint32_t *out_size) {
+    uint32_t group = hle_first_resource(0, 14u), size = 0;        /* RT_GROUP_ICON */
+    const uint8_t *dir = group ? (const uint8_t *)hle_ptr(hle_resource_data(0, group, &size)) : NULL;
+    if (!dir || size < 6) return NULL;
+    const uint8_t *best = NULL;
+    int n = dir[4] | dir[5] << 8, best_score = -1;
+    for (int i = 0; i < n && 6u + 14u * (uint32_t)(i + 1) <= size; i++) {
+        const uint8_t *e = dir + 6 + 14 * i;          /* GRPICONDIRENTRY: w, h, colours, 0, planes, bits, bytes, id */
+        uint32_t res = hle_find_resource(0, (uint32_t)(e[12] | e[13] << 8), 3u), isz = 0;   /* RT_ICON */
+        const uint8_t *d = res ? (const uint8_t *)hle_ptr(hle_resource_data(0, res, &isz)) : NULL;
+        if (!d || isz < 40) continue;
+        int png = !memcmp(d, "\x89PNG", 4);
+        if (png != want_png || (!png && le32(d) != 40)) continue;
+        int score = (e[0] ? e[0] : 256) * 64 + (e[6] | e[7] << 8);
+        if (score > best_score) best_score = score, best = d, *out_size = isz;
+    }
+    return best;
+}
+const uint8_t *hle_main_icon_png(uint32_t *size) { return icon_image(1, size); }
+int hle_main_icon_rgba(uint8_t **rgba, int *ow, int *oh) {
+    uint32_t size = 0;
+    const uint8_t *d = icon_image(0, &size);
+    if (!d) return 0;
+    int w = (int)le32(d + 4), h = (int)le32(d + 8) / 2, bpp = d[14] | d[15] << 8;
+    uint32_t ncol = le32(d + 32);
+    if (w <= 0 || w > 256 || h <= 0 || h > 256 || (bpp != 4 && bpp != 8 && bpp != 24 && bpp != 32)) return 0;
+    if (bpp <= 8 && !ncol) ncol = 1u << bpp;
+    const uint8_t *pal = d + 40, *xr = pal + (bpp <= 8 ? 4 * ncol : 0);
+    uint32_t xs = (uint32_t)((w * bpp + 31) / 32 * 4), as = (uint32_t)((w + 31) / 32 * 4);
+    const uint8_t *am = xr + xs * (uint32_t)h;
+    if ((size_t)(am - d) + as * (uint32_t)h > size) return 0;
+    uint8_t *o = (uint8_t *)malloc((size_t)w * h * 4);
+    if (!o) return 0;
+    for (int y = 0; y < h; y++) {
+        const uint8_t *row = xr + xs * (uint32_t)(h - 1 - y), *mrow = am + as * (uint32_t)(h - 1 - y);   /* bottom-up */
+        for (int x = 0; x < w; x++) {
+            uint8_t *q = o + ((size_t)y * w + x) * 4, b, g, r, a = 255;
+            if (bpp <= 8) {
+                int i = bpp == 8 ? row[x] : (x & 1 ? row[x / 2] & 15 : row[x / 2] >> 4);
+                const uint8_t *c = pal + 4 * (uint32_t)i;
+                b = c[0], g = c[1], r = c[2];
+            } else {
+                const uint8_t *c = row + x * (bpp / 8);
+                b = c[0], g = c[1], r = c[2];
+                if (bpp == 32) a = c[3];
+            }
+            if (bpp != 32 && (mrow[x / 8] >> (7 - x % 8) & 1)) a = 0;   /* the AND mask: see-through */
+            q[0] = r, q[1] = g, q[2] = b, q[3] = a;
+        }
+    }
+    *rgba = o, *ow = w, *oh = h;
+    return 1;
+}
+
 const hle_cursor_image_t *hle_cursor_image(uint32_t handle) {
     for (int i = 0; i < g_ncursors; i++)
         if (g_cursors[i].handle == handle) return &g_cursors[i];
