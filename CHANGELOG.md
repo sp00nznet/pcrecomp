@@ -7,6 +7,17 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 
+- gpu3d/d3d6, for the Zipper GameZ games (Crimson Skies, MechWarrior 3, Recoil) (#PRNUM):
+  `g_d3d6.windowed` (on by default) keeps a full-screen game in its window: the exclusive
+  level is the normal one, `SetDisplayMode` is remembered and `GetDisplayMode` answers it, the
+  primary and its back buffer are mode-sized system-memory surfaces, `GetAttachedSurface` hands out
+  the back and `Flip` presents it, a `Lock`/`Unlock` or blit of the primary presents the primary
+  (`gpu3d_present_again` keeps the last flip's 3D under it), `TestCooperativeLevel` says yes. A
+  z-buffer asked for in video memory is made in system memory; a `DDBLT_DEPTHFILL` blit clears
+  gpu3d's depth too (GameZ's only depth clear); a "Direct3D HAL" device with the RGB device's
+  caps is listed when Windows has none with HAL caps; lines and points are drawn (one-pixel
+  quads); `D3D6_TRACE=N` prints every call of frames N to N+2. native32 DirectInput: a mouse
+  `SetCooperativeLevel(EXCLUSIVE|BACKGROUND)` that fails is retried as NONEXCLUSIVE|FOREGROUND.
 - win32hle, for a DirectX 7 game (GTA1's and GTA2's native hosts, sp00nznet/gta#1): `IDirectDraw7`
   is its own object (the 4's slots, then `StartModeTests` and `EvaluateMode`; slot 27 read past the
   4's vtable), `DirectDrawCreateClipper`, `DirectInput8Create`, `dmusic` and `dsound3d` as

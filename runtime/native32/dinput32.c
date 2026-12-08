@@ -87,8 +87,12 @@ static HRESULT WINAPI di_unacquire(void* self) {
     HRESULT hr = g_di_unacquire(self);
     return di_synth() && di_kind(self) ? 0 : hr;
 }
+/* A 1999 game may ask for the mouse EXCLUSIVE|BACKGROUND (Zipper's GameZ),
+ * which DirectInput has refused since Windows 2000 (E_NOTIMPL): then it gets
+ * NONEXCLUSIVE|FOREGROUND, the same deltas without a grab. */
 static HRESULT WINAPI di_coop(void* self, HWND w, DWORD flags) {
     HRESULT hr = g_di_coop(self, w, flags);
+    if (hr < 0 && (flags & 9) == 9) hr = g_di_coop(self, w, (flags & ~9u) | 6);
     return di_synth() && di_kind(self) ? 0 : hr;
 }
 static HRESULT WINAPI di_state(void* self, DWORD cb, void* out) {

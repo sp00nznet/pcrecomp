@@ -42,8 +42,12 @@ typedef struct {
                            * lists every mode as 16-bit) */
     int stages;           /* texture stages ValidateDevice passes: 2 (0 is 2), or 1 for a game that
                            * should take its one-stage paths (D3D6_STAGES=1 too) */
+    int windowed;         /* 1: a full-screen game stays in its window. Its exclusive mode is the
+                           * normal one, its display mode is only remembered (the desktop's never
+                           * changes), and its flip chain is a primary and a back buffer of the
+                           * mode's size, which Flip presents through gpu3d (with gpu only). 0: as Windows does */
 } d3d6_settings;
-extern d3d6_settings g_d3d6;   /* { 1, 1.0, 0, 0, 0, 1, NULL, 0, 0 } */
+extern d3d6_settings g_d3d6;   /* { 1, 1.0, 0, 0, 0, 1, NULL, 0, 0, 0, 1 } */
 
 /* After the game's DirectDrawCreate: ddraw is the IDirectDraw it got. Its
  * QueryInterface (and IDirectDraw4's) then answers IDirect3D3 with d3d6's,

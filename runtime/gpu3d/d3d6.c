@@ -47,7 +47,7 @@
 #include "gpu3d.h"
 #include "d3d6.h"
 
-d3d6_settings g_d3d6 = { 1, 1.0f, 0, 0, 0, 1, NULL, 0, 0 };
+d3d6_settings g_d3d6 = { 1, 1.0f, 0, 0, 0, 1, NULL, 0, 0, 0, 1 };
 
 #define KEY 0x0001   /* the 2D's holes, in the back buffer's 5-6-5 */
 
@@ -70,7 +70,8 @@ static void lg(const char* what) {
  * and goes in again whenever it finds another function there. A shim that
  * calls on to us would then call us again from inside ourselves: one level
  * down, a hook calls `first`, so the chain ends. */
-enum { K_SQI, K_BLT, K_FAST, K_GETDC, K_LOCK, K_SETENT, K_DDQI1, K_DDQI4, K_CS4, K_EDM, NK };
+enum { K_SQI, K_BLT, K_FAST, K_GETDC, K_LOCK, K_SETENT, K_DDQI1, K_DDQI4, K_CS4, K_EDM,
+       K_FLIP, K_GAS, K_SCL, K_SDM1, K_SDM4, K_GDM, K_RDM, K_TCL, K_UNLOCK, NK };
 static struct { void** vt; void* real; void* first; } g_hooked[NK][16];
 static __declspec(thread) int t_depth[NK];
 static void hook(int k, void* obj, int idx, void* mine) {
@@ -126,8 +127,18 @@ static int64_t now_us(void) {
 
 static IDirectDrawSurface4* g_target;   /* the device's render target, the back buffer */
 static IDirectDrawSurface4* g_primary;
+static IDirectDrawSurface4* g_back;     /* windowed: the back buffer of a full-screen game's flip chain */
+static int g_fullscreen;                /* windowed: the game asked for exclusive full screen */
+static int g_front_stale;               /* windowed: flipped since the front last had the picture */
+static DWORD g_mode_w, g_mode_h, g_mode_bpp;   /* windowed: the display mode it set */
 static int g_began, g_dirty;            /* the frame's 3D began; 2D drawn into the target since */
 static long g_frames;
+/* D3D6_TRACE=N: every call of frame N (and the next two), one line each:
+ * the order a game draws a frame in. */
+static long g_trace_at = -1;
+#define TRACE(...) do { if (g_trace_at >= 0 && g_frames >= g_trace_at && g_frames < g_trace_at + 3) \
+    fprintf(stderr, "[d3d6 %ld] ", g_frames), fprintf(stderr, __VA_ARGS__); } while (0)
+static const char* sname(const void* s) { return s == g_primary ? "front" : s == g_target ? "back" : "surf"; }
 static HWND g_hwnd;
 
 typedef HRESULT (WINAPI *sqi_t)(IDirectDrawSurface4*, REFIID, void**);
@@ -212,7 +223,8 @@ static void key_fill(void) {
     memset(&fx, 0, sizeof fx);
     fx.dwSize = sizeof fx;
     fx.dwFillColor = KEY;
-    r_blt(g_target, NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fx);
+    HRESULT hr = r_blt(g_target, NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fx);
+    TRACE("key fill %p: %08lX\n", (void*)g_target, (unsigned long)hr);
 }
 
 static void view(void) {
@@ -261,6 +273,7 @@ static int frame_3d(void) {
 static volatile LONG g_resized;
 void d3d6_resized(void) { InterlockedExchange(&g_resized, 1); }
 
+static int g_presenting;   /* present's own lock and unlock of the front are not the game's */
 static int present(IDirectDrawSurface4* src) {
     gpu3d_image img;
     int64_t t0 = now_us();
@@ -268,8 +281,12 @@ static int present(IDirectDrawSurface4* src) {
     if (InterlockedExchange(&g_resized, 0)) gpu3d_resize();
     if (!g_began) view();
     if (!image_of(src, &img, NULL)) return 0;
-    gpu3d_present(&img, g_began ? KEY : -1);
+    TRACE("present %s %p %dx%d began %d (back %p target %p)\n", sname(src), (void*)src, img.w, img.h, g_began, (void*)g_back, (void*)g_target);
+    if (src == g_primary && g_back) gpu3d_present_again(&img, KEY);   /* the front: last flip's 3D shows through */
+    else gpu3d_present(&img, g_began ? KEY : -1);
+    g_presenting = 1;
     src->lpVtbl->Unlock(src, NULL);
+    g_presenting = 0;
     g_began = g_dirty = 0;
     g_frames++;
     g_d3d6_counts.frames++;
@@ -284,8 +301,35 @@ static HRESULT WINAPI h_sqi(IDirectDrawSurface4* s, REFIID r, void** out) {
         find(g_tex2, *out)->surf = s;
     return hr;
 }
+/* Windowed, the front of a flip chain is a surface like any other: what is
+ * blitted to it lands there (a movie in a rectangle of the screen), over the
+ * last picture flipped, and shows. */
+static void front_current(void) {
+    if (g_front_stale) g_front_stale = 0, r_blt(g_primary, NULL, g_back, NULL, DDBLT_WAIT, NULL);
+}
 static HRESULT WINAPI h_blt(IDirectDrawSurface4* s, LPRECT dr, IDirectDrawSurface4* src, LPRECT sr, DWORD f, LPDDBLTFX fx) {
+    TRACE("Blt %s %p <- %s %p (%ld,%ld)-(%ld,%ld) flags %lX\n", sname(s), (void*)s, src ? sname(src) : "-", (void*)src,
+          dr ? dr->left : -1, dr ? dr->top : -1, dr ? dr->right : -1, dr ? dr->bottom : -1, f);
+    if (s == g_primary && g_back && src != g_back) {
+        front_current();
+        HRESULT hr = r_blt(s, dr, src, sr, f, fx);
+        present(s);
+        return hr;
+    }
     if (s == g_primary && g_primary && src && present(src)) return DD_OK;
+    /* A depth fill of the game's depth buffer: gpu3d's depth (GameZ fills it
+     * and then tests GREATEREQUAL, so 1.0 would hide everything). */
+    if (f & DDBLT_DEPTHFILL && fx && g_target && g_d3d6.gpu) {
+        DDSURFACEDESC2 d;
+        memset(&d, 0, sizeof d);
+        d.dwSize = sizeof d;
+        if (s->lpVtbl->GetSurfaceDesc(s, &d) >= 0 && frame_3d()) {
+            DWORD bits = d.ddpfPixelFormat.dwZBufferBitDepth;
+            double max = bits >= 32 ? 4294967295.0 : (double)((1u << (bits ? bits : 16)) - 1);
+            gpu3d_clear(dr ? dr->left : 0, dr ? dr->top : 0, dr ? dr->right : (int)d.dwWidth, dr ? dr->bottom : (int)d.dwHeight,
+                        0, 0, 1, (float)(fx->dwFillDepth / max));
+        }
+    }
     touched(s);
     int64_t t0 = now_us();
     HRESULT hr = r_blt(s, dr, src, sr, f, fx);
@@ -293,6 +337,13 @@ static HRESULT WINAPI h_blt(IDirectDrawSurface4* s, LPRECT dr, IDirectDrawSurfac
     return hr;
 }
 static HRESULT WINAPI h_fast(IDirectDrawSurface4* s, DWORD x, DWORD y, IDirectDrawSurface4* src, LPRECT sr, DWORD f) {
+    TRACE("BltFast %s %p at %lu,%lu <- %s %p\n", sname(s), (void*)s, x, y, src ? sname(src) : "-", (void*)src);
+    if (s == g_primary && g_back && src != g_back) {
+        front_current();
+        HRESULT hr = r_fast(s, x, y, src, sr, f);
+        present(s);
+        return hr;
+    }
     if (s == g_primary && g_primary && src && present(src)) return DD_OK;
     touched(s);
     int64_t t0 = now_us();
@@ -300,18 +351,52 @@ static HRESULT WINAPI h_fast(IDirectDrawSurface4* s, DWORD x, DWORD y, IDirectDr
     g_d3d6_counts.blits++, g_d3d6_counts.blit_us += now_us() - t0;
     return hr;
 }
-static HRESULT WINAPI h_getdc(IDirectDrawSurface4* s, HDC* dc) { touched(s); return r_getdc(s, dc); }
+static HRESULT WINAPI h_getdc(IDirectDrawSurface4* s, HDC* dc) { TRACE("GetDC %s %p\n", sname(s), (void*)s); touched(s); return r_getdc(s, dc); }
 static HRESULT WINAPI h_lock(IDirectDrawSurface4* s, LPRECT r, LPDDSURFACEDESC2 d, DWORD f, HANDLE h) {
+    TRACE("Lock %s %p flags %lX\n", sname(s), (void*)s, f);
+    if (s == g_primary && g_back) front_current();   /* the front shows what was flipped */
     if (!(f & DDLOCK_READONLY)) touched(s);
-    return r_lock(s, r, d, f, h);
+    HRESULT hr = r_lock(s, r, d, f, h);
+    if (hr < 0 && g_d3d6.log) {
+        static int n;
+        if (n++ < 8) fprintf(stderr, "[d3d6] Lock %s%p: %08lX\n", s == g_primary ? "primary " : s == g_back ? "back " : "", (void*)s, (unsigned long)hr);
+    }
+    return hr;
+}
+typedef HRESULT (WINAPI *unlock_t)(IDirectDrawSurface4*, LPRECT);
+static HRESULT WINAPI h_unlock(IDirectDrawSurface4* s, LPRECT r) {
+    HRESULT hr = CALL(K_UNLOCK, unlock_t, s, r);
+    if (s == g_primary && g_back && !g_presenting) present(s);   /* drawn on the front: it shows */
+    return hr;
 }
 static HRESULT WINAPI h_setent(IDirectDrawPalette* p, DWORD f, DWORD start, DWORD n, LPPALETTEENTRY e) {
     g_pal_epoch++;
     return r_setent(p, f, start, n, e);
 }
 
+/* Windowed, a full-screen game's flip chain: its primary's back buffer is
+ * d3d6's, and its Flip is the present. */
+typedef HRESULT (WINAPI *flip_t)(IDirectDrawSurface4*, IDirectDrawSurface4*, DWORD);
+typedef HRESULT (WINAPI *gas_t)(IDirectDrawSurface4*, LPDDSCAPS2, IDirectDrawSurface4**);
+static HRESULT WINAPI h_flip(IDirectDrawSurface4* s, IDirectDrawSurface4* to, DWORD f) {
+    TRACE("Flip %s\n", sname(s));
+    if (s == g_primary && g_back) { present(g_back); g_front_stale = 1; return DD_OK; }
+    return CALL(K_FLIP, flip_t, s, to, f);
+}
+static HRESULT WINAPI h_gas(IDirectDrawSurface4* s, LPDDSCAPS2 c, IDirectDrawSurface4** out) {
+    if (s == g_primary && g_back && c && c->dwCaps & (DDSCAPS_BACKBUFFER | DDSCAPS_FLIP)) {
+        g_back->lpVtbl->AddRef(g_back);
+        *out = g_back;
+        return DD_OK;
+    }
+    return CALL(K_GAS, gas_t, s, c, out);
+}
+
 static void hook_surface(IDirectDrawSurface4* s) {
     hook(K_SQI, s, 0, (void*)h_sqi);
+    hook(K_FLIP, s, 11, (void*)h_flip);
+    hook(K_GAS, s, 12, (void*)h_gas);
+    hook(K_UNLOCK, s, 32, (void*)h_unlock);
     hook(K_BLT, s, 5, (void*)h_blt);
     hook(K_FAST, s, 7, (void*)h_fast);
     hook(K_GETDC, s, 17, (void*)h_getdc);
@@ -366,6 +451,7 @@ static HRESULT WINAPI v_getbg(vp_t* o, LPD3DMATERIALHANDLE h, LPBOOL valid) { *h
 static HRESULT WINAPI v_setbgd(vp_t* o, LPDIRECTDRAWSURFACE s) { (void)o; (void)s; UNANSWERED("Viewport::SetBackgroundDepth"); return D3D_OK; }
 static HRESULT WINAPI v_getbgd(vp_t* o, LPDIRECTDRAWSURFACE* s, LPBOOL valid) { (void)o; *s = NULL; if (valid) *valid = 0; return D3D_OK; }
 static void clear(vp_t* o, DWORD n, LPD3DRECT r, DWORD f, uint32_t rgb, float z) {
+    TRACE("Clear %lu rects flags %lX rgb %06X\n", n, f, rgb);
     if (!frame_3d()) return;
     for (DWORD i = 0; i < n; i++)
         gpu3d_clear(r[i].x1, r[i].y1, r[i].x2, r[i].y2, (f & D3DCLEAR_TARGET) != 0, rgb, (f & D3DCLEAR_ZBUFFER) != 0, z);
@@ -415,6 +501,7 @@ static HRESULT WINAPI d_qi(dev_t* o, REFIID r, void** out) {
 static ULONG WINAPI d_addref(dev_t* o) { return ++o->refs; }
 static ULONG WINAPI d_release(dev_t* o) { return o->refs > 0 ? --o->refs : 0; }
 static void know_devices(void);
+static void add_hal(void);
 static HRESULT WINAPI d_getcaps(dev_t* o, LPD3DDEVICEDESC hal, LPD3DDEVICEDESC hel) {
     int k = -1;
     for (int i = 0; i < g_ndev; i++) if (!memcmp(&g_guids[i], &o->guid, sizeof(GUID))) k = i;
@@ -590,10 +677,39 @@ static int vertices(dev_t* o, DWORD fvf, const void* v, DWORD n) {
 }
 
 /* A primitive's indices as a triangle list; idx NULL is 0..n-1. */
-static int triangles(D3DPRIMITIVETYPE t, const WORD* idx, DWORD n) {
+/* A line or a point as a quad one pixel wide, its corners appended to g_v
+ * from *nv (copies of its ends: their colors, coordinates, depth). */
+static int g_flat_prim;   /* the draw was lines or points: not culled */
+static int quad_of(int a, int b, int* nv, int m) {
+    if (*nv + 4 > 65536 || m + 6 > 65536 * 3) return m;
+    gpu3d_vertex* v = &g_v[*nv];
+    float dx = g_v[b].sx - g_v[a].sx, dy = g_v[b].sy - g_v[a].sy, l = sqrtf(dx * dx + dy * dy);
+    float nx, ny, ex = 0, ey = 0;
+    if (l < 1e-3f) nx = 0.5f, ny = 0, ex = 0, ey = 0.5f;   /* a point: a pixel around it */
+    else nx = -dy / l * 0.5f, ny = dx / l * 0.5f;
+    v[0] = g_v[a], v[1] = g_v[a], v[2] = g_v[b], v[3] = g_v[b];
+    v[0].sx += nx - ex, v[0].sy += ny - ey, v[1].sx -= nx + ex, v[1].sy -= ny + ey;
+    v[2].sx += nx + ex, v[2].sy += ny + ey, v[3].sx -= nx - ex, v[3].sy -= ny - ey;
+    g_i[m++] = (uint16_t)*nv, g_i[m++] = (uint16_t)(*nv + 1), g_i[m++] = (uint16_t)(*nv + 2);
+    g_i[m++] = (uint16_t)(*nv + 2), g_i[m++] = (uint16_t)(*nv + 1), g_i[m++] = (uint16_t)(*nv + 3);
+    *nv += 4;
+    return m;
+}
+
+static int triangles(D3DPRIMITIVETYPE t, const WORD* idx, DWORD n, int* nv) {
     int m = 0;
 #define I(k) (idx ? idx[k] : (WORD)(k))
+    g_flat_prim = t == D3DPT_LINELIST || t == D3DPT_LINESTRIP || t == D3DPT_POINTLIST;
     switch (t) {
+    case D3DPT_POINTLIST:
+        for (DWORD k = 0; k < n; k++) m = quad_of(I(k), I(k), nv, m);
+        break;
+    case D3DPT_LINELIST:
+        for (DWORD k = 0; k + 1 < n; k += 2) m = quad_of(I(k), I(k + 1), nv, m);
+        break;
+    case D3DPT_LINESTRIP:
+        for (DWORD k = 0; k + 1 < n; k++) m = quad_of(I(k), I(k + 1), nv, m);
+        break;
     case D3DPT_TRIANGLELIST:
         for (DWORD k = 0; k + 2 < n && m + 3 <= 65536 * 3; k += 3) g_i[m++] = I(k), g_i[m++] = I(k + 1), g_i[m++] = I(k + 2);
         break;
@@ -606,19 +722,23 @@ static int triangles(D3DPRIMITIVETYPE t, const WORD* idx, DWORD n) {
         for (DWORD k = 1; k + 1 < n && m + 3 <= 65536 * 3; k++) g_i[m++] = I(0), g_i[m++] = I(k), g_i[m++] = I(k + 1);
         break;
     default:
-        lg("not drawn: points and lines");
+        lg("not drawn: an unknown primitive");
     }
 #undef I
     return m;
 }
 
 static HRESULT draw(dev_t* o, D3DPRIMITIVETYPE t, DWORD fvf, LPVOID v, DWORD nv, const WORD* idx, DWORD ni) {
+    TRACE("Draw type %d fvf %lX %lu vertices, tex %p, z %lu, blend %lu; v0 %.1f,%.1f z %.4f\n", (int)t, fvf, nv, (void*)o->tex[0],
+          o->rs[D3DRENDERSTATE_ZENABLE], o->rs[D3DRENDERSTATE_ALPHABLENDENABLE], ((float*)v)[0], ((float*)v)[1], ((float*)v)[2]);
     int64_t t0 = now_us();
     int n = vertices(o, fvf, v, nv);
-    int m = n ? triangles(t, idx, idx ? ni : nv) : 0;
+    int all = n;   /* with the corners of lines and points */
+    int m = n ? triangles(t, idx, idx ? ni : nv, &all) : 0;
     if (m && frame_3d()) {
         gpu3d_state st;
         state_of(o, &st);
+        if (g_flat_prim) st.cull = D3DCULL_NONE;
         if (g_d3d6.log) {   /* each new combination of what a draw asks, once (64 at most) */
             static uint32_t seen[64];
             static int ns;
@@ -628,20 +748,26 @@ static HRESULT draw(dev_t* o, D3DPRIMITIVETYPE t, DWORD fvf, LPVOID v, DWORD nv,
                          s1[D3DTSS_COLORARG1] * 131u ^ s1[D3DTSS_COLORARG2] * 1031u ^ (uint32_t)st.blend * 3u ^
                          (uint32_t)st.src * 17u ^ (uint32_t)st.dst * 257u ^ (st.tex ? 1u : 0u) << 30 ^
                          (st.tex2 ? 1u : 0u) << 29 ^ (st.uv2 ? 1u : 0u) << 28 ^ s0[D3DTSS_COLOROP] << 20 ^
-                         (o->tex[1] ? 1u : 0u) << 27 ^ (uint32_t)st.texop << 24;
+                         (o->tex[1] ? 1u : 0u) << 27 ^ (uint32_t)st.texop << 24 ^
+                         o->rs[D3DRENDERSTATE_FOGENABLE] << 13 ^ o->rs[D3DRENDERSTATE_FOGTABLEMODE] << 14;
             int i;
             for (i = 0; i < ns && seen[i] != k; i++) ;
             if (i == ns && ns < 64) {
                 seen[ns++] = k;
                 fprintf(stderr, "[d3d6] draw: fvf %lX; stage 0 op %lu (%lX, %lX) tex %d -> texop %d; stage 1 op %lu (%lX, %lX) "
-                        "alpha %lu tex %p/%d uv %lu/%d; blend %d %d/%d; z %d/%d\n", fvf, s0[D3DTSS_COLOROP],
+                        "alpha %lu tex %p/%d uv %lu/%d; blend %d %d/%d; z %d/%d; fog %lu table %lu %g..%g color %06lX\n", fvf, s0[D3DTSS_COLOROP],
                         s0[D3DTSS_COLORARG1], s0[D3DTSS_COLORARG2], st.tex != NULL, st.texop, s1[D3DTSS_COLOROP],
                         s1[D3DTSS_COLORARG1], s1[D3DTSS_COLORARG2], s1[D3DTSS_ALPHAOP], (void*)o->tex[1],
                         st.tex2 != NULL, s1[D3DTSS_TEXCOORDINDEX], st.uv2 != NULL, st.blend, st.src, st.dst,
-                        st.ztest, st.zwrite);
+                        st.ztest, st.zwrite, o->rs[D3DRENDERSTATE_FOGENABLE], o->rs[D3DRENDERSTATE_FOGTABLEMODE],
+                        *(float*)&o->rs[D3DRENDERSTATE_FOGTABLESTART], *(float*)&o->rs[D3DRENDERSTATE_FOGTABLEEND],
+                        o->rs[D3DRENDERSTATE_FOGCOLOR] & 0xFFFFFF);
             }
         }
-        gpu3d_triangles(g_v, n, g_i, m, &st);
+        TRACE("  tex %p texop %d aop %lu blend %d %d/%d atest %d/%d/%d z %d/%d/%d cull %d color %08X spec %08X fog %d rhw %.3f z %.4f uv %.2f,%.2f\n",
+              (void*)st.tex, st.texop, o->tss[0][D3DTSS_ALPHAOP], st.blend, st.src, st.dst, st.atest, st.afunc, st.aref,
+              st.ztest, st.zwrite, st.zfunc, st.cull, g_v[0].color, g_v[0].specular, st.fog, g_v[0].rhw, g_v[0].sz, g_v[0].tu, g_v[0].tv);
+        gpu3d_triangles(g_v, all, g_i, m, &st);
         g_d3d6_counts.draws++, g_d3d6_counts.tris += m / 3;
     }
     g_d3d6_counts.us += now_us() - t0;
@@ -722,11 +848,45 @@ static void know_devices(void) {
     g_enum.cb = NULL;
     g_ndev = 0;
     g_d3d.real->lpVtbl->EnumDevices(g_d3d.real, enum_one, NULL);
+    add_hal();
+}
+/* With no hardware device among Windows' (a VM, or any machine with no
+ * Direct3D 6 HAL), one more: "Direct3D HAL", with the RGB device's caps on
+ * its hardware side. A game that takes only hardware devices (Zipper's GameZ:
+ * "Does not interface with hardware") then finds one, and d3d6 draws it on
+ * the GPU, as it does any device. */
+static int g_stop;
+static HRESULT CALLBACK enum_note(GUID* g, LPSTR desc, LPSTR name, LPD3DDEVICEDESC hal, LPD3DDEVICEDESC hel, LPVOID ctx) {
+    HRESULT r = g_stop ? D3DENUMRET_CANCEL : enum_one(g, desc, name, hal, hel, ctx);
+    if (r == D3DENUMRET_CANCEL) g_stop = 1;
+    return D3DENUMRET_OK;
+}
+static int g_hal_ours;
+static void add_hal(void) {   /* windowed only: the device a full-screen game looks for */
+    int rgb = -1;
+    if (!g_d3d6.windowed || !g_d3d6.gpu) return;
+    for (int i = 0; i < g_ndev; i++) {
+        if (g_hal[i].dwFlags) return;   /* there is one */
+        if (!memcmp(&g_guids[i], &IID_IDirect3DRGBDevice, sizeof(GUID))) rgb = i;
+    }
+    if (rgb < 0 || g_ndev >= 8) return;
+    int k = g_ndev++;
+    g_guids[k] = IID_IDirect3DHALDevice;
+    g_hal_ours = 1;
+    g_hal[k] = g_hel[rgb];
+    g_hel[k] = g_hel[rgb];
+    if (g_d3d6.log) fprintf(stderr, "[d3d6] device %d: Direct3D HAL (d3d6's, the RGB device's caps)\n", k);
 }
 static HRESULT WINAPI x_enumdev(struct real3d_s* o, LPD3DENUMDEVICESCALLBACK cb, LPVOID ctx) {
     g_enum.cb = cb, g_enum.ctx = ctx;
-    g_ndev = 0;
-    HRESULT hr = o->real->lpVtbl->EnumDevices(o->real, enum_one, NULL);
+    g_ndev = 0, g_stop = 0;
+    HRESULT hr = o->real->lpVtbl->EnumDevices(o->real, enum_note, NULL);
+    int n = g_ndev;
+    add_hal();
+    if (g_ndev > n && !g_stop) {
+        static char hal[] = "Direct3D HAL";
+        cb(&g_guids[n], hal, hal, &g_hal[n], &g_hel[n], ctx);
+    }
     g_enum.cb = NULL;
     return hr;
 }
@@ -752,7 +912,9 @@ static HRESULT WINAPI x_vp(struct real3d_s* o, LPDIRECT3DVIEWPORT3* out, IUnknow
     return D3D_OK;
 }
 static HRESULT WINAPI x_find(struct real3d_s* o, LPD3DFINDDEVICESEARCH s, LPD3DFINDDEVICERESULT r) {
-    return o->real->lpVtbl->FindDevice(o->real, s, r);
+    HRESULT hr = o->real->lpVtbl->FindDevice(o->real, s, r);
+    if (hr < 0) UNANSWERED("IDirect3D3::FindDevice");
+    return hr;
 }
 static HRESULT CALLBACK keep_fmt(LPDDPIXELFORMAT f, LPVOID ctx) {
     (void)ctx;
@@ -789,6 +951,7 @@ static HRESULT WINAPI x_dev(struct real3d_s* o, REFCLSID id, LPDIRECTDRAWSURFACE
         if (tmp) tmp->lpVtbl->Release(tmp);
         fprintf(stderr, "[d3d6] Direct3D 6 on gpu3d: %d texture formats (the RGB device's)\n", g_ntexfmt);
     }
+    if (g_d3d6.log) fprintf(stderr, "[d3d6] CreateDevice {%08lX} on %p\n", id->Data1, (void*)s);
     dev_t* d = (dev_t*)calloc(1, sizeof *d);
     d->vt = &g_dev_vt, d->refs = 1, d->guid = *id;
     /* Direct3D's defaults */
@@ -813,7 +976,10 @@ static HRESULT WINAPI x_vb(struct real3d_s* o, LPD3DVERTEXBUFFERDESC d, LPDIRECT
     (void)o; (void)d; (void)vb; (void)f; (void)u; UNANSWERED("IDirect3D3::CreateVertexBuffer"); return DDERR_UNSUPPORTED;
 }
 static HRESULT WINAPI x_zfmt(struct real3d_s* o, REFCLSID id, LPD3DENUMPIXELFORMATSCALLBACK cb, LPVOID ctx) {
-    return o->real->lpVtbl->EnumZBufferFormats(o->real, id, cb, ctx);
+    const GUID* d = g_hal_ours && !memcmp(id, &IID_IDirect3DHALDevice, sizeof(GUID)) ? &IID_IDirect3DRGBDevice : id;
+    HRESULT hr = o->real->lpVtbl->EnumZBufferFormats(o->real, d, cb, ctx);
+    if (hr < 0 && g_d3d6.log) fprintf(stderr, "[d3d6] EnumZBufferFormats {%08lX}: %08lX\n", id->Data1, (unsigned long)hr);
+    return hr;
 }
 static HRESULT WINAPI x_evict(struct real3d_s* o) { (void)o; return D3D_OK; }
 
@@ -866,10 +1032,38 @@ typedef HRESULT (WINAPI *cs4_t)(void*, LPDDSURFACEDESC2, LPDIRECTDRAWSURFACE4*, 
 
 static HRESULT WINAPI h_cs4(void* dd, LPDDSURFACEDESC2 d, LPDIRECTDRAWSURFACE4* out, IUnknown* u) {
     HRESULT hr;
+    /* Windowed, a full-screen flip chain is two surfaces of the mode's size,
+     * 5-6-5 in system memory: the front (the game's primary: no real one, so
+     * nothing of it is ever lost) and the back. Flip presents the back; the
+     * front, locked and unlocked or blitted to, presents itself. */
+    if (g_fullscreen && d && out && d->ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE &&
+        (d->ddsCaps.dwCaps & DDSCAPS_FLIP || d->dwFlags & DDSD_BACKBUFFERCOUNT)) {
+        DDSURFACEDESC2 b;
+        memset(&b, 0, sizeof b);
+        b.dwSize = sizeof b;
+        b.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
+        b.dwWidth = g_mode_w ? g_mode_w : 640, b.dwHeight = g_mode_h ? g_mode_h : 480;
+        b.ddpfPixelFormat.dwSize = sizeof b.ddpfPixelFormat;
+        b.ddpfPixelFormat.dwFlags = DDPF_RGB, b.ddpfPixelFormat.dwRGBBitCount = 16;
+        b.ddpfPixelFormat.dwRBitMask = 0xF800, b.ddpfPixelFormat.dwGBitMask = 0x07E0, b.ddpfPixelFormat.dwBBitMask = 0x001F;
+        b.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY;
+        if (g_mode_bpp && g_mode_bpp != 16) lg("a full-screen mode not 16-bit: its back buffer is 16-bit");
+        if ((hr = h_cs4(dd, &b, &g_back, u)) < 0 || (hr = h_cs4(dd, &b, out, u)) < 0) return hr;
+        g_primary = *out;
+        fprintf(stderr, "[d3d6] full screen in a window: a %lux%lu flip chain\n", b.dwWidth, b.dwHeight);
+        return DD_OK;
+    }
     /* Every surface made without a pixel format but the primary: the 3D
      * device's, and the 2D the game blits into it, which it fills in the back
      * buffer's format (Windows' "reduced color mode" did this for the whole
      * process). Not textures (they give a format) or depth buffers. */
+    /* A depth buffer goes where the render target is, in system memory (a
+     * video memory one does not attach to it); gpu3d keeps the real depth. */
+    if (g_fullscreen && d && d->ddsCaps.dwCaps & DDSCAPS_ZBUFFER && d->ddsCaps.dwCaps & DDSCAPS_VIDEOMEMORY && g_d3d6.gpu) {
+        DDSURFACEDESC2 c = *d;
+        c.ddsCaps.dwCaps = (c.ddsCaps.dwCaps & ~(DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM | DDSCAPS_NONLOCALVIDMEM)) | DDSCAPS_SYSTEMMEMORY;
+        return h_cs4(dd, &c, out, u);
+    }
     if (d && !(d->ddsCaps.dwCaps & (DDSCAPS_PRIMARYSURFACE | DDSCAPS_ZBUFFER | DDSCAPS_TEXTURE)) &&
         !(d->dwFlags & DDSD_PIXELFORMAT) && g_d3d6.force16) {
         DDSURFACEDESC2 c = *d;
@@ -885,7 +1079,7 @@ static HRESULT WINAPI h_cs4(void* dd, LPDDSURFACEDESC2 d, LPDIRECTDRAWSURFACE4* 
     } else {
         hr = r_cs4(dd, d, out, u);
     }
-    if (hr < 0 && d && (g_d3d6.log || getenv("D3D6_LOG")))
+    if (d && (g_d3d6.log || getenv("D3D6_LOG")) && (hr < 0 || !(d->ddsCaps.dwCaps & DDSCAPS_TEXTURE)))
         fprintf(stderr, "[d3d6] CreateSurface %lux%lu caps %lX flags %lX: %08lX\n", d->dwWidth, d->dwHeight,
                 d->ddsCaps.dwCaps, d->dwFlags, (unsigned long)hr);
     if (hr >= 0 && out && *out) {
@@ -942,6 +1136,56 @@ static HRESULT WINAPI h_edm(void* dd, DWORD f, LPDDSURFACEDESC filt, LPVOID ctx,
     return hr;
 }
 
+/* Windowed: exclusive full screen is the normal level, in the game's window
+ * (d3d6_window), and its display mode is only remembered. */
+typedef HRESULT (WINAPI *scl_t)(void*, HWND, DWORD);
+typedef HRESULT (WINAPI *sdm1_t)(void*, DWORD, DWORD, DWORD);
+typedef HRESULT (WINAPI *sdm4_t)(void*, DWORD, DWORD, DWORD, DWORD, DWORD);
+typedef HRESULT (WINAPI *gdm_t)(void*, LPDDSURFACEDESC2);
+typedef HRESULT (WINAPI *dd0_t)(void*);
+static HRESULT WINAPI h_scl(void* dd, HWND w, DWORD f) {
+    if (g_d3d6.windowed && f & DDSCL_FULLSCREEN) {
+        g_fullscreen = 1;
+        if (w) g_hwnd = w;
+        f = DDSCL_NORMAL | (f & (DDSCL_MULTITHREADED | DDSCL_FPUSETUP | DDSCL_FPUPRESERVE));
+    }
+    return CALL(K_SCL, scl_t, dd, w, f);
+}
+static HRESULT mode_set(DWORD w, DWORD h, DWORD bpp) {
+    g_mode_w = w, g_mode_h = h, g_mode_bpp = bpp;
+    fprintf(stderr, "[d3d6] display mode %lux%lux%lu: kept in the window\n", w, h, bpp);
+    return DD_OK;
+}
+static HRESULT WINAPI h_sdm1(void* dd, DWORD w, DWORD h, DWORD bpp) {
+    return g_fullscreen ? mode_set(w, h, bpp) : CALL(K_SDM1, sdm1_t, dd, w, h, bpp);
+}
+static HRESULT WINAPI h_sdm4(void* dd, DWORD w, DWORD h, DWORD bpp, DWORD hz, DWORD f) {
+    return g_fullscreen ? mode_set(w, h, bpp) : CALL(K_SDM4, sdm4_t, dd, w, h, bpp, hz, f);
+}
+static HRESULT WINAPI h_gdm(void* dd, LPDDSURFACEDESC2 d) {   /* a DDSURFACEDESC or DDSURFACEDESC2: the start is the same */
+    HRESULT hr = CALL(K_GDM, gdm_t, dd, d);
+    if (hr >= 0 && g_fullscreen && g_mode_w && d) {
+        d->dwWidth = g_mode_w, d->dwHeight = g_mode_h, d->lPitch = (LONG)(g_mode_w * 2);
+        d->ddpfPixelFormat.dwFlags = DDPF_RGB, d->ddpfPixelFormat.dwRGBBitCount = 16;
+        d->ddpfPixelFormat.dwRBitMask = 0xF800, d->ddpfPixelFormat.dwGBitMask = 0x07E0, d->ddpfPixelFormat.dwBBitMask = 0x001F;
+        d->ddpfPixelFormat.dwRGBAlphaBitMask = 0;
+    }
+    return hr;
+}
+static HRESULT WINAPI h_rdm(void* dd) { return g_fullscreen ? DD_OK : CALL(K_RDM, dd0_t, dd); }
+static HRESULT WINAPI h_tcl(void* dd) {   /* in front or not, the window is the game's screen */
+    HRESULT hr = CALL(K_TCL, dd0_t, dd);
+    if (hr < 0) lg("TestCooperativeLevel failed: answered DD_OK");
+    return DD_OK;
+}
+static void hook_dd(void* dd, int v4) {
+    hook(K_SCL, dd, 20, (void*)h_scl);
+    hook(K_GDM, dd, 12, (void*)h_gdm);
+    hook(K_RDM, dd, 19, (void*)h_rdm);
+    if (v4) hook(K_SDM4, dd, 21, (void*)h_sdm4), hook(K_TCL, dd, 26, (void*)h_tcl);
+    else hook(K_SDM1, dd, 21, (void*)h_sdm1);
+}
+
 static HRESULT ddqi(int k, void* self, REFIID r, void** out) {
     HRESULT hr = k ? CALL(K_DDQI4, ddqi_t, self, r, out) : CALL(K_DDQI1, ddqi_t, self, r, out);
     if (g_d3d6.log || getenv("D3D6_LOG"))
@@ -950,6 +1194,7 @@ static HRESULT ddqi(int k, void* self, REFIID r, void** out) {
     if (!memcmp(r, &IID_IDirectDraw4, sizeof(GUID))) {
         hook(K_DDQI4, *out, 0, (void*)d3d6_ddqi4);
         hook(K_CS4, *out, 6, (void*)h_cs4);
+        if (g_d3d6.windowed && g_d3d6.gpu) hook_dd(*out, 1);
     } else if (g_d3d6.gpu && !memcmp(r, &IID_IDirect3D3, sizeof(GUID))) {
         make_vtables();
         g_d3d.real = (IDirect3D3*)*out;   /* kept: the devices, their caps, the z formats */
@@ -966,8 +1211,10 @@ void d3d6_attach(void* ddraw) {
     if (!dd) return;
     if (getenv("D3D6_LOG")) g_d3d6.log = 1;
     if (getenv("D3D6_STAGES")) g_d3d6.stages = atoi(getenv("D3D6_STAGES"));
+    if (getenv("D3D6_TRACE")) g_trace_at = atol(getenv("D3D6_TRACE"));
     hook(K_DDQI1, dd, 0, (void*)d3d6_ddqi1);
     if (g_d3d6.force16) hook(K_EDM, dd, 8, (void*)h_edm);
+    if (g_d3d6.windowed && g_d3d6.gpu) hook_dd(dd, 0);
     /* a palette's vtable, for SetEntries: made once here and let go */
     PALETTEENTRY e[256];
     IDirectDrawPalette* p = NULL;

@@ -74,7 +74,7 @@ vertex); culling; and a second texture stage over the first (`op2` .. `uv2`: Dir
 `D3DTOP_` SELECTARG1 to BLENDCURRENTALPHA on `D3DTA_` DIFFUSE, CURRENT, TEXTURE and SPECULAR with
 the complement and alpha-replicate modifiers, the stage's own filter and addressing, and its own
 coordinates or the first set). The target's alpha stays 1: a 16-bit target of the day had none, so
-`DESTALPHA` was 1. Lines and points are not drawn yet (no title has needed them).
+`DESTALPHA` was 1. Lines and points are d3d6's: each a quad one pixel wide (a point a pixel square), not culled.
 
 **Textures** are made from the game's surface (8 bits with a palette, 16 or 32 with masks), each
 channel to 0..255 by its mask as the software rasterizers did (16 bits through a 64K-entry table
@@ -149,6 +149,29 @@ the function it found first, which ends a chain that would call itself.
 | `IDirectDrawSurface4` QueryInterface | which surface an `IDirect3DTexture2` is |
 | `IDirectDrawSurface4` Blt, BltFast, GetDC, Lock | 2D into the back buffer; a new version of a texture; a blit of the back buffer to the primary is the present |
 | `IDirectDrawPalette` SetEntries | 8-bit textures made again |
+| `IDirectDraw`, `IDirectDraw4` SetCooperativeLevel, SetDisplayMode, GetDisplayMode, RestoreDisplayMode, TestCooperativeLevel | `windowed`: a full-screen game stays in its window (below) |
+| `IDirectDrawSurface4` Flip, GetAttachedSurface, Unlock | `windowed`: the flip chain's back buffer is d3d6's, Flip is the present |
+
+**Full screen in a window** (`g_d3d6.windowed`, on by default). A game of the day takes the
+screen: exclusive cooperative level, `SetDisplayMode(640, 480, 16)`, a primary with a back buffer
+it flips. Today that changes the desktop's mode (on a VM or over RDP, one it may not have), and a
+flip chain lives in video memory, where there is no Direct3D 6 HAL any more. Windowed, d3d6 keeps
+the game in its window instead: the exclusive level is asked for as the normal one, the display
+mode is only remembered (and `GetDisplayMode` answers it, 16-bit 5-6-5), and the flip chain is the
+primary alone and a back buffer of the mode's size in system memory, which the primary's
+`GetAttachedSurface` hands out and its `Flip` presents through gpu3d, in the window the game gave
+`SetCooperativeLevel`. `TestCooperativeLevel` says yes whether the window is in front or not. The
+Zipper GameZ games (Crimson Skies, MechWarrior 3, Recoil) are the pilots.
+
+What else a GameZ game needed, windowed: the primary is a sysmem surface too (GameZ locks it at
+init; a real primary is lost and the game loops on `Restore`), and a `Lock`/`Unlock`, `Blt` or
+`BltFast` to it presents it; a z-buffer asked for in video memory is made in system memory (it
+would not attach to the sysmem back buffer); a `Blt` with `DDBLT_DEPTHFILL` (GameZ's only depth
+clear, `dwFillDepth` 0, as its depth test is reversed) is also a `gpu3d_clear` of the depth; and
+when Windows lists no device with HAL caps (GameZ skips the RGB one as "not hardware"), d3d6
+lists a "Direct3D HAL" of its own with the RGB device's caps, whose z formats are the RGB
+device's. `D3D6_TRACE=N` prints every call of frames N to N+2, one line each: the order a game
+draws a frame in.
 
 `IDirect3D3` wraps the real one, so the devices the game enumerates and their caps are Windows'
 (the RGB device's), and a real RGB device is made once to list its texture formats: the game takes
@@ -161,7 +184,7 @@ ops and arguments, its coordinate set; `gpu3d_state.op2` .. `uv2`); table fog be
 from w.
 Textures stay the game's real surfaces and are uploaded when a lock, blit or palette changed them.
 What d3d6 does not answer logs once (`D3D6_LOG=1`) and fails: execute buffers, lights, vertex
-buffers, untransformed vertices, stage 2 and later, lines and points. Which stages a game uses
+buffers, untransformed vertices, stage 2 and later. Which stages a game uses
 follows the RGB device's caps and `ValidateDevice` (one pass here; `g_d3d6.stages = 1` or
 `D3D6_STAGES=1` fails a second stage, for the game's one-stage paths): Shogo (LithTech 1) lightmaps
 in two passes with blending, KISS Psycho Circus (LithTech 2) in one, with the lightmap on stage 1.
