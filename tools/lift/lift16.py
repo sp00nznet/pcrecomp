@@ -264,6 +264,21 @@ class Lifter:
         if target <= inst.address:
             self._emit('RECOMP_TICK(cpu);')
 
+    def _smc_short_jmp(self, inst):
+        """Instruction starts a `jmp short` can reach when the program patches
+        its displacement (the byte after EB is in `smc_imm`), else None.
+        Unrolled blitters patch it with the width of the next span, so the
+        jump lands part-way into the run: a DOS game's sprite drawer stores
+        a byte from a per-width table into `cs:` before each row."""
+        smc = getattr(self, 'smc_imm', None)
+        op1 = inst.op1
+        if not (smc and _CODE_SEG is not None and inst.mnemonic == 'jmp' and op1
+                and op1.type == OpType.REL8 and inst.raw[:1] == b'\xEB'
+                and inst.offset + 1 in smc):
+            return None
+        nxt = inst.address + inst.length
+        return sorted(a for a in self.valid_addrs if -128 <= a - nxt <= 127)
+
     def lift_instruction(self, inst: Instruction, func_start: int):
         """Lift a single instruction to C code."""
         m = inst.mnemonic
@@ -744,7 +759,26 @@ class Lifter:
         # ─── Control flow ───
 
         elif m == 'jmp':
-            if op1 and op1.type in (OpType.REL8, OpType.REL16):
+            reach = self._smc_short_jmp(inst)
+            if reach is not None:
+                # The target is read from memory at run time. Every
+                # instruction start in a short jump's reach is a case (the
+                # first pass made each a label); any other target leaves
+                # through the dispatcher, which reports it if it is unlifted.
+                seg16 = int(_CODE_SEG, 16) * 16
+                nxt = inst.address + inst.length
+                self._emit('{ uint16_t _t = (uint16_t)(0x%04X + (int8_t)mem_read8(cpu, %s, 0x%04X));'
+                           % ((func_start + nxt - seg16) & 0xFFFF, _cseg(),
+                              (inst.offset + 1 - seg16) & 0xFFFF), orig)
+                self._emit('  switch (_t) {')
+                for _rel in reach:
+                    tick = 'RECOMP_TICK(cpu); ' if _rel <= inst.address else ''
+                    self._emit('    case 0x%04X: %sgoto %s;'
+                               % ((func_start + _rel - seg16) & 0xFFFF, tick,
+                                  _label(_rel, self.func_name)))
+                self._emit('    default: recomp_dispatch(cpu, ' + _cseg() + ', _t); return;')
+                self._emit('  } }')
+            elif op1 and op1.type in (OpType.REL8, OpType.REL16):
                 target = op1.disp
                 if target in self.valid_addrs:
                     self.labels_needed.add(target)
@@ -1604,6 +1638,7 @@ class Lifter:
                     target = inst.op1.disp
                     if target in self.valid_addrs:
                         self.labels_needed.add(target)
+                self.labels_needed.update(self._smc_short_jmp(inst) or ())
 
         # A call made by hand: `push cs / push label / [push args] / jmp X`,
         # or `push label / jmp X` for a near one. The driver names each such
