@@ -932,6 +932,10 @@ From #6. Found running SimCity 2000
 
 ### Changed
 
+- `runtime/win32hle/build_selftests.sh` compiles the layer once, in parallel, and links each
+  selftest against it, instead of compiling all of it again for each of the 18 tests. A full run
+  went from 315 to 14 seconds (gcc, 8 cores). The objects go in a folder of the run's own, so two
+  runs at once do not share them.
 - win32hle: a thread handing the machine over (`hle_yield`, `hle_block_end`)
   sleeps on a condition variable the taker signals, for at most 2 ms, instead
   of spinning on `sched_yield` (the browser keeps its spin). Theme Park World
@@ -1037,6 +1041,14 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 - win32hle screen (macOS): full screen is a borderless window over the whole display, not a Space
   of its own. In a Space macOS slides the menu bar in at the top edge and the Dock at the bottom
   whenever the pointer reaches them, which is where a strategy game scrolls its map (Red Alert 2; #249, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
+- `runtime/win32hle/build_selftests.sh` finds the 32-bit SDL2 and SDL2_ttf on any Linux: it
+  read pkg-config files from Debian's `/usr/lib/i386-linux-gnu/pkgconfig` only, so on Fedora
+  every selftest failed to link, and where 32-bit files were missing pkg-config quietly gave the
+  64-bit ones. It now reads the `.pc` files beside the 32-bit `libSDL2.so` and `libSDL2_ttf.so`
+  the compiler would link (`-print-file-name`, on gcc and clang), searches only there, and stops
+  with one message naming what is missing. `HLE_PKG_CONFIG_LIBDIR` replaces the search. With
+  pkgconf it reads SDL2_ttf's own flags only, so the 32-bit freetype, harfbuzz and their
+  dependencies need no development packages.
 - native32: guest setjmp/longjmp imported from msvcrt. drive32 gives each call to
   `_setjmp3`/`_setjmp` (direct or through a `jmp [IAT]` thunk) a landing pad after it, and
   native32's shims save and restore the guest's registers and resume the body that owns the saved
