@@ -143,13 +143,14 @@ the function it found first, which ends a chain that would call itself.
 
 | Patched | What it does |
 |---|---|
-| `IDirectDraw`, `IDirectDraw4` QueryInterface | `IDirect3D3` is d3d6's |
-| `IDirectDraw4` CreateSurface | a surface made without a pixel format, the primary aside, is 5-6-5 (`force16`): windowed, it would take the desktop's 32 bits, which the games of the day could not draw; the primary is noted |
+| `IDirectDraw`, `IDirectDraw2`, `IDirectDraw4` QueryInterface | `IDirect3D3` is d3d6's, and `IDirect3D2` (DirectX 5) |
+| `IDirectDraw2`, `IDirectDraw4` CreateSurface | a surface made without a pixel format, the primary aside, is 5-6-5 (`force16`): windowed, it would take the desktop's 32 bits, which the games of the day could not draw; the primary is noted |
 | `IDirectDraw` EnumDisplayModes | each mode also as 16-bit, and `mode_w` x `mode_h`: a game that takes a windowed size only from the list (LithTech) can draw at any |
-| `IDirectDrawSurface4` QueryInterface | which surface an `IDirect3DTexture2` is |
+| `IDirectDrawSurface4` QueryInterface | which surface an `IDirect3DTexture2` is; for a DirectX 5 game, the `IDirectDrawSurface` to `3` it keeps |
+| `IDirect3DTexture2` GetHandle, Load | for a DirectX 5 game: a handle d3d6's device knows; a new version of the texture |
 | `IDirectDrawSurface4` Blt, BltFast, GetDC, Lock | 2D into the back buffer; a new version of a texture; a blit of the back buffer to the primary is the present |
 | `IDirectDrawPalette` SetEntries | 8-bit textures made again |
-| `IDirectDraw`, `IDirectDraw4` SetCooperativeLevel, SetDisplayMode, GetDisplayMode, RestoreDisplayMode, TestCooperativeLevel | `windowed`: a full-screen game stays in its window (below) |
+| `IDirectDraw`, `IDirectDraw2`, `IDirectDraw4` SetCooperativeLevel, SetDisplayMode, GetDisplayMode, RestoreDisplayMode, TestCooperativeLevel (4) | `windowed`: a full-screen game stays in its window (below) |
 | `IDirectDrawSurface4` Flip, GetAttachedSurface, Unlock | `windowed`: the flip chain's back buffer is d3d6's, Flip is the present |
 
 **Full screen in a window** (`g_d3d6.windowed`, on by default). A game of the day takes the
@@ -193,6 +194,18 @@ d3d6 (KISS did it before it asked for `IDirect3D3`): with empty caps it saw no b
 no lightmaps at all. `D3D6_LOG=1` also prints the devices, the caps a game asked for and each new
 combination of draw state once (its vertex format, both stages, blending and depth): the census a
 title starts from.
+
+**DirectX 5** (Recoil, on GameZ before MechWarrior 3). The game asks `IDirectDraw` for
+`IDirectDraw2` and that for `IDirect3D2`, makes its surfaces with a `DDSURFACEDESC` and keeps their
+`IDirectDrawSurface3`. `IDirectDraw2` takes the same hooks (its CreateSurface is `IDirectDraw4`'s: a
+`DDSURFACEDESC` is the start of a `DDSURFACEDESC2`, and the surfaces d3d6 makes for it are as long),
+and a surface the game asks for an `IDirectDrawSurface` 1 to 3 takes the surface hooks (the slots
+d3d6 hooks are the same), the primary, back buffer and target following it. `IDirect3D2` is
+`IDirect3D3`'s first slots over the real one; its `CreateDevice` makes d3d6's device with an
+`IDirect3DDevice2` vtable: `DrawPrimitive` with a `D3DVERTEXTYPE`, textures by handle
+(`IDirect3DTexture2::GetHandle` on d3d6's device, then `D3DRENDERSTATE_TEXTUREHANDLE`), the formats
+enumerated as `DDSURFACEDESC`s, and `TEXTUREMAPBLEND` `MODULATE` to start with, DirectX 5's default.
+`SwapTextureHandles` is not answered.
 
 The 2D: the game's blits and locks go into its real back buffer. When it next draws 3D, d3d6 puts
 the back buffer in as a layer (`gpu3d_overlay`) and fills it with the key, so the 2D lands where it
