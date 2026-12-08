@@ -39,6 +39,12 @@ versions follow [SemVer](https://semver.org/).
   window (a game's 800x600 menu centred on a larger screen). The whole picture is drawn, larger,
   its rest past the window's edges, so the mouse maps through the same rectangle as ever and clicks
   land where they did; the held mouse's rectangle is clipped to the window (#251, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
+- `lift16`: a `jmp short` whose displacement the program patches (its byte is in `smc_imm`) reads
+  that byte at run time and goes to whichever instruction start in its reach (-128 to +127) it
+  names. Unrolled blitters patch the jump with the width of the next span to land part-way into
+  the run, and the lift froze it at the placeholder. Found in a DOS game whose
+  sprite drawer stores a per-width byte into `cs:` before each row: every sprite was drawn 4 words
+  wide over its neighbours. Opt-in like the rest of `smc_imm`.
 - `lift64_cpu`: `sqrtpd`, `roundss`/`roundsd` (SSE4.1: the imm8 mode, or MXCSR.RC with bit 2) and
   `tzcnt` (BMI1: the operand width for a zero source, CF/ZF as defined) are lifted instead of
   left as `RECOMP_TODO` (#243). Found in Project Zomboid's server DLLs (PZBullet64 has 181
