@@ -211,7 +211,7 @@ static struct {
     int gw, gh;
     float wide;
     RECT pic, r3d;
-    int began;
+    int began, last_began;
     float xform[4];
     /* reading the picture back */
     ID3D11Texture2D* stage;
@@ -939,6 +939,7 @@ void gpu3d_present(const gpu3d_image* over, int key) {
                 Sleep(0);
         }
     }
+    G.last_began = G.began;
     G.began = 0;
     {   /* a lost device draws nothing from then on: say so, once */
         static long presents;
@@ -947,6 +948,11 @@ void gpu3d_present(const gpu3d_image* over, int key) {
         if (!told && ++presents % 30 == 0 && FAILED(r = ID3D11Device_GetDeviceRemovedReason(G.dev)))
             told = 1, fprintf(stderr, "[gpu3d] the device was lost (0x%08lX) by present %ld\n", (unsigned long)r, presents);
     }
+}
+
+void gpu3d_present_again(const gpu3d_image* over, int key) {
+    G.began = G.last_began;   /* the 3D target holds it until the next frame's begins */
+    gpu3d_present(over, key);
 }
 
 /* Offscreen the picture stays in G.bb until the next present: read it now.

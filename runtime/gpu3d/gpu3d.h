@@ -122,6 +122,9 @@ void gpu3d_overlay(const gpu3d_image* img, int key);
 /* The picture: the frame's 3D, if it began, and `over` scaled over it, its
  * pixels of value `key` holes (-1: none). Then shown, or kept offscreen. */
 void gpu3d_present(const gpu3d_image* over, int key);
+/* The last frame's 3D again, `over` over it (keyed as above): a game that
+ * draws on its front buffer between flips (a movie in a rectangle). */
+void gpu3d_present_again(const gpu3d_image* over, int key);
 
 /* A point in the client area -> the game's coordinates; 0 if it is outside
  * the picture (then held to its edge). */
