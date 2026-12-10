@@ -353,6 +353,9 @@ void hle_audio_stream_push(int id, const int16_t *pcm, int frames);
 int  hle_audio_stream_queued(int id);                 /* frames pushed and not yet played */
 void hle_audio_stream_gain(int id, float gain);
 void hle_audio_stream_close(int id);
+/* The mix as it goes out: 16-bit stereo blocks at rate, from the audio
+ * thread (dsound.c). NULL (the default) for none. */
+extern void (*hle_audio_tap)(const int16_t *stereo, int frames, int rate);
 int  hle_file_fd(uint32_t handle);                    /* a file HANDLE's descriptor, or -1 */
 extern const win32hle_shim win32hle_mss[];            /* Miles: file helpers, an MP3 ASI codec on ffmpeg (mss.c) */
 extern const win32hle_shim win32hle_bink[];           /* binkw32 on ffmpeg (bink.c; stubs without HLE_WITH_FFMPEG) */
