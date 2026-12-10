@@ -657,10 +657,12 @@ static void put(dc_t *d, int x, int y, uint32_t v) {
     uint8_t *p = d->px + (ptrdiff_t)y * d->pitch + (size_t)x * (size_t)(d->bpp / 8);
     if (d->bpp == 16) *(uint16_t *)p = (uint16_t)v;
     else if (d->bpp == 32) *(uint32_t *)p = v;
+    else if (d->bpp == 24) p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8), p[2] = (uint8_t)(v >> 16);   /* B, G, R */
     else if (d->bpp == 8) *p = (uint8_t)v;
 }
 static uint32_t get(dc_t *d, int x, int y) {
     const uint8_t *p = d->px + (ptrdiff_t)y * d->pitch + (size_t)x * (size_t)(d->bpp / 8);
+    if (d->bpp == 24) return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16;
     return d->bpp == 16 ? *(const uint16_t *)p : d->bpp == 8 ? *p : *(const uint32_t *)p;
 }
 /* A pixel as 0x00RRGGBB, and back: what a blit between depths goes through. */
@@ -754,7 +756,7 @@ static uint8_t *text_ink(const font_t *f, TTF_Font *t, const char *buf, int n, i
 static void g_TextOutA(void) {                           /* (hdc, x, y, text, n) */
     dc_t *d = DC(A32(0));
     int n = (int)A32(4);
-    if (!d || !d->px || n <= 0 || (d->bpp != 16 && d->bpp != 32)) RET(1, 5);
+    if (!d || !d->px || n <= 0 || (d->bpp != 16 && d->bpp != 24 && d->bpp != 32)) RET(1, 5);
     font_t *f = FONT(d->font);
     TTF_Font *t = ttf_of(f);
     if (!t) RET(1, 5);

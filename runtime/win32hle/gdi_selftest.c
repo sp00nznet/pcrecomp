@@ -115,6 +115,37 @@ int main(void) {
         }
     }
 
+    /* a 24bpp DIB section: three bytes a pixel, blue first; text drawn into
+     * it (W3D renders its fonts so, a glyph at a time, and reads them back) */
+    {
+        uint8_t *bi = (uint8_t *)hle_alloc(40);
+        bi[0] = 40, bi[4] = 32, bi[12] = 1, bi[14] = 24;
+        ((int32_t *)bi)[2] = -32;                              /* top-down, 32x32 */
+        uint32_t *pv = (uint32_t *)hle_alloc(4);
+        uint32_t d24 = call("CreateDIBSection", 6, (uint32_t[]){ 0, A(bi), 0, A(pv), 0, 0 });
+        uint32_t dc = call("CreateCompatibleDC", 1, (uint32_t[]){ 0 });
+        call("SelectObject", 2, (uint32_t[]){ dc, d24 });
+        uint8_t *p24 = (uint8_t *)hle_ptr(*pv);
+        call("SetPixel", 4, (uint32_t[]){ dc, 1, 1, 0x00332211u });   /* RGB(0x11, 0x22, 0x33) */
+        ok("24bpp SetPixel: B, G, R at 3 bytes a pixel", p24[96 + 3] == 0x33 && p24[96 + 4] == 0x22 && p24[96 + 5] == 0x11);
+        memset(p24, 0, 96 * 32);
+        uint32_t fa = hle_scratch_copy("Arial", 6);
+        uint32_t f = call("CreateFontA", 14, (uint32_t[]){ (uint32_t)-20, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, fa });
+        call("SelectObject", 2, (uint32_t[]){ dc, f });
+        call("SetBkColor", 2, (uint32_t[]){ dc, 0 });
+        call("SetTextColor", 2, (uint32_t[]){ dc, 0x00FFFFFFu });
+        uint32_t *sz = (uint32_t *)hle_alloc(8);
+        call("GetTextExtentPoint32A", 4, (uint32_t[]){ dc, hle_scratch_copy("W", 2), 1, A(sz) });
+        if (sz[0] > 0) {
+            call("TextOutA", 5, (uint32_t[]){ dc, 0, 0, hle_scratch_copy("W", 2), 1 });
+            int lit = 0;
+            for (int i = 0; i < 96 * 32; i += 3) lit += p24[i] != 0;
+            ok("24bpp TextOutA draws", lit > 10);
+        } else {
+            printf("(no TrueType font: 24bpp text not checked)\n");
+        }
+    }
+
     printf("%s: %d failure(s)\n", fails ? "FAIL" : "ok", fails);
     return fails != 0;
 }
