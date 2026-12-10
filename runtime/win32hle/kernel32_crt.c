@@ -479,7 +479,11 @@ static void k_GetComputerNameA(void) { if (A32(1) && MEM32(A32(1)) > 5) { strcpy
 static void k_SetUnhandledExceptionFilter(void) { RET(0, 1); }
 static void k_UnhandledExceptionFilter(void)    { RET(0, 1); }  /* EXCEPTION_CONTINUE_SEARCH */
 static void k_RtlUnwind(void)      { RETV(4); }                 /* no guest SEH unwinding yet */
-static void k_RaiseException(void) {
+static void k_RaiseException(void) {     /* (code, flags, n, arguments) */
+    /* MSVC's SetThreadName: 0x406D1388, raised for a debugger to see and
+     * caught at once by the raiser's own __except. With no debugger there is
+     * nothing to name, and the raiser carries on: so here too. */
+    if (A32(0) == 0x406D1388u) RETV(4);
     fprintf(stderr, "[win32hle] RaiseException(0x%08X) from guest 0x%08X: guest exceptions are not handled\n",
             A32(0), g_cur_func);
     hle_exit(3);
