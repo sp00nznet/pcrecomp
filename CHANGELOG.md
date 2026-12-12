@@ -932,6 +932,11 @@ From #6. Found running SimCity 2000
 
 ### Changed
 
+- `runtime/gpu3d` (#269): of a 16-bit 2D over a 3D, only the rows that are not all key, or were not last
+  time, are converted and uploaded. Under a HUD the back buffer is the key nearly everywhere, and all
+  of it went up every frame. KISS Psycho Circus's first level at 1920x1080: 12.4 to 3.2 ms a frame in
+  d3d6, 41 to 58 frames a second (the game's own cap is 60). Other 2D takes the same path as before.
+  `gpu3d_selftest` has 36 checks.
 - win32hle: a thread handing the machine over (`hle_yield`, `hle_block_end`)
   sleeps on a condition variable the taker signals, for at most 2 ms, instead
   of spinning on `sched_yield` (the browser keeps its spin). Theme Park World

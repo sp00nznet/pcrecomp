@@ -203,6 +203,8 @@ static struct {
     int w2d[2], h2d[2];
     uint32_t* px;
     size_t px_n;
+    uint8_t* hole[2];   /* a layer's rows that are all holes in its texture (upload_rows) */
+    int hole_n[2];      /* how many rows that is known for; 0: nothing */
     /* the 3D target */
     ID3D11Texture2D *t3d, *t3d_res, *t3d_z;
     ID3D11RenderTargetView* rtv3d;
@@ -518,34 +520,39 @@ static uint32_t chan(uint32_t v, uint32_t m) {
     return ((v & m) >> s) * 255u / (m >> s);
 }
 
+/* Room for n pixels in G.px. */
+static int px_room(size_t n) {
+    if (n > G.px_n) { free(G.px); G.px = (uint32_t*)malloc(n * 4); G.px_n = G.px ? n : 0; }
+    return G.px != NULL;
+}
+
+/* 16 bits: every value's color from a table, made again when the masks
+ * change (a channel by its mask was a loop and a divide a channel, ~30 ms
+ * a frame for a 1920x1080 back buffer). */
+static const uint32_t* lut16(const gpu3d_image* img, uint32_t am) {
+    static uint32_t lut[65536], masks[4];
+    static int made;
+    if (!made || masks[0] != img->rmask || masks[1] != img->gmask || masks[2] != img->bmask || masks[3] != am) {
+        for (uint32_t v = 0; v < 65536; v++)
+            lut[v] = (am ? chan(v, am) : 255) << 24 | chan(v, img->rmask) << 16 | chan(v, img->gmask) << 8 |
+                     chan(v, img->bmask);
+        masks[0] = img->rmask, masks[1] = img->gmask, masks[2] = img->bmask, masks[3] = am;
+        made = 1;
+    }
+    return lut;
+}
+
 /* img -> BGRA8 (0xAARRGGBB) in G.px, each channel to 0..255 by its mask as
  * the software rasterizers did. A pixel of value key, or a keyed one, becomes
  * `keyed` (a hole, or black). */
 static uint32_t* convert(const gpu3d_image* img, int key, uint32_t keyed, int* alpha) {
-    size_t n = (size_t)img->w * img->h;
-    if (n > G.px_n) { free(G.px); G.px = (uint32_t*)malloc(n * 4); G.px_n = G.px ? n : 0; }
-    if (!G.px) return NULL;
+    if (!px_room((size_t)img->w * img->h)) return NULL;
     uint32_t pal[256];
     int bpp = img->bpp, bp = bpp / 8;
     if (bpp == 8)
         for (int i = 0; i < 256; i++) pal[i] = 0xFF000000u | (img->pal ? img->pal[i] & 0xFFFFFFu : (uint32_t)i * 0x010101u);
     *alpha = bpp != 8 && img->amask;
-    /* 16 bits: every value's color from a table, made again when the masks
-     * change (a channel by its mask was a loop and a divide a channel, ~30 ms
-     * a frame for a 1920x1080 back buffer). */
-    static uint32_t lut16[65536], lut_masks[4];
-    static int lut_made;
-    if (bpp == 16) {
-        uint32_t am = *alpha ? img->amask : 0;
-        if (!lut_made || lut_masks[0] != img->rmask || lut_masks[1] != img->gmask || lut_masks[2] != img->bmask ||
-            lut_masks[3] != am) {
-            for (uint32_t v = 0; v < 65536; v++)
-                lut16[v] = (am ? chan(v, am) : 255) << 24 | chan(v, img->rmask) << 16 | chan(v, img->gmask) << 8 |
-                           chan(v, img->bmask);
-            lut_masks[0] = img->rmask, lut_masks[1] = img->gmask, lut_masks[2] = img->bmask, lut_masks[3] = am;
-            lut_made = 1;
-        }
-    }
+    const uint32_t* lut = bpp == 16 ? lut16(img, *alpha ? img->amask : 0) : NULL;
     for (int y = 0; y < img->h; y++) {
         const uint8_t* row = (const uint8_t*)img->bits + (size_t)y * img->pitch;
         uint32_t* out = G.px + (size_t)y * img->w;
@@ -556,7 +563,7 @@ static uint32_t* convert(const gpu3d_image* img, int key, uint32_t keyed, int* a
                 continue;
             }
             if (bpp == 8) c = pal[v];
-            else if (bpp == 16) c = lut16[v];
+            else if (bpp == 16) c = lut[v];
             else c = (*alpha ? chan(v, img->amask) : 255) << 24 | chan(v, img->rmask) << 16 | chan(v, img->gmask) << 8 |
                      chan(v, img->bmask);
             out[x] = c;
@@ -619,11 +626,57 @@ void gpu3d_texture_free(gpu3d_tex** pt) {
     *pt = NULL;
 }
 
+static int all_key(const uint16_t* p, int n, uint16_t key) {
+    int x = 0;
+    for (; x + 32 <= n; x += 32) {   /* 32 at a time, no branch inside: the compiler's SIMD */
+        unsigned d = 0;
+        for (int i = 0; i < 32; i++) d |= (unsigned)(p[x + i] ^ key);
+        if (d) return 0;
+    }
+    for (; x < n; x++) if (p[x] != key) return 0;
+    return 1;
+}
+
+/* A 16-bit layer by its rows. Under a 3D game's HUD the back buffer is the key
+ * nearly everywhere, and converting and uploading all of it was most of the
+ * present (about 9 ms a frame at 1920x1080). A row that is all holes, and was
+ * when it last went up, stays as it is in the texture; the others go up in
+ * runs. `keyed` is always 0 here: an opaque layer (the under
+ * one's black holes) takes the whole path. */
+static int upload_rows(int k, const gpu3d_image* img, int key) {
+    if (G.hole_n[k] != img->h) {
+        uint8_t* h = (uint8_t*)realloc(G.hole[k], img->h);
+        if (!h) return 0;
+        G.hole[k] = h, G.hole_n[k] = img->h;
+        memset(h, 0, img->h);
+    }
+    if (!px_room((size_t)img->w * img->h)) return 0;
+    const uint32_t* lut = lut16(img, 0);
+    int from = -1;   /* the run's first row */
+    for (int y = 0; y <= img->h; y++) {
+        int send = 0;
+        if (y < img->h) {
+            const uint16_t* row = (const uint16_t*)((const uint8_t*)img->bits + (size_t)y * img->pitch);
+            uint8_t hole = (uint8_t)all_key(row, img->w, (uint16_t)key);
+            send = !hole || !G.hole[k][y];
+            G.hole[k][y] = hole;
+            uint32_t* out = G.px + (size_t)y * img->w;
+            if (send) for (int x = 0; x < img->w; x++) out[x] = row[x] == key ? 0 : lut[row[x]];
+        }
+        if (send && from < 0) from = y;
+        if (!send && from >= 0) {
+            D3D11_BOX b = { 0, (UINT)from, 0, (UINT)img->w, (UINT)y, 1 };
+            ID3D11DeviceContext_UpdateSubresource(G.ctx, (ID3D11Resource*)G.t2d[k], 0, &b,
+                                                  G.px + (size_t)from * img->w, img->w * 4, 0);
+            from = -1;
+        }
+    }
+    return 1;
+}
+
 /* The 2D into layer k (0 over, 1 under): premultiplied, holes (0,0,0,0). */
 static int upload_2d(int k, const gpu3d_image* img, int key, uint32_t keyed) {
     int alpha;
-    uint32_t* px = convert(img, key, keyed, &alpha);
-    if (!px) return 0;
     if (!G.t2d[k] || G.w2d[k] != img->w || G.h2d[k] != img->h) {
         RELEASE(G.s2d[k], ID3D11ShaderResourceView);
         RELEASE(G.t2d[k], ID3D11Texture2D);
@@ -632,7 +685,12 @@ static int upload_2d(int k, const gpu3d_image* img, int key, uint32_t keyed) {
         if (FAILED(ID3D11Device_CreateTexture2D(G.dev, &td, NULL, &G.t2d[k]))) return 0;
         ID3D11Device_CreateShaderResourceView(G.dev, (ID3D11Resource*)G.t2d[k], NULL, &G.s2d[k]);
         G.w2d[k] = img->w, G.h2d[k] = img->h;
+        G.hole_n[k] = 0;
     }
+    if (img->bpp == 16 && key >= 0 && !keyed && !img->keyed && !img->amask && upload_rows(k, img, key)) return 1;
+    G.hole_n[k] = 0;   /* all of it changes */
+    uint32_t* px = convert(img, key, keyed, &alpha);
+    if (!px) return 0;
     if (alpha)   /* a 2D with its own alpha: premultiplied, as the holes are */
         for (size_t i = 0, n = (size_t)img->w * img->h; i < n; i++) {
             uint32_t c = px[i], a = c >> 24;
