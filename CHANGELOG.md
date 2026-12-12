@@ -930,6 +930,10 @@ From #6. Found running SimCity 2000
   local target of a body's indirect jumps, only those get labels and switch
   cases, so a function with a `switch` optimizes (default unchanged).
 
+- Win16, for CivNet 1.0.2 (a later, four-language build): `GetTextFace`, whose missing answer made it say "unable to
+  load its fonts" and quit, and `lstrcmp`, `CopyRect`, `IsCharAlphaNumeric` and `GetScrollRange`, which
+  it also imports; the purge of `WNetGetCaps`, without which `ne_link` refuses its lift.
+
 ### Changed
 
 - win32hle: a thread handing the machine over (`hle_yield`, `hle_block_end`)

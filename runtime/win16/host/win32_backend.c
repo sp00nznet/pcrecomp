@@ -856,6 +856,25 @@ void GDI_GETTEXTEXTENTPOINT(CPU *cpu) {
     b_ret(cpu, 12);
 }
 
+/* GetTextFace(hdc@6, nCount@4, lpFacename@0/2) -> characters copied. A later
+ * CIVNET.EXE selects its font and asks for the face back: unanswered, it says
+ * "CivNet was unable to load its fonts correctly" and quits. */
+void GDI_GETTEXTFACE(CPU *cpu) {
+    uint16_t g = b_a16(cpu, 6), o = b_a16(cpu, 0), s = b_a16(cpu, 2);
+    int max = (int16_t)b_a16(cpu, 4), n = 0;
+    extern HDC wing_state_dc(CPU *, uint16_t);
+    HDC dc = wing_is_dc(g) ? wing_state_dc(cpu, g) : get_hdc(g);
+    char face[LF_FACESIZE * 2] = "";
+    if (dc) GetTextFaceA(dc, sizeof face, face);
+    if (getenv("RECOMP_LOG_TEXT")) fprintf(stderr, "[face] \"%s\"\n", face);
+    if (s && max > 0) {
+        while (n < max - 1 && face[n]) { mem_write8(cpu, s, (uint16_t)(o + n), (uint8_t)face[n]); n++; }
+        mem_write8(cpu, s, (uint16_t)(o + n), 0);
+    }
+    cpu->ax = (uint16_t)n;
+    b_ret(cpu, 8);
+}
+
 void GDI_GETTEXTEXTENT(CPU *cpu) {
     uint16_t g  = b_a16(cpu, 6);
     uint16_t so = b_a16(cpu, 2), ss = b_a16(cpu, 4);
@@ -2659,6 +2678,11 @@ void USER_MODIFYMENU(CPU *cpu) {                /* (hmenu@10, pos@8, flags@6, id
 void USER_GETSCROLLPOS(CPU *cpu)    { cpu->ax = 0; b_ret(cpu, 4); }
 void USER_SETSCROLLPOS(CPU *cpu)    { cpu->ax = 0; b_ret(cpu, 8); }
 void USER_SETSCROLLRANGE(CPU *cpu)  { b_ret(cpu, 10); }
+void USER_GETSCROLLRANGE(CPU *cpu) {           /* (hwnd@10, bar@8, lpMin@4/6, lpMax@0/2): never set, 0..0 */
+    if (b_a16(cpu, 6)) mem_write16(cpu, b_a16(cpu, 6), b_a16(cpu, 4), 0);
+    if (b_a16(cpu, 2)) mem_write16(cpu, b_a16(cpu, 2), b_a16(cpu, 0), 0);
+    b_ret(cpu, 12);
+}
 void USER_ENABLESCROLLBAR(CPU *cpu) { cpu->ax = 1; b_ret(cpu, 6); }
 
 void USER_UNREGISTERCLASS(CPU *cpu) { cpu->ax = 1; b_ret(cpu, 6); }
@@ -2940,6 +2964,12 @@ void USER_PTINRECT(CPU *cpu) {                 /* (lpRect@4/6, POINT x@0 y@2) */
     RECT r = rd_rect(cpu, b_a16(cpu, 6), b_a16(cpu, 4));
     POINT p = { (int16_t)b_a16(cpu, 0), (int16_t)b_a16(cpu, 2) };
     cpu->ax = (uint16_t)PtInRect(&r, p);
+    b_ret(cpu, 8);
+}
+void USER_COPYRECT(CPU *cpu) {                 /* (lprcDst@4/6, lprcSrc@0/2) */
+    RECT r = rd_rect(cpu, b_a16(cpu, 2), b_a16(cpu, 0));
+    b_rect_write(cpu, b_a16(cpu, 6), b_a16(cpu, 4), &r);
+    cpu->ax = 1;
     b_ret(cpu, 8);
 }
 void USER_EQUALRECT(CPU *cpu) {                /* (lpRect1@4/6, lpRect2@0/2) */
@@ -3289,6 +3319,17 @@ void USER_DRAWFOCUSRECT(CPU *cpu) {           /* (hdc@4, lpRect@0/2) */
     b_ret(cpu, 6);
 }
 void USER_GETACTIVEWINDOW(CPU *cpu) { cpu->ax = hwnd_guest(GetActiveWindow()); b_ret(cpu, 0); }
+void USER_LSTRCMP(CPU *cpu) {                 /* (lpsz1@4/6, lpsz2@0/2) */
+    char a[512], b[512];
+    b_asciiz(cpu, b_a16(cpu, 6), b_a16(cpu, 4), a, sizeof a);
+    b_asciiz(cpu, b_a16(cpu, 2), b_a16(cpu, 0), b, sizeof b);
+    cpu->ax = (uint16_t)lstrcmpA(a, b);
+    b_ret(cpu, 8);
+}
+void USER_ISCHARALPHANUMERIC(CPU *cpu) {      /* (char@0) */
+    cpu->ax = (uint16_t)IsCharAlphaNumericA((char)b_a16(cpu, 0));
+    b_ret(cpu, 2);
+}
 void USER_LSTRCMPI(CPU *cpu) {                /* (lpsz1@4/6, lpsz2@0/2) */
     char a[512], b[512];
     b_asciiz(cpu, b_a16(cpu, 6), b_a16(cpu, 4), a, sizeof a);
