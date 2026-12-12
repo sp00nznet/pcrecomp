@@ -1648,6 +1648,7 @@ static native32_shim_t g_builtin[] = {
     { "VirtualAlloc", shim_VirtualAlloc },
     { "DirectInputCreateA", shim_DirectInputCreateA }, { "DirectInputCreateW", shim_DirectInputCreateW },
     { "DirectInputCreateEx", shim_DirectInputCreateEx }, { "DirectInput8Create", shim_DirectInput8Create },
+    { "GetCursorPos", shim_GetCursorPos }, { "SetCursorPos", shim_SetCursorPos },
  { "DirectDrawCreate", shim_DirectDrawCreate },
     { "DirectDrawCreateEx", shim_DirectDrawCreateEx },
     { "GetForegroundWindow", shim_GetForegroundWindow },
