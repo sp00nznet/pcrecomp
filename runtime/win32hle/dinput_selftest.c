@@ -11,6 +11,8 @@
  *     DIGDD_PEEK flushes them;
  *   - a read without a count to read up to is DIERR_INVALIDPARAM, and leaves
  *     the queue alone;
+ *   - DIPROP_AXISMODE: relative (1) axes report movement, absolute (0) ones
+ *     where the cursor is; GetProperty says which;
  *   - a buffered keyboard reports a key's DIK code going down and up.
  */
 #include <stdint.h>
@@ -32,6 +34,7 @@ const uint32_t recomp_dispatch_count = 0;
 #define WM_LBUTTONUP   0x0202u
 #define INFINITE       0xFFFFFFFFu
 #define DIGDD_PEEK     1u
+#define DI_NOEFFECT    1u
 #define DIERR_INVALIDPARAM 0x80070057u
 
 typedef struct { uint32_t ofs, data, time, seq; } dod_t;   /* DIDEVICEOBJECTDATA */
@@ -62,6 +65,19 @@ static uint32_t device(uint32_t di, uint32_t guid_d1, uint32_t data_size, uint32
 static uint32_t data(uint32_t dev, dod_t *buf, uint32_t *io, uint32_t flags) {
     uint32_t a[5] = { dev, 16, buf ? A(buf) : 0, io ? A(io) : 0, flags };
     return call("IDirectInputDeviceA::GetDeviceData", 5, a);
+}
+
+/* DIPROP_AXISMODE set (the device let go first: Windows refuses it acquired),
+ * then read back. */
+static uint32_t axis_mode(uint32_t dev, uint32_t mode) {
+    uint32_t *prop = (uint32_t *)hle_alloc(20), p[3] = { dev, 2, A(prop) };
+    prop[0] = 20, prop[1] = 16, prop[2] = 0, prop[3] = 0, prop[4] = mode;
+    call("IDirectInputDeviceA::Unacquire", 1, &dev);
+    ok("SetProperty(DIPROP_AXISMODE)", call("IDirectInputDeviceA::SetProperty", 3, p) == 0);
+    prop[4] = 99;
+    ok("GetProperty(DIPROP_AXISMODE)", call("IDirectInputDeviceA::GetProperty", 3, p) == 0);
+    call("IDirectInputDeviceA::Acquire", 1, &dev);
+    return prop[4];
 }
 
 int main(void) {
@@ -103,6 +119,28 @@ int main(void) {
     ok("a flush says how many went", data(mouse, NULL, io, 0) == 0 && *io == 2);
     *io = INFINITE;
     ok("...and none are left", data(mouse, NULL, io, DIGDD_PEEK) == 0 && *io == 0);
+
+    /* Acquire / Unacquire: DI_NOEFFECT (S_FALSE) when already in that state */
+    hle_input_mouse(WM_MOUSEMOVE, 14, 5);
+    ok("Acquire when already acquired is DI_NOEFFECT", call("IDirectInputDeviceA::Acquire", 1, &mouse) == DI_NOEFFECT);
+    *io = INFINITE;
+    ok("...and leaves queued events alone", data(mouse, NULL, io, 0) == 0 && *io == 1);
+    ok("Unacquire when acquired is DI_OK", call("IDirectInputDeviceA::Unacquire", 1, &mouse) == 0);
+    ok("Unacquire when already unacquired is DI_NOEFFECT", call("IDirectInputDeviceA::Unacquire", 1, &mouse) == DI_NOEFFECT);
+    ok("Acquire after Unacquire is DI_OK", call("IDirectInputDeviceA::Acquire", 1, &mouse) == 0);
+
+    /* the axes, relative then absolute: DIMOUSESTATE's lX and lY */
+    int32_t *st = (int32_t *)hle_alloc(16);
+    uint32_t sa[3] = { mouse, 16, A(st) };
+    ok("relative axes say so", axis_mode(mouse, 1) == 1);
+    hle_input_mouse(WM_MOUSEMOVE, 34, 25);              /* from 14,5 */
+    ok("...and report movement", call("IDirectInputDeviceA::GetDeviceState", 3, sa) == 0 && st[0] == 20 && st[1] == 20);
+    ok("...once", call("IDirectInputDeviceA::GetDeviceState", 3, sa) == 0 && st[0] == 0 && st[1] == 0);
+    hle_input_mouse(WM_MOUSEMOVE, 27, 24);
+    ok("...backwards too", call("IDirectInputDeviceA::GetDeviceState", 3, sa) == 0 && st[0] == -7 && st[1] == -1);
+    ok("absolute axes say so", axis_mode(mouse, 0) == 0);
+    ok("...and report the place", call("IDirectInputDeviceA::GetDeviceState", 3, sa) == 0 && st[0] == 27 && st[1] == 24);
+    ok("...again", call("IDirectInputDeviceA::GetDeviceState", 3, sa) == 0 && st[0] == 27 && st[1] == 24);
 
     /* the keyboard: a key down and up, by its DIK code */
     uint32_t keyboard = device(di, 0x6F1D2B61u, 256, 256);

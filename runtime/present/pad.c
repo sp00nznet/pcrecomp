@@ -1,0 +1,248 @@
+/*
+ * pad.c - the pad on Windows: an Xbox controller through XInput, and the
+ * controller.ini mapper that turns it into keys (Gunman Chronicles' pad.c,
+ * by way of GTA's; same author, MIT). present_sdl.c reads the pad on Linux.
+ *
+ * The mapper can also make a stick the mouse pointer (`pointer = left_stick`)
+ * and press the mouse's buttons (`a = MOUSE1`): for a game played with the
+ * mouse, which keys alone can't play.
+ *
+ * XInput is loaded at run time (xinput1_4, else 9_1_0), so a machine without
+ * it simply has no pad. The first controller connected of the four is the
+ * one (Hover!'s: one plugged in second, or back after a disconnect, is not
+ * index 0), and an empty index is asked once a second only, as XInput
+ * enumerates devices to answer it. Unplugged, or with the window not in
+ * front, the pad reads as released, so nothing stays held.
+ */
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "present_int.h"
+
+typedef struct { WORD wButtons; BYTE bLeftTrigger, bRightTrigger; SHORT sThumbLX, sThumbLY, sThumbRX, sThumbRY; } XPAD;
+typedef struct { DWORD dwPacketNumber; XPAD Gamepad; } XSTATE;
+typedef DWORD (WINAPI *get_state_fn)(DWORD, XSTATE*);
+
+int present_pad_read(present_pad* p) {
+    static get_state_fn get;
+    static int tried, user = -1;
+    static DWORD next_scan;
+    XSTATE st;
+    memset(p, 0, sizeof *p);
+    if (!tried) {
+        HMODULE x = LoadLibraryA("xinput1_4.dll");
+        if (!x) x = LoadLibraryA("xinput9_1_0.dll");
+        if (x) get = (get_state_fn)GetProcAddress(x, "XInputGetState");
+        tried = 1;
+    }
+    if (!get || !present_window() || GetForegroundWindow() != (HWND)present_window()) return 0;
+    if (user >= 0 && get((DWORD)user, &st) != ERROR_SUCCESS) {
+        fprintf(stderr, "[pad] controller %d disconnected\n", user + 1);
+        user = -1;
+    }
+    if (user < 0) {
+        if ((int)(GetTickCount() - next_scan) < 0) return 0;
+        next_scan = GetTickCount() + 1000;
+        for (int u = 0; u < 4 && user < 0; u++)
+            if (get((DWORD)u, &st) == ERROR_SUCCESS) user = u;
+        if (user < 0) return 0;
+        fprintf(stderr, "[pad] controller %d connected\n", user + 1);
+    }
+    const XPAD* g = &st.Gamepad;
+    p->lx = g->sThumbLX / 32767.0f; p->ly = -g->sThumbLY / 32767.0f;
+    p->rx = g->sThumbRX / 32767.0f; p->ry = -g->sThumbRY / 32767.0f;
+    p->lt = g->bLeftTrigger / 255.0f; p->rt = g->bRightTrigger / 255.0f;
+    p->buttons = g->wButtons;   /* the same bits as PRESENT_PAD_* */
+    return 1;
+}
+
+/* ---- the pad as keys ------------------------------------------------------ */
+
+/* Pad inputs, in controller.ini's names. The first 14 are XInput button bits. */
+static const struct { const char* name; WORD bit; } k_buttons[] = {
+    { "dpad_up", 0x0001 }, { "dpad_down", 0x0002 }, { "dpad_left", 0x0004 }, { "dpad_right", 0x0008 },
+    { "start", 0x0010 }, { "back", 0x0020 }, { "left_stick", 0x0040 }, { "right_stick", 0x0080 },
+    { "lb", 0x0100 }, { "rb", 0x0200 }, { "a", 0x1000 }, { "b", 0x2000 }, { "x", 0x4000 }, { "y", 0x8000 },
+};
+#define NBUTTONS (int)(sizeof k_buttons / sizeof k_buttons[0])
+enum { IN_LT = NBUTTONS, IN_RT, IN_STICK_UP, IN_STICK_DOWN, IN_STICK_LEFT, IN_STICK_RIGHT, IN_COUNT };
+static const char* const k_extra[] = { "lt", "rt", "stick_up", "stick_down", "stick_left", "stick_right" };
+
+static int s_vk[IN_COUNT];          /* the key each input presses; 0 none */
+static float s_dead = 0.30f;        /* of the stick's travel, ignored */
+static int s_trigger = 60;          /* 0..255: how far a trigger counts as pressed */
+int present_pad_pointer;            /* the stick that is the mouse pointer: 0 none, 1 left, 2 right */
+static float s_pointer_speed = 1.0f;
+static char s_path[MAX_PATH];
+static int s_running;
+
+/* A key's name in controller.ini: a letter or digit, F1-F12, or one of these. */
+int present_pad_key_vk(const char* v) {
+    static const struct { const char* n; int vk; } names[] = {
+        { "NONE", 0 }, { "MOUSE1", VK_LBUTTON }, { "MOUSE2", VK_RBUTTON }, { "MOUSE3", VK_MBUTTON }, { "SPACE", VK_SPACE }, { "CTRL", VK_CONTROL }, { "SHIFT", VK_SHIFT }, { "ALT", VK_MENU },
+        { "TAB", VK_TAB }, { "ENTER", VK_RETURN }, { "ESCAPE", VK_ESCAPE }, { "BACKSPACE", VK_BACK },
+        { "UPARROW", VK_UP }, { "DOWNARROW", VK_DOWN }, { "LEFTARROW", VK_LEFT }, { "RIGHTARROW", VK_RIGHT },
+        { "INS", VK_INSERT }, { "DEL", VK_DELETE }, { "HOME", VK_HOME }, { "END", VK_END }, { "PGUP", VK_PRIOR },
+        { "PGDN", VK_NEXT }, { "[", VK_OEM_4 }, { "]", VK_OEM_6 }, { "SEMICOLON", VK_OEM_1 }, { "'", VK_OEM_7 },
+        { ",", VK_OEM_COMMA }, { ".", VK_OEM_PERIOD }, { "/", VK_OEM_2 }, { "-", VK_OEM_MINUS }, { "=", VK_OEM_PLUS },
+        { "`", VK_OEM_3 },
+    };
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (!_stricmp(v, names[i].n)) return names[i].vk;
+    if (v[0] && !v[1] && isalnum((unsigned char)v[0])) return toupper((unsigned char)v[0]);
+    if ((v[0] == 'F' || v[0] == 'f') && atoi(v + 1) >= 1 && atoi(v + 1) <= 12) return VK_F1 + atoi(v + 1) - 1;
+    return -1;
+}
+
+/* One line of controller.ini; 0 if it made no sense (and says why). */
+int present_pad_line(char* line, int lineno) {
+    char* c = strchr(line, ';');    /* a comment (the ; key is SEMICOLON) */
+    if (c) *c = 0;
+    char* eq = strchr(line, '=');
+    if (!eq) return 1;
+    *eq = 0;
+    char *k = line, *v = eq + 1;
+    while (*k == ' ' || *k == '\t') k++;
+    for (char* e = k + strlen(k); e > k && (e[-1] == ' ' || e[-1] == '\t'); ) *--e = 0;
+    while (*v == ' ' || *v == '\t') v++;
+    for (char* e = v + strlen(v); e > v && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n'); ) *--e = 0;
+    if (!*k) return 1;
+    if (!_stricmp(k, "stick_deadzone")) { s_dead = (float)atof(v); return 1; }
+    if (!_stricmp(k, "trigger_press")) { s_trigger = atoi(v); return 1; }
+    if (!_stricmp(k, "pointer_speed")) { s_pointer_speed = (float)atof(v); return 1; }
+    if (!_stricmp(k, "pointer")) {
+        present_pad_pointer = !_stricmp(v, "left_stick") ? 1 : !_stricmp(v, "right_stick") ? 2 : 0;
+        if (present_pad_pointer || !_stricmp(v, "none")) return 1;
+        fprintf(stderr, "[pad] controller.ini line %d: pointer is left_stick, right_stick or none\n", lineno);
+        return 0;
+    }
+    for (int i = 0; i < IN_COUNT; i++) {
+        if (_stricmp(k, i < NBUTTONS ? k_buttons[i].name : k_extra[i - NBUTTONS])) continue;
+        int vk = present_pad_key_vk(v);
+        if (vk < 0) { fprintf(stderr, "[pad] controller.ini line %d: unknown key '%s'\n", lineno, v); return 0; }
+        s_vk[i] = vk;
+        return 1;
+    }
+    fprintf(stderr, "[pad] controller.ini line %d: unknown setting '%s'\n", lineno, k);
+    return 0;
+}
+
+int present_pad_mapped(const char* input) {   /* the self-test's view of the mapping */
+    for (int i = 0; i < IN_COUNT; i++)
+        if (!_stricmp(input, i < NBUTTONS ? k_buttons[i].name : k_extra[i - NBUTTONS])) return s_vk[i];
+    return -1;
+}
+
+void present_pad_load(const char* path, const char* defaults) {
+    char line[256];
+    int n = 0;
+    FILE* f = fopen(path, "rb");
+    if (!f && defaults && (f = fopen(path, "wb"))) {   /* the first run: the defaults, written */
+        fwrite(defaults, 1, strlen(defaults), f);
+        fclose(f);
+        f = fopen(path, "rb");
+    }
+    memset(s_vk, 0, sizeof s_vk);
+    present_pad_pointer = 0;
+    if (f) {
+        while (fgets(line, sizeof line, f)) present_pad_line(line, ++n);
+        fclose(f);
+    } else if (defaults) {                             /* a read-only folder: the defaults from memory */
+        char* buf = _strdup(defaults);
+        for (char* l = buf ? strtok(buf, "\n") : NULL; l; l = strtok(NULL, "\n")) present_pad_line(l, ++n);
+        free(buf);
+    }
+}
+
+/* Several inputs can press one key (the stick and the d-pad are both the
+ * arrows): it goes down with the first and up with the last (GTA's). */
+static int s_held[256];
+
+int present_pad_press(int vk, int down) {   /* 1 if the key changes */
+    if (vk <= 0 || vk > 255) return 0;
+    int c = (s_held[vk] += down ? 1 : -1);
+    return (down && c == 1) || (!down && c == 0);
+}
+
+static void post(int vk, int down) {
+    if (vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON) {   /* the mouse's buttons */
+        if (present_window())
+            PostMessageA((HWND)present_window(), PRESENT_WM_PAD_BUTTON, vk == VK_LBUTTON ? 1 : vk == VK_RBUTTON ? 2 : 4, down);
+        return;
+    }
+    UINT sc = MapVirtualKeyA((UINT)vk, MAPVK_VK_TO_VSC);
+    LPARAM lp = 1 | ((LPARAM)sc << 16) | (down ? 0 : (LPARAM)3 << 30);
+    if (vk == VK_UP || vk == VK_DOWN || vk == VK_LEFT || vk == VK_RIGHT || vk == VK_INSERT || vk == VK_DELETE ||
+        vk == VK_HOME || vk == VK_END || vk == VK_PRIOR || vk == VK_NEXT)
+        lp |= 1 << 24;              /* extended: a game that reads the scan code needs it */
+    if (present_window()) PostMessageA((HWND)present_window(), down ? WM_KEYDOWN : WM_KEYUP, (WPARAM)vk, lp);
+}
+
+static float axis(float v) {        /* past the deadzone, rescaled to 0..1 beyond it */
+    float m = fabsf(v);
+    if (m < s_dead) return 0;
+    return (v > 0 ? 1 : -1) * fminf(1.0f, (m - s_dead) / (1 - s_dead));
+}
+
+static DWORD WINAPI keys_thread(LPVOID unused) {
+    int was[IN_COUNT] = { 0 };
+    (void)unused;
+    for (;;) {
+        Sleep(8);
+        present_pad g;
+        int in[IN_COUNT] = { 0 };
+        if (present_pad_read(&g) && present_pad_on) {
+            for (int i = 0; i < NBUTTONS; i++) in[i] = (g.buttons & k_buttons[i].bit) != 0;
+            in[IN_LT] = g.lt * 255 > s_trigger;
+            in[IN_RT] = g.rt * 255 > s_trigger;
+            float mx = axis(g.lx), my = axis(g.ly);   /* y down */
+            if (present_pad_pointer != 1) {
+                in[IN_STICK_UP] = my < -0.35f; in[IN_STICK_DOWN] = my > 0.35f;
+                in[IN_STICK_RIGHT] = mx > 0.35f; in[IN_STICK_LEFT] = mx < -0.35f;
+            }
+            if (present_pad_pointer) {   /* the pointer: speed growing with the square of the push */
+                float px = present_pad_pointer == 1 ? mx : axis(g.rx), py = present_pad_pointer == 1 ? my : axis(g.ry);
+                float m = sqrtf(px * px + py * py);
+                if (m > 0 && present_window()) {
+                    float v = (0.5f + 4.5f * m * m) * s_pointer_speed / m;   /* pixels of a 320-wide picture a tick */
+                    PostMessageA((HWND)present_window(), PRESENT_WM_PAD_POINTER, (WPARAM)(INT_PTR)(int)(px * v * 1000),
+                                 (LPARAM)(int)(py * v * 1000));
+                }
+            }
+        }
+        for (int i = 0; i < IN_COUNT; i++)
+            if (in[i] != was[i]) {
+                if (present_pad_press(s_vk[i], in[i])) post(s_vk[i], in[i]);
+                was[i] = in[i];
+            }
+    }
+}
+
+void present_pad_keys(const char* defaults) {
+    char* sl;
+    if (s_running) return;
+    snprintf(s_path, sizeof s_path, "%s", present_ini());
+    sl = strrchr(s_path, '\\');
+    strcpy(sl ? sl + 1 : s_path, "controller.ini");
+    present_pad_load(s_path, defaults);
+    s_running = 1;
+    CloseHandle(CreateThread(NULL, 0, keys_thread, NULL, 0, NULL));
+    fprintf(stderr, "[pad] Xbox controller as keys %s (%s)\n", present_pad_on ? "on" : "off", s_path);
+}
+
+int present_pad_keys_running(void) { return s_running; }
+
+void present_pad_keys_edit(void) {
+    ShellExecuteA(NULL, "open", "notepad.exe", s_path, NULL, SW_SHOWNORMAL);
+}

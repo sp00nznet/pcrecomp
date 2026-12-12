@@ -18,8 +18,9 @@ Covered: the scalar and packed float arithmetic, moves, compares (comiss
 and friends set EFLAGS the way sahf does, as a FK_EFLAGS word), shuffles and
 unpacks, the conversions, ldmxcsr/stmxcsr, and the integer SSE2 forms that
 MSVC's code and its CRT's SSE2 math library use (pxor/pand/por/pandn,
-psrldq/pslldq, punpck*qdq, pshufd, paddd/psubd, movd/movq, the lane shifts,
-pcmpeq/pcmpgt, pextrw/pinsrw, pmovmskb, pmaxsw/pminsw). Not the rest of
+psrldq/pslldq, the punpck* unpacks, pshufd/pshuflw/pshufhw, padd/psub on
+bytes to quadwords, pmuludq, movd/movq, the lane shifts, pcmpeq/pcmpgt,
+pextrw/pinsrw, pmovmskb, pmaxsw/pminsw). Not the rest of
 packed integer SSE2: anything else with an xmm operand lifts as a counted
 UNIMPLEMENTED line, never as its MMX namesake.
 Checked against hardware by tools/lift/difftest.py (the sse.* cases).
@@ -43,6 +44,9 @@ SHIFTS = {'psrlw': ('u16', 16, 0), 'psrld': ('u32', 32, 0), 'psrlq': ('u64', 64,
 # pcmpXXx on xmm: (lane kind, C comparison); the gt forms are signed.
 PCMP = {'pcmpeqb': ('u8', '=='), 'pcmpeqw': ('u16', '=='), 'pcmpeqd': ('u32', '=='),
         'pcmpgtb': ('i8', '>'), 'pcmpgtw': ('i16', '>'), 'pcmpgtd': ('i32', '>')}
+# punpckXXX on xmm: (lane kind, lanes, first source lane: 0 low half, n/2 high).
+PUNPCK = {'punpcklbw': ('u8', 16, 0), 'punpckhbw': ('u8', 16, 8), 'punpcklwd': ('u16', 8, 0),
+          'punpckhwd': ('u16', 8, 4), 'punpckldq': ('u32', 4, 0), 'punpckhdq': ('u32', 4, 2)}
 _CT = {'u8': 'uint8_t', 'u16': 'uint16_t', 'u32': 'uint32_t', 'u64': 'uint64_t'}
 
 
@@ -189,6 +193,16 @@ def lift_sse(L, m, ops, comment):
         i = ops[2].imm
         return one(f"{{ xmm_t _s = {X(s)}; "
                    + ' '.join(f"_xmm[{di}].u32[{j}] = _s.u32[{(i >> (2 * j)) & 3}];" for j in range(4)) + " }")
+    if m in ('pshuflw', 'pshufhw'):
+        i, h = ops[2].imm, 4 if m == 'pshufhw' else 0
+        return one(f"{{ xmm_t _s = {X(s)}; _xmm[{di}] = _s; "
+                   + ' '.join(f"_xmm[{di}].u16[{h + j}] = _s.u16[{h + ((i >> (2 * j)) & 3)}];" for j in range(4))
+                   + " }")
+    # punpckl/h{bw,wd,dq}: interleave the low (or high) halves, dest lane first.
+    if m in PUNPCK and di is not None:
+        k, n, h = PUNPCK[m]
+        return one(f"{{ xmm_t _s = {X(s)}, _d = _xmm[{di}]; for (int _k = 0; _k < {n // 2}; _k++) {{ "
+                   f"_xmm[{di}].{k}[2 * _k] = _d.{k}[{h} + _k]; _xmm[{di}].{k}[2 * _k + 1] = _s.{k}[{h} + _k]; }} }}")
     if m in ('unpcklps', 'unpckhps'):
         a, b = (0, 1) if m == 'unpcklps' else (2, 3)
         return one(f"{{ xmm_t _s = {X(s)}, _d = _xmm[{di}]; _xmm[{di}].u32[0] = _d.u32[{a}]; "
@@ -210,8 +224,12 @@ def lift_sse(L, m, ops, comment):
         idx = f"_k + {n}" if m == 'psrldq' else f"_k - {n}"
         return one(f"{{ xmm_t _s = _xmm[{di}]; for (int _k = 0; _k < 16; _k++) "
                    f"_xmm[{di}].u8[_k] = ({idx} >= 0 && {idx} < 16) ? _s.u8[{idx}] : 0; }}")
-    if m in ('paddd', 'psubd', 'paddq', 'psubq') and di is not None:
-        k, n = ('u32', 4) if m.endswith('d') else ('u64', 2)
+    if m == 'pmuludq' and di is not None:
+        return one(f"{{ xmm_t _s = {X(s)}; "
+                   f"_xmm[{di}].u64[0] = (uint64_t)_xmm[{di}].u32[0] * _s.u32[0]; "
+                   f"_xmm[{di}].u64[1] = (uint64_t)_xmm[{di}].u32[2] * _s.u32[2]; }}")
+    if m in ('paddb', 'paddw', 'psubb', 'psubw', 'paddd', 'psubd', 'paddq', 'psubq') and di is not None:
+        k, n = {'b': ('u8', 16), 'w': ('u16', 8), 'd': ('u32', 4), 'q': ('u64', 2)}[m[-1]]
         o = '+' if m.startswith('padd') else '-'
         return one(f"{{ xmm_t _s = {X(s)}; for (int _k = 0; _k < {n}; _k++) "
                    f"_xmm[{di}].{k}[_k] {o}= _s.{k}[_k]; }}")

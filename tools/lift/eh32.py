@@ -38,6 +38,9 @@ import struct
 EH_MAGICS = (0x19930520, 0x19930521, 0x19930522)
 PROLOGUE_WINDOW = 12     # instructions: the frame is installed right at entry
 FUNCLET_WINDOW = 0x800   # bytes of a catch funclet scanned for its returns
+# __SEH_prolog: push handler (5 bytes, any); mov eax, fs:[0]; push eax; mov eax, [esp+10h];
+# mov [esp+10h], ebp; lea ebp, [esp+10h] (disasm32.seh_entries looks for the same)
+SEH_PROLOG = bytes.fromhex('6800000000' '64a100000000' '50' '8b442410' '896c2410' '8d6c2410')
 STUB_WINDOW = 40         # bytes of a handler stub searched for its FuncInfo
 
 
@@ -95,7 +98,9 @@ def scope_table(read, table, levels):
         raw = read(table + 12 * k, 12)
         if not raw or len(raw) < 12:
             break
-        _enclosing, flt, handler = struct.unpack('<3I', raw)
+        enclosing, flt, handler = struct.unpack('<3I', raw)
+        if not (enclosing == 0xFFFFFFFF or enclosing < k) or not handler:
+            break                       # past the table (disasm32.seh_entries' rule)
         out.append((flt, handler))
     return out
 
@@ -115,6 +120,42 @@ def frame(md, read, insns):
     """None if the function installs no MSVC EH frame in its prologue; else
     (resume points, off): the addresses inside it that a handler continues
     at, and entry esp minus the ebp its handlers use (RECOMP_EH_FRAME)."""
+    # XP's ntdll/kernel32/netapi32: `push locals; push scopetable; call __SEH_prolog`,
+    # which builds the same record (ebp = entry esp - 4, like `push ebp; mov ebp, esp`)
+    if len(insns) >= 3 and [i.mnemonic for i in insns[:3]] == ['push', 'push', 'call']:
+        table, tgt = _int(insns[1].op_str), _int(insns[2].op_str)
+        if table is not None and tgt is not None and (read(tgt, len(SEH_PROLOG)) or b'')[5:] == SEH_PROLOG[5:]:
+            out = {h for flt, h in scope_table(read, table, max(try_levels(insns), 64)) if flt}
+            return (out, 4) if out else None
+    # VC8 and later: `push ebp; mov ebp, esp; push -1; push handler; mov eax,
+    # fs:[0]; push eax`, then the locals, the /GS cookie and the saved
+    # registers, and only then `lea eax, [ebp-0Ch]; mov fs:[0], eax`. The
+    # record is at ebp-0Ch, so the handlers' ebp is the function's own.
+    ops = [(i.mnemonic, i.op_str) for i in insns[:4]]
+    if ops[:3] == [('push', 'ebp'), ('mov', 'ebp, esp'), ('push', '-1')] and len(ops) == 4 \
+            and ops[3][0] == 'push' and _int(ops[3][1]) is not None:
+        if any(i.mnemonic == 'mov' and i.op_str == 'dword ptr fs:[0], eax'
+               for i in insns[4:4 + 3 * PROLOGUE_WINDOW]):
+            fi = funcinfo(read, _int(ops[3][1]) & 0xFFFFFFFF)
+            if fi is not None:
+                out = set()
+                for f in catch_funclets(read, fi):
+                    out |= funclet_returns(md, read, f)
+                return out, 4
+    # `push locals; mov eax, handler; call __EH_prolog3` (and its _catch/_GS
+    # forms): the helper builds the same record, with ebp at the caller's
+    # entry esp - 4 (where it saved the caller's ebp over `locals`).
+    if len(insns) >= 3 and [i.mnemonic for i in insns[:3]] == ['push', 'mov', 'call'] \
+            and insns[1].op_str.startswith('eax, '):
+        handler, tgt = _int(insns[1].op_str[5:]), _int(insns[2].op_str)
+        if handler is not None and tgt is not None and \
+                (read(tgt, 8) or b'') == bytes.fromhex('5064ff3500000000'):
+            fi = funcinfo(read, handler)
+            if fi is not None:
+                out = set()
+                for f in catch_funclets(read, fi):
+                    out |= funclet_returns(md, read, f)
+                return out, 4
     depth, imms = 0, []      # bytes pushed since entry; immediates pushed
     for ins in insns[:PROLOGUE_WINDOW]:
         m, op = ins.mnemonic, ins.op_str
@@ -133,7 +174,10 @@ def frame(md, read, insns):
                     out |= funclet_returns(md, read, f)
                 return out, depth - 12
             if len(imms) >= 2:          # SEH: ..., scope table, handler
-                out = {h for flt, h in scope_table(read, imms[-2], try_levels(insns)) if flt}
+                # Every level the table holds: the prologue alone sets none
+                # (`mov [ebp-4], N` comes later), so counting them there found
+                # no __except block in Windows 2000's rpcrt4.
+                out = {h for flt, h in scope_table(read, imms[-2], max(try_levels(insns), 64)) if flt}
                 return (out, depth - 16) if out else None
             return None
         elif not (m == 'mov' and (op == 'ebp, esp' or op.endswith('dword ptr fs:[0]'))):
@@ -183,6 +227,22 @@ def _selftest():
     put(0x5000, bytes.fromhex('558bec'))       # _except_handler3: not a FuncInfo stub
     seh = list(md.disasm(read(0x1600, 40), 0x1600))
     assert frame(md, read, seh) == ({0x1710}, 4), frame(md, read, seh)
+    # The same table through XP's __SEH_prolog at 0x6000: push 0x20; push 0x4000; call 0x6000.
+    put(0x6000, bytes.fromhex('6800500000') + SEH_PROLOG[5:])
+    put(0x1800, bytes.fromhex('6a20' '6800400000' 'e8f4470000'))
+    xp = list(md.disasm(read(0x1800, 12), 0x1800))
+    assert frame(md, read, xp) == ({0x1710}, 4), frame(md, read, xp)
+    # VC8+: the locals, /GS cookie and saved registers come before
+    # `lea eax, [ebp-0Ch]; mov fs:[0], eax` (Sven Co-op's client.dll).
+    put(0x1900, bytes.fromhex('558bec6aff6800200000' '64a100000000' '50' '81ec88010000'
+                              'a100700000' '33c5' '8945ec' '53' '56' '57' '50' '8d45f4' '64a300000000'))
+    vc14 = list(md.disasm(read(0x1900, 64), 0x1900))
+    assert frame(md, read, vc14) == ({0x1050}, 4), frame(md, read, vc14)
+    # `push 8; mov eax, handler; call __EH_prolog3` (at 0x6100).
+    put(0x6100, bytes.fromhex('5064ff3500000000'))
+    put(0x1A00, bytes.fromhex('6a08' 'b800200000' 'e8f4460000'))
+    p3 = list(md.disasm(read(0x1A00, 12), 0x1A00))
+    assert frame(md, read, p3) == ({0x1050}, 4), frame(md, read, p3)
     print('eh32 selftest: ok')
 
 

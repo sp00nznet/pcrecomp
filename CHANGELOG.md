@@ -15,10 +15,295 @@ versions follow [SemVer](https://semver.org/).
   `hle_d3d_vulkan_enable` returns -1 (software rendering) without it, or when
   built without Vulkan's headers. SPIR-V from `vulkan/spv.sh`. Theme Park
   World's menu on a Steam Deck: 60 frames a second, from 10-15 in software.
+- gpu3d/d3d6, for a DirectX 5 game (Recoil) (#267): `IDirectDraw2` takes the `IDirectDraw4` hooks
+  (CreateSurface with a `DDSURFACEDESC`, full screen kept in the window at 640x480x16),
+  `IDirect3D2` is d3d6's and its device an `IDirect3DDevice2` over d3d6's device (textures by
+  `GetHandle` and `D3DRENDERSTATE_TEXTUREHANDLE`, `D3DVERTEXTYPE` draws), and the surface hooks
+  follow the game's `IDirectDrawSurface3`. A DirectX 6 game takes the same paths as before.
+- gpu3d/d3d6, for the Zipper GameZ games (Crimson Skies, MechWarrior 3, Recoil) (#266):
+  `g_d3d6.windowed` (on by default) keeps a full-screen game in its window: the exclusive
+  level is the normal one, `SetDisplayMode` is remembered and `GetDisplayMode` answers it, the
+  primary and its back buffer are mode-sized system-memory surfaces, `GetAttachedSurface` hands out
+  the back and `Flip` presents it, a `Lock`/`Unlock` or blit of the primary presents the primary
+  (`gpu3d_present_again` keeps the last flip's 3D under it), `TestCooperativeLevel` says yes. A
+  z-buffer asked for in video memory is made in system memory; a `DDBLT_DEPTHFILL` blit clears
+  gpu3d's depth too (GameZ's only depth clear); a "Direct3D HAL" device with the RGB device's
+  caps is listed when Windows has none with HAL caps; lines and points are drawn (one-pixel
+  quads); `D3D6_TRACE=N` prints every call of frames N to N+2. native32 DirectInput: a mouse
+  `SetCooperativeLevel(EXCLUSIVE|BACKGROUND)` that fails is retried as NONEXCLUSIVE|FOREGROUND.
+- win32hle, for a DirectX 7 game (GTA1's and GTA2's native hosts, sp00nznet/gta#1): `IDirectDraw7`
+  is its own object (the 4's slots, then `StartModeTests` and `EvaluateMode`; slot 27 read past the
+  4's vtable), `DirectDrawCreateClipper`, `DirectInput8Create`, `dmusic` and `dsound3d` as
+  pseudo-modules, `BinkBufferSetDDPrimary` (a movie blitted into the DirectDraw primary,
+  `hle_dd_touch`) and `BinkBufferCheckWinPos`. `hle_screen_hold(ms)` and `hle_screen_present()`
+  let a host present on its game's frame boundary. `hle_com_vtable_ext` builds a vtable from two
+  shim tables. lift32 lifts `pushaw`/`popaw` (they were dropped: GTA2's TSC read stored onto its
+  caller's saved registers). `HLE_DDTRACE` prints flip and vblank counts once a second
+  (#200, by [@erikomis](https://github.com/erikomis)).
+- native32: in `native32_headless`'s child, `InvalidateRect`/`InvalidateRgn` post `WM_PAINT` and
+  `RedrawWindow(RDW_INVALIDATE)` posts it, or sends it with `RDW_UPDATENOW` (#254). Windows
+  makes no paint on that never-shown desktop, so a game that draws only in `WM_PAINT` drew
+  nothing headless (Hellbender's mission frames). A host's own redirect still wins.
+- win32hle: `LoadAcceleratorsA` answers the `RT_ACCELERATOR` resource and `TranslateAcceleratorA`
+  matches key downs (virtual key, Shift/Ctrl/Alt) and characters against it, sending `WM_COMMAND`
+  as Windows does (#253). It answered 0 before, so menu keys a game defines only in its
+  accelerator table did nothing (Fury3's F2 New Game on Linux).
+- `native32_guest_stack(below, size)`: the first guest thread's stack goes as high as it fits
+  under `below` instead of 4 MB wherever `VirtualAlloc` puts it (#252). `native32_hold_image`
+  reserves it in the suspended child before WOW64 and the heaps fill the low 4 MB. Opt-in. For a
+  program that depends on its stack lying below its image: Nocturne's WinMain probes its stack
+  down until a word it reads is above the probe address, and with the stack above the image it
+  never found one.
+- win32hle screen: `hle_screen_confine(2)` holds the mouse in the picture only while the game
+  draws its own cursor, as in a battle, and lets it go while `hle_screen_cursor_hook` says a menu's
+  Windows cursor is up. The default (1, always while focused) is unchanged. For a host that wants
+  the desktop's pointer free in the menus: on a Mac the menus' mouse was held too, and there is no
+  other way out than Ctrl+Cmd (#250, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
+- win32hle screen: `hle_screen_crop_hook`, for a host to have one part of the picture fill the
+  window (a game's 800x600 menu centred on a larger screen). The whole picture is drawn, larger,
+  its rest past the window's edges, so the mouse maps through the same rectangle as ever and clicks
+  land where they did; the held mouse's rectangle is clipped to the window (#251, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
+- `lift64_cpu`: `sqrtpd`, `roundss`/`roundsd` (SSE4.1: the imm8 mode, or MXCSR.RC with bit 2) and
+  `tzcnt` (BMI1: the operand width for a zero source, CF/ZF as defined) are lifted instead of
+  left as `RECOMP_TODO` (#243). Found in Project Zomboid's server DLLs (PZBullet64 has 181
+  `sqrtpd`), whose host emulated them in its TODO handler. `tools/lift/test_lift64_round_tzcnt.py`
+  compiles 93 cases and compares them with the instructions' definitions.
+- `runtime/gpu3d`: a second texture stage (#240). `gpu3d_state` gains `op2` .. `uv2` (Direct3D 6's
+  stage 1 color and alpha ops and arguments, its texture, filter and addressing, its own coordinate
+  set); zeroed, as every caller's memset leaves it, it is off. d3d6 passes stage 1 and a vertex
+  format's second coordinate set, so a game that lightmaps in one pass (KISS Psycho Circus, LithTech
+  2: `D3DFVF_TEX2`, the lightmap `MODULATE`/`MODULATE2X` on stage 1) draws lit. `gpu3d_selftest`
+  has 27 checks (a lightmap over a base texture, and the stage off). The 2D and the textures convert
+  16-bit pixels through a 64K table made once per set of masks: a 1920x1080 back buffer went from
+  about 30 ms a frame to 4 (KISS's menus: 26 to 85 frames a second on the RX 6700).
+- recomp16 `ems.h`: EMS 4.0 (INT 67h 40h-4Ch, a frame at E000 over 4 MB) for real-mode guests,
+  header-only, from the copies in the DOS16 game repos (#238). Every call writes back the bytes the
+  guest changed in each window and reloads every window, so a page mapped into two windows reads
+  the same through both; the copies wrote a window back only when it was remapped, and Space
+  Quest I's interpreter read a swapped-out script back stale (SCI error 1). Coherent at each call,
+  not between calls. `-DEMS_SELFTEST`.
+- `runtime/cdda/`: a CD's Red Book audio from the user's BIN/CUE (one BIN, or one per track), for
+  any host whose game plays CD tracks (#237). `cdda_mix` adds the play to the host's output at its
+  own rate, so the play position is the audio mixed (deterministic under an emulated clock);
+  `cdda_mscdex` answers an MSCDEX device request in real-mode memory (track table, play, stop,
+  resume, Q channel, busy, volume), and `cdda_device_header` makes the driver header for games that
+  call its entries themselves. C library only, so a DOS16 machine links it as is. First user:
+  Corridor 7, whose score now plays from the disc image. `-DCDDA_SELFTEST` is its self-test.
+- eh32 outside native32: `EH32_STANDALONE` builds `runtime/native32/eh32.c` into any recomp32 host
+  (C++ frames only), and `eh32.frame` knows MSVC 2005+'s inline prologue and `__EH_prolog3`
+  (#236). Sven Co-op's host is the first: its client catches Crypto++ throws in game.
+- `runtime/gpu3d/d3d6.c`: Direct3D 6 on gpu3d for a game on the real DirectDraw (a native32
+  title), with nothing for the title to write but `d3d6_attach(ddraw)` after its
+  `DirectDrawCreate`. `IDirect3D3` wraps Windows' (its devices, caps and the RGB device's texture
+  formats, so the game takes its software paths); the device draws pre-transformed
+  `DrawPrimitive`/`DrawIndexedPrimitive` with stage 0 and table fog as vertex fog; textures stay
+  the game's surfaces, uploaded when a lock, blit or palette changes them; surfaces made without a
+  pixel format are 5-6-5 and every display mode is listed as 16-bit too (plus a size the title
+  names), which replaces Windows' `16BITCOLOR` relaunch; the 2D blitted between scenes lands in
+  order; the present is `gpu3d_present`. Its DirectDraw hooks go in again when Windows'
+  compatibility shims hook a slot over them, guarded against calling themselves. `g_d3d6.gpu = 0`
+  keeps the real device and presents through gpu3d. And `gpu3d_overlay()`: 2D between two parts of
+  a frame's 3D (3 more self-test checks, 24, on the RX 6700 and WARP). Opt-in. Pilot: Shogo
+  (LithTech), in its first mission on the RX 6700, offscreen: 5.2-5.7 frames a second on the RGB
+  device at 640x480, 30-34 on the GPU with the engine at 640x480 and the picture at 1920x1080,
+  26-28 with the engine at 1920x1080, 16-17 at 3840x2160 (#235).
+- lift32: the bt family sets the carry it tests, for a following `sbb`/`adc` (#233). The CRT's
+  `_ftol2` takes a float's sign with `btr ecx, 15; sbb edx, edx`; every negative float converted to
+  its absolute value (Sven Co-op's surface extents, "AllocBlock: full").
+- lift32: `push reg; ret` of the dummy return address is a plain return, not a jump through it
+  (#231). MSVC's `__EH_epilog3` ends that way, and the missed jump zeroed eax, so every
+  `__EH_prolog3` function returned 0 (Sven Co-op's `std::locale::_Init`).
+- disasm32: an entry 16-aligned right after `int3` padding is kept like a call target, so a weak
+  decode straddling it goes instead (#230). Sven Co-op's console command handlers, named only by
+  `push offset`, were dropped and never lifted.
+- `tools/drm/popcapdrm.py`: the game out of a PopCap DRM wrapper (`DRMProtectRun2`, PopCap's
+  2006-2008 games), statically: the inner PE32 after the `!popcapdrmprotect!` marker, unchanged, to
+  the end of its sections or its signature. `--selftest`. Checked on the Steam Peggle Deluxe, Nights
+  and Extreme: each game written out carries PopCap's valid Authenticode signature (#227).
+- native32: `native32_palette_device()`, the display as a 256-color palette device for a Win9x
+  GDI game made for one. The display's `GetDeviceCaps` say 8 bits with a palette (20 reserved),
+  and `GetSystemPaletteEntries`, `RealizePalette`, `AnimatePalette` and `GetSystemPaletteUse`
+  keep a system palette of the 20 static colors and the guest's realized palette, animated in
+  place. `native32_system_palette()` hands it to a host that converts at present time, so palette
+  cycling moves on screen without a redraw. Opt-in (5 redirects); off by default. Pilot:
+  Afterlife (#228).
+- `runtime/gpu3d`: a DirectX 3-6 game's 3D on Direct3D 11. A title's Direct3D shim hands it
+  `D3DTLVERTEX` triangles with the fixed-function state in Direct3D's own values, and it draws
+  them at the window's size (or offscreen), with the game's 2D under and over them, the
+  presenter's scalers, anisotropic filtering, MSAA and Hor+ (a 3D wider than the 4:3 picture).
+  Textures are freed with their surfaces. `gpu3d_selftest` has 21 offscreen checks. Opt-in:
+  `pcrecomp_gpu3d(<target>)`. Pilot: MechWarrior 2, 3-4 fps in software to about 50 at
+  1920x1080, Hor+ (#223).
+- `tools/le/ail32.py`: a Miles AIL/32 sound driver (a one-object LX "DLL") laid out at a base
+  as the API's `DLL_load` lays it out, with its entries (the API's function table and the
+  interrupt handlers it installs), for a game that lifts its drivers and has `DLL_load` put
+  them there. dos32 gives selector 0040h on the BIOS data area, as DOS/4GW does, and answers a
+  read of the PICs' in-service register (`OCW3 0Bh`), both of which the drivers use. Pilot:
+  Syndicate (#224).
+- lift32_sse: `pshuflw`/`pshufhw`, the `punpck{l,h}{bw,wd,dq}` unpacks, `pmuludq`, and byte/word
+  `padd`/`psub` on xmm (#225). The MSVC 14 CRT's SSE2 `strrchr` broadcasts with `pshuflw`; lifted as
+  a no-op it found the wrong character. 18 new `difftest.py` sse cases.
+- dos32: a Sound Blaster Pro on the bus, `runtime/dos32/sb.c`, for a program that drives the
+  card itself or through drivers lifted with it: the DSP's 8-bit DMA playback through the
+  8237 and the card's IRQ, and its FM chip on ymfm's OPL3 at 388h, base+0..3 and base+8..9.
+  `dos32_port_in`/`dos32_port_out` let a device take ports dos32 does not answer, and
+  `dos32_irq` raises a device's interrupt from host code; `audio_pump` pulls the mix with no
+  sound device (and writes it as a WAV). Opt-in: a host links `sb.c` and calls `sb_init`.
+  Pilots: X-COM (its own sound code), Gabriel Knight (Sierra's ADL.DRV and DACBLAST.DRV) (#220).
+- `runtime/present`: the pad mapper can be the mouse. `pointer = left_stick` (or `right_stick`)
+  in `controller.ini` moves the pointer, faster the further the stick is pushed
+  (`pointer_speed`), and `MOUSE1`-`MOUSE3` are its buttons, for games played with the mouse
+  (Gabriel Knight, X-COM, Syndicate). Off unless a title's defaults or the player set it. A
+  mouse move where nothing moved (Windows sends them when a window above changes) no longer
+  takes the pointer back (#219).
+- `runtime/present`: `present_attach(hwnd)`, for a game that draws its own
+  window through its own Direct3D 8 or 9 device (Crazy Taxi). The window is
+  taken over for the presenter's F10 menu, F11 and Alt+Enter, its place,
+  fullscreen and the pad, and nothing is drawn: F9 and F12 stay the game's,
+  the menu has no Scaling or Vivid color, the mouse reaches the game
+  unmapped, and a hidden window stays hidden. Opt-in: a title calls it.
+  Leaving fullscreen after a game made its window a popup itself (the
+  DirectX SDK's framework does) gives back a window at its last place, not
+  one of no size (#216).
+- recomp32: `g_cpuid_ebx7`, a mask ANDed into CPUID leaf 7 (subleaf 0) ebx
+  beside the leaf 1 and 0x80000001 ones, so a host can hide AVX2, BMI and SHA
+  from MSVC 14 CRTs and crypto code that dispatch on them (all ones by
+  default: nothing changes). Found on Sven Co-op, whose modules carry
+  `sha256rnds2` and `vpxor` paths (#217).
+- dos32: the Miles Sound System's music (AIL 3.x MDI and XMIDI sequence API) answered by
+  the host, `runtime/dos32/mss_xmidi.c`: XMIDI played on an emulated OPL3 (ymfm,
+  `third_party/ymfm`, BSD-3-Clause) with the game's own Global Timbre Library, as one mixer
+  voice made as it is mixed (`audio_play_gen`); `dos32_host_path` for host code that reads a
+  program's files. Opt-in through run_lift.py OVERRIDES; `MSS_XMIDI_SILENT` builds it without
+  the synth. Pilot: Warcraft: Orcs & Humans (#202).
+- `runtime/present/`: one window for every title, in place of the presenter
+  copied into about fifteen game repos. Direct3D 11 with five scalings
+  (sharp-bilinear, smooth, CRT, nearest, integer), GDI without it, SDL2 on
+  Linux, macOS and the browser; a resizable, per-monitor DPI aware window
+  letterboxed to the picture's shape; F11/Alt+Enter borderless fullscreen,
+  F12 scaling, F9 vivid color, an F10 menu the title extends; the mouse
+  mapped back to the picture (absolute, or captured for games that read
+  motion); the XInput pad and a `controller.ini` key mapper; settings in an
+  ini beside the exe, the command line winning. A dos32 title calls
+  `present_run()` with hooks; a native32 title's DirectDraw shim calls
+  `present_show()` at each flip. `present_test` draws every scaling offscreen
+  to BMPs. `cmake/pcrecomp_present.cmake` links it; `docs/PRESENT.md` lists
+  the fixes collected from the copies. Opt-in: a title links it. Theme Park
+  (present-test BMPs byte-identical to its own presenter's, conformance 6/6)
+  and GTA are on it (#213).
+- lift32: fcmovcc (fcmovb/nb/e/ne/be/nbe/u/nu), st(i) to st(0) on the
+  condition of the matching jcc, almost always straight after `fucomip`; they
+  lifted as `UNIMPLEMENTED`. Serious Sam HD's float min/max/clamp is nothing
+  else: 6,088 sites in SamHD.exe and 6,215 in SamHD_TSE.exe.
+  `test_fcmov.py` (#215).
+- `tools/drm/emu_unpack.py`: Shrinker (Blink Inc) stubs, which map their own
+  file (`GetModuleFileNameA`, `CreateFileA`, `CreateFileMappingA`,
+  `MapViewOfFile`, `GlobalAlloc`...) and decompress over their own section:
+  `--stop-at ADDR` takes the first instruction run at or above the stub as the
+  OEP. A fenced fetch of a lone `ret` (TAC's "can I call the image" probe) is
+  stepped over instead of taken for the OEP. MechWarrior 2's three launchers
+  and GTA2 unpack bit-identically to their branches; The Movies unchanged
+  (#212).
+- lift16: `Lifter.vectored_ints`, INT numbers lowered to `int_handler()`
+  through the vector table instead of the runtime's direct BIOS/DOS call, so a
+  program that hooks INT 16h reaches its own handler (opt-in, empty by
+  default). recomp16: `bda_kbd.h`, the BIOS keyboard buffer where the BIOS
+  keeps it (0040:17 shift flags, 1A/1C head and tail, the ring and its AT
+  bounds), for programs that read or empty it themselves; header-only, with a
+  selftest. Found on MechWarrior (1989) (#210).
+- native32: `dplay32.c`, a DirectPlay for lifted games over TCP on the LAN,
+  in place of Windows' `dplayx.dll` (an optional feature now, whose session
+  enumeration between machines never answers). IDirectPlay and
+  IDirectPlay2/3/4 (A and W), the lobby's addresses and connection settings,
+  `DirectPlayEnumerateA` and `EnumConnections` (one service provider,
+  TCP/IP), `EnumSessions` (asked on UDP: the LAN broadcast, 127.0.0.1, the
+  game's own address and `PCRECOMP_DPLAY_HOST`) and `Open`, players and
+  groups with their names and data, the session description, `Send`/`SendEx`
+  and `Receive` with DirectPlay's system messages. A host binds the game's
+  DirectPlay imports to it (`dplay32.h`). Taken from X-Wing vs. TIE
+  Fighter's (xvt-recomp, the lobby path); enumeration and `Open`, player data,
+  wide names and the IDirectPlay interface came with Star Wars: Galactic
+  Battlegrounds, whose LAN skirmish it carries between two machines (#208).
+- `tools/drm/steamstub.py`: SteamStub 3.x's 0xD0-byte header (signature
+  0xC0DEC0DE, 32-bit fields), its layout read from the stub's code and the
+  steamdrm.dll it carries, and the unoptimized stub's header copy (a byte loop
+  from `mov ecx, [ebp+8]; sub ecx, size`). `.bind` also goes when only the
+  certificate table follows it, and the security directory entry is cleared.
+  Found on the Steam builds of X-Wing, TIE Fighter, X-Wing vs TIE Fighter
+  (and Balance of Power) and X-Wing Alliance (#207).
+- dos32: int 21h 4Bh runs a child through the host (`dos32_on_exec`) and
+  4Dh returns its exit code; `COMSPEC` is in the environment, so a Watcom
+  `system()` reaches it. Mode 12h (640x480x16) keeps four planes as mode X
+  does and `dos32_frame` draws it; the absolute mouse scales it as 640x480;
+  `dos32_vga_dump` for a host's debug command. Found on Syndicate, whose
+  MAIN.EXE runs the intro with `system()` and whose missions are mode 12h
+  (#206).
+- dos32: `DOS32_EPOCH=<unix seconds>` pins the time the DOS clock starts
+  from, so a program that seeds from the clock makes the same choices every
+  run; `dos32_kbhit_idle` gives each int 21h AH=0Bh keyboard poll the time it
+  took on a period machine (default 0: none); int 1Ah AH=02h/04h read the
+  guest clock as the CMOS time and date, and int 21h 2Bh/2Dh are accepted.
+  Found on X-COM: UFO Defense (#205).
+- dos32: MSCDEX (one drive, D:) with Red Book audio played by the host
+  (`dos32_cd_tracks`, `dos32_cd_play`); `dos32_call`, a cdecl call into the
+  program from host code, and `dos32_on_poll`, host work where interrupts are
+  delivered; `audio.c`, Theme Park's mixer with queued stream buffers and
+  pause; and `mss.c`, the Miles Sound System's digital API (AIL 3.x) answered
+  on that mixer. `audio.c` and `mss.c` are opt-in and need a `compat.h` on
+  the include path. Found on Warcraft and Warcraft II, which play their Miles
+  sound on it (#204).
+- lift32: `LIFT32_ABI`, the callee-saved register plan (after XRC's `x_abi_plan`).
+  Opt-in, and the output is identical to before when unset. One lift records
+  which registers each function keeps (`generate.py`), and the next skips
+  reloading those after calls to it. A run-time checker catches a wrongly trusted
+  callee (`test_abi_keep.py`). Red Alert 2: clean build 18% faster, exe 3% smaller,
+  36/36 playtests. Notes and the XRC comparison are in `docs/notes/xrc-comparison.md`
+  (#197).
 - `runtime/replay/`: input record and replay keyed to the game's own frames
   or timer ticks, not wall time (`--record`, `--replay`, `--keys f<frame>:...`),
   with screenshot/hash checkpoints; Win16 hosts take the flags in `main.c`.
   After Exhume's runtime/replay (MIT). Pilots: Jazz Jackrabbit, KISS.
+- native32: a Windows 2000 userland on a modern host, with only the kernel
+  boundary shimmed. `syscall32.c` (the NT system call gate, booting a lifted
+  ntdll through its own LdrInitializeThunk, guest threads and waits that give
+  up the machine), `csr32.c`, `w32kgdi.c` and `w32kuser.c` (win32k's GDI and
+  USER halves for a lifted gdi32/user32: windows, dialogs, menus, icons,
+  cursors, regions, fonts, DC_ATTR, the `W2K_SCREEN` virtual screen with
+  explorer's taskbar and Start menu), `regbox32.c` (a guest registry sandbox;
+  writes never reach the real registry), the `PCRECOMP_FILEBOX` drive sandbox
+  (`PCRECOMP_GUEST_PATH/ENV/CWD`), host settings refused at the system call,
+  `PCRECOMP_MUTE` covering a lifted winmm, and cmdline32's CRT globals.
+  winmine, sol, freecell, calc, notepad, wordpad and mspaint run on it, the
+  first and the last two pixel-identical. Lifter: the NT system call gate,
+  forwarder exports, SEH filter and `__finally` seeds, `__except` resume
+  points, delay-load seeds, `RECOMP_FLAGS_IN`; disasm32 vtable, IAT and MFC
+  message-map fixes; `tools/pe/rebase.py` drops bound import directories.
+- Win16 identity (Win98): VWIN32 01 sets CurTDB (DGROUP:122C) to the next task;
+  dispatch_far follows a retf that popped another frame (a task switch-in);
+  int 31h 0300 for 2F/160B; the SHELL VxD's PM API (19h/1Bh/1Ch); kernel32
+  int 21h 60h. ne_parse resolves moveable internal references (segment FFh)
+  through the entry table.
+- ne_lift, Win16 identity mode: jumps into another lifted function are
+  trampolined (each function is a wrapper loop around its body, NAME__b;
+  RECOMP_TAIL leaves the next body in cpu->tail), so a 16-bit loop that spans
+  function blocks no longer grows the C stack. Normal mode output unchanged.
+- native32 (Windows 2000 user32/gdi32 layer): window extra bytes kept in the
+  WND (+0x98), GWL_STYLE/GWL_EXSTYLE forwarded (WS_VISIBLE stays the host's),
+  caret, ShowScrollBar, GetKeyState, ScrollWindowEx, TranslateAccelerator,
+  clipboard queries, CallTwoParam 0x5E, CallOneParam 0x1E, GetDoubleClickTime,
+  GetKeyboardLayoutList, GetThreadDesktop; GDI: StretchDIBits, GetCharSet,
+  GetCharWidthW, outline metrics, GetDCDword / GetAndSetDCDword (map mode),
+  font enumeration in Windows 2000's ENUMFONTDATAW, batched TextOut, the
+  viewport origin and map mode from DC_ATTR, the display DEVCAPS gdi32
+  caches, stock objects never forgotten, guest GDI handles in wParam mapped
+  back for a guest procedure. cmdline32: `__p___argv/argc/wargv`, `_acmdln`,
+  `_wcmdln`. Windows 2000's wordpad and mspaint pixel-identical on it.
+- disasm32: a vtable in code names a function even inside a body decoded
+  from data (riched20 0x2070B6E0); a loaded address right after another
+  body's instruction is not this body's data (0x207108C0); nothing starts
+  inside the IAT (wordpad.exe 11,250 -> 8 unimplemented); the MFC
+  message-map rule checks the AFX_MSGMAP_ENTRY fields (mspaint 584 -> 22).
+
 - lift32: a test that `jcxz` (67 E3) leaves the function as `jecxz` does
   (`tools/lift/test_loop_exits.py`; #191, by [@pete-jorgensen](https://github.com/pete-jorgensen)).
 - `tools/pe/vb6.py`: a Visual Basic 5/6 exe's VB header (`VB5!`): native code
@@ -63,7 +348,7 @@ versions follow [SemVer](https://semver.org/).
   that is never shown: windows, DirectDraw and Direct3D work there, nothing
   reaches the user's screens, over RDP or not (REPO_RULES section 10).
 - native32: `native32_allow_heap_code()`, the opt-in for Windows' own code
-  run from heap memory (Direct3D's RGB rasteriser), which Shogo and the
+  run from heap memory (Direct3D's RGB rasterizer), which Shogo and the
   Unreal Tournament recomp each had in their host.
 - formats: `lithrez/lithrez.py`, LithTech's REZ archives ("RezMgr Version 1",
   LithTech 1.0 through 2.x): list and extract, `--selftest`. From the Shogo
@@ -271,7 +556,7 @@ versions follow [SemVer](https://semver.org/).
   (`ODDBALLZ.WAD`); it also skips subdirectories that do not exist yet.
   Verified byte-identical against i3comp on every file i3comp does extract
   (Dogz, Oddballz). `--selftest` pins the DCL decoder and the volume join.
-  The decoder is a port of zlib's contrib/blast (zlib licence, NOTICE). (#108)
+  The decoder is a port of zlib's contrib/blast (zlib license, NOTICE). (#108)
 - native32: an import by ordinal can be shimmed, as `"<dll>#<ordinal>"`
   (`"DPLAY.dll#2"`, DLL name in any case). Before, ordinal imports always
   went to LoadLibrary, so one from a DLL modern Windows no longer has
@@ -354,7 +639,7 @@ versions follow [SemVer](https://semver.org/).
   Linux — registration, the palette setup, its MDI main frame — into building
   its menu bar.
 - win32hle: more of the MFC/GDI surface, driven by SimCity 2000 on Linux
-  (its CRT, MFC startup, registration check, 256-colour video warning, and data
+  (its CRT, MFC startup, registration check, 256-color video warning, and data
   loading now run). user32: the WH_CBT hook (`SetWindowsHookExA`/`CallNextHookEx`/
   `UnhookWindowsHookEx`), fired with `HCBT_CREATEWND` before `WM_NCCREATE`, so
   MFC subclasses each window as it is created — how `CWnd` attaches to an `HWND`;
@@ -449,7 +734,7 @@ versions follow [SemVer](https://semver.org/).
   plays its movies and music, runs its menus and dialogs, and plays a
   skirmish with no Windows and no Wine:
   - `ddraw.c`: DirectDraw in software (`IDirectDraw`/`2`, surfaces 1–3,
-    palettes, clippers; blits with colour fill, colour key and stretch, flips),
+    palettes, clippers; blits with color fill, color key and stretch, flips),
     with a 64 KB tail behind every surface for blitters that run past the end;
     `screen.c` shows the primary in an SDL2 window and turns SDL input into
     window messages.
@@ -642,16 +927,16 @@ From #6. Found running SimCity 2000
 (Windows 95, MSVC 2.x) recompiled: its simulation faulted after `div cl`.
 - `Lifter(precise_carry=True)`: `adc`/`sbb` take CF from the `add`/`sub`/`cmp`
   before them instead of the `_cf` variable. Opt-in: Fury3 depends on the old
-  behaviour.
+  behavior.
 - `Lifter(reloc=fn)`: rewrite every absolute displacement and immediate that
   points into a moved block of static data (growing fixed-size tables).
 - `RECOMP_LOCAL_REGS` (opt-in): lifted bodies keep the eight registers in
-  locals, written back around calls and returns, so the optimiser can hold
+  locals, written back around calls and returns, so the optimizer can hold
   them in host registers. `RECOMP_FLAT_MEMORY` (opt-in): no base added per
   guest access. Together about 2x on Gunman's renderer.
 - `lift_function_linear(indirect_targets=...)`: when the caller knows every
   local target of a body's indirect jumps, only those get labels and switch
-  cases, so a function with a `switch` optimises (default unchanged).
+  cases, so a function with a `switch` optimizes (default unchanged).
 
 ### Changed
 
@@ -705,6 +990,151 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- win32hle ddraw: `Flip(target)` swaps the front with that target, and does nothing when the
+  target is the front itself. SciTech MGL (GTA1) flips by page, the second `Flip` naming the
+  primary; swapping there put the frame from two before back on screen every other frame.
+  `IDirect3D3::EnumDevices` lists RGB Emulation before the HAL, as Windows does: GTA2 takes the
+  second device its callback accepts (#200, by [@erikomis](https://github.com/erikomis)).
+- win32hle dinput: `Acquire` and `Unacquire` return `DI_NOEFFECT` when the device is already in
+  that state. Jurassic Park: Operation Genesis acquires every frame and flushes its input whenever
+  `Acquire` says `DI_OK`, so every frame's mouse and keys were lost. `dinput_selftest.c` covers
+  both (#201, by [@cpressland](https://github.com/cpressland)).
+- win32hle: the frame pacer steps up to holding each frame an extra refresh only once frames run
+  60% of a refresh over, not 10%: Theme Park World, streaming textures at 17-20 ms a frame, sat
+  at an even 30 fps for seconds; its lowest second while streaming went from 29.7 to 47.3 fps on
+  a Steam Deck. The texture cache converts a 16-bit format through a 65,536-entry table made once
+  per format, and an 8-bit texture through its palette's, bit for bit as before and 10-20x faster
+  (#194, by [@cpressland](https://github.com/cpressland)).
+- `lift64_cpu`: `cmpXXps`/`cmpXXpd` write their mask in every lane. The scalar pattern matched
+  the packed forms first and wrote lane 0 only; a mask then ANDed across the register zeroed
+  vector components (a camera's view matrix tilted). `tools/lift/test_lift64_packed_cmp.py`
+  (#222, by [@wheatleyinspace](https://github.com/wheatleyinspace)).
+- win32hle bink: a movie blitted into a 32-bit DirectDraw primary keeps its colours (the blit
+  from #200 swapped red into green and blue; GTA2's primary is 16-bit).
+- x87: a `fild qword` value's exact 64 bits now survive `fld st(i)`, `fcmovcc` and a host built
+  for the x87, where `fp_st0_to_i64` compared st0 with a 64-bit `(double)shadow` and never matched
+  past 2^53 (#255). Watcom's 8-byte copies through `fild`/`fistp` rounded: Nocturne lost a vertex's
+  "reproject" flag and its span filler faulted in about one HQ run in three.
+- win32hle bink (ffmpeg): past the last frame `BinkNextFrame` goes back to frame 1, the timeline
+  going on, as Bink loops; it held on the last frame, which then stayed overdue, so a game's
+  "do frame; copy; next; while (!BinkWait)" loop never ended (Red Alert 2: an in-battle animation
+  froze the game). And a movie's clock starts at its first `BinkDoFrame`, not at `BinkOpen`: a
+  game that opens a movie and takes the first frame later (the battle's radar, once its panel has
+  opened) found the opening second already overdue and ran through it at once.
+  Both the loop and `BinkGoto` go back to the start by time, not by byte: a byte seek to 0 put the
+  Bink demuxer on the file header, and no frame came after it (a looping menu movie stopped; #248, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
+- win32hle user32: a mouse moving over a dialog sends it WM_NCHITTEST (the screen point) before
+  WM_MOUSEMOVE, as Windows asks the window under the pointer what is there. Red Alert 2's and Yuri's
+  Revenge's campaign screens light the side emblem under the pointer from it (the emblems are
+  statics, transparent to the mouse), and stayed dark. Only for a dialog, and not while a window
+  has the mouse captured. `nchittest_selftest.c` checks the order, the coordinates and both
+  exceptions (#245, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
+- win32hle user32: of several timers due at once, the most overdue gets its WM_TIMER first. The
+  first due one in the table did: a short timer that was due again by the time its message was
+  handled won every time and the rest starved. Red Alert 2's main menu runs an animation on each
+  control's own timer; in a window its loop was slower than the shortest, and the radar's timer
+  went seconds without a message (its movie stood still, then raced to catch up).
+  `timer_selftest.c`: a 10 ms and a 30 ms timer under a 20 ms loop; the 30 ms one had 0 of 30
+  passes before, 13 now (#246, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
+- win32hle user32: an owner-drawn button sends its parent WM_DRAWITEM with ODA_SELECT when it is
+  pushed and let go (by the mouse or BM_SETSTATE), ODS_SELECTED while it is down, as Windows draws
+  it then. It was drawn only from its own WM_PAINT, and a game that paints its buttons itself never
+  heard of a press: Red Alert 2's and Yuri's Revenge's menu buttons showed no pushed frame (the
+  dialog's WM_DRAWITEM sets it). `ownerdraw_selftest.c` checks the click, BM_SETSTATE and a plain
+  push button (none) (#247, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
+- win32hle screen (macOS): full screen is a borderless window over the whole display, not a Space
+  of its own. In a Space macOS slides the menu bar in at the top edge and the Dock at the bottom
+  whenever the pointer reaches them, which is where a strategy game scrolls its map (Red Alert 2; #249, by [@GatoHusmeador](https://github.com/GatoHusmeador)).
+- native32: guest setjmp/longjmp imported from msvcrt. drive32 gives each call to
+  `_setjmp3`/`_setjmp` (direct or through a `jmp [IAT]` thunk) a landing pad after it, and
+  native32's shims save and restore the guest's registers and resume the body that owns the saved
+  esp; the real ones saved the host's state and a guest longjmp faulted (UT2004's Karma: qhull's
+  error exit) (#242).
+- generate: a computed `jmp reg` into a run of one-byte copies (`and r, M; neg r; add r, imm;
+  jmp r`, AMD's memcpy_amd, inlined as appMemcpy into every Unreal Engine 2 module) takes
+  imm-0..imm-M as roots of the body; the run was never reached and every tail copy was an
+  unresolved ITAIL (UT2004 Core.dll 0x101011CE) (#241).
+- native32: the native bridge puts the host's x87 control word back after every native call.
+  Direct3D 7, 8 and 9 set the calling thread to 24-bit precision at `CreateDevice` (unless the
+  device has `FPU_PRESERVE`) and leave it there; the lifted FPU is the host's C doubles, so every
+  lifted x87 result after that was rounded to a float, and `fistp`'s rounding stopped rounding.
+  Red Faction's software-transformed levels drew as streaks. The guest's own control word
+  (`g_fpu_cw`) is untouched. On for every title; `native32_selftest` checks it (#239).
+- `gpu3d/d3d6`: `GetCaps` gave empty caps to a game that never enumerated the devices through d3d6
+  (KISS enumerated before asking for `IDirect3D3`): it now enumerates the real ones itself. KISS saw
+  no blend modes and drew no lightmaps (#240). `D3D6_LOG` prints the devices, the caps asked for and
+  each new combination of draw state.
+- native32: a primary surface made through `IDirectDraw2::CreateSurface` is primed as the
+  version 1 surface it is, so the `IDirectDrawSurface2` queried from it is hooked and its blits
+  reach `native32_on_present` and `native32_on_present_take`. Primed under the Surface2 slot, its
+  vtable (k=0's already, from Allegro 4's DirectX probe) kept the probe's surface as the primary,
+  and a game on Allegro's windowed DirectDraw (Adventure Game Studio 3.x: Dustbowl) never
+  showed a frame through the presenter (#232).
+- lift32: `imul` (two and three operands) is lifted as an unsigned multiply, `neg` as `0u - x`, and
+  `idiv`'s 64-bit dividend is built unsigned; `mmx_pmaddwd` and lift32_cpu's SSE `pmaddwd` sum
+  their products unsigned. The low half of a product is the same either way, but a signed one that
+  overflows is undefined in C, and MSVC's `cl` has no `-fwrapv` to make it wrap. Default for every
+  title at its next lift; `tools/lift/test_wrap_arith.py` checks it (#234).
+- cmake: the generated C is compiled with `-fwrapv` under clang (`/clang:-fwrapv` for clang-cl)
+  and gcc, so signed arithmetic wraps as the CPU's does; optimized (`PCRECOMP_GEN_OPT`), clang
+  had folded overflowing adds away and Peggle's alpha blends came out posterized (#229).
+- native32: DirectDraw reached as PopCap's SexyApp reaches it. `GetProcAddress` answers with the
+  shim an import of that name gets (`native32_shim_va`), so a game that loads ddraw.dll itself gets
+  native32's DirectDraw; a surface interface queried from the primary is the primary too (SexyApp
+  blits through the `IDirectDrawSurface` it queries from its `IDirectDrawSurface7`); and
+  `native32_on_present_take` lets a host show a windowed game's frame itself, with the blit's source
+  rectangle, instead of the blit to the primary (opt-in). Pilot: Peggle Deluxe (#226).
+- dos32: an interrupt or mouse handler, and a `dos32_call`, can be code in a module the
+  program loads at run time (`dos32_config.modules`). They were looked up in the lifted
+  program's own functions only, where an indirect call also tries the modules, so a lifted
+  driver's IRQ handler was "not lifted": Gabriel Knight's Sound Blaster driver
+  (`DACBLAST.DRV`) never got its card's interrupt and fell silent (#221).
+
+- dos32: a mouse event handler (int 33h 0Ch, 14h) is called only for what happens after it
+  is set, as a driver's interrupt would: dos32 kept every event from before, and handed
+  them all to a handler the moment it was installed, which crashed Gabriel Knight at
+  start-up whenever the mouse moved over its window (6 of 6 runs; 0 of 6 with this).
+  A reset (int 33h 0) clears them too (#218).
+
+- isextract: a file split across two volumes of an InstallShield set is
+  joined from both parts, which the volume headers locate; it was read whole
+  from one volume and took the next file's bytes as its own (GTA1's
+  Track8.wav came out headerless, with Track9's RIFF header inside) (#214).
+- lift16: `repnz` on movs/stos/ins/outs repeats like `rep` (the CPU ignores
+  ZF for them); MSC 5.1's `strcpy` is `repnz movsw`, and lifted as one move it
+  cut Stunts' driver name short. The recomp16 CPU has `ret_ip`, which lift16
+  writes for an iret with `iret_frame`: every DOS16 title's fresh lift failed
+  to build without it (Wing Commander, Corridor 7, Mario Is Missing, Stunts)
+  (#209).
+- lift32 (`dos=True`): a function that loads ds (`mov ds`, `pop ds`, `lds`)
+  takes its default-ds operands and string sources through `DS_BASE`, and its
+  ds loads set ds's base (`recomp_set_seg(3)`); dos32 keeps `g_ds_base`.
+  Watcom's `movedata` and `peek`/`poke` copy through a selector in ds, and
+  lifted they read and wrote the flat address. Every other function lifts as
+  before. Found on Warcraft and Warcraft II; Theme Park conformance 6/6 before
+  and after (#203).
+- win32hle dinput: `DIPROP_AXISMODE` had its values the wrong way about
+  (`DIPROPAXISMODE_ABS` is 0, `_REL` 1), setting and getting: a game that asked
+  for relative axes got the cursor's place, every read. Jurassic Park:
+  Operation Genesis's pointer ran away. `dinput_selftest.c` covers both modes (#198, by [@cpressland](https://github.com/cpressland)).
+- win32hle screen: the mouse reaches the picture's right and bottom edges.
+  It is held to the points wholly inside the picture, and unless the picture
+  is a whole number of pixels a point (a full-screen window below a MacBook's
+  notch, any window), the last of them mapped a game pixel or two short of
+  the edge: Red Alert 2, which scrolls at its screen's last pixel, scrolled up
+  and left but never right or down. That point is now the last pixel.
+- win32hle bink: `BinkGoto` found no frames after a whole movie. It sought by
+  bytes, round the Bink demuxer's own seek, whose frame count stayed at the
+  end. It now seeks with the demuxer, flushes the sound's decoder too, and
+  drops the sound queued from before the seek or of the frames passed over (#199, by [@cpressland](https://github.com/cpressland)).
+- native32 regbox32: the guest OS's own keys are never read from the host,
+  whether or not the box has them: HKCU `...\CurrentVersion\Explorer` and
+  `Policies`, `Environment`, `Volatile Environment`; HKLM `Explorer\Shell
+  Folders`, `User Shell Folders`, `Policies`, `ProfileList` and Session
+  Manager\Environment (`os_owned_key`). A host shell32 in a stage 1 process
+  had read the host's User Shell Folders and written C:\Users\<user>\OneDrive
+  paths into the box. `RegGetValueA/W` are boxed too (kernelbase opened the
+  host key itself).
 - win32hle: `WM_KEYDOWN`/`WM_KEYUP` set lParam's extended-key bit (24) for
   the keys Windows marks extended: the arrows, Insert, Delete, Home, End,
   Page Up and Down, and the right-hand Ctrl and Alt. A game reading the scan
@@ -1323,7 +1753,7 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   (`GetPrivateProfileStringA`/`IntA`, `WritePrivateProfileStringA`) shims every
   Win32 title needs at startup and for load/save — on libc/POSIX. `gdi32.c`
   gains `GetDeviceCaps` (reports a plain 32bpp desktop the size of the
-  framebuffer, so a software renderer takes the truecolour path) and
+  framebuffer, so a software renderer takes the truecolor path) and
   `GetStockObject`. Chosen by the first real title's import census (Fury³: 157
   imports / 5 DLLs; this lifts win32hle's coverage of it from 31 to 46).
   `kernel32_ext_selftest.c` round-trips a file, a `Global` block and an `.ini`
@@ -1419,7 +1849,7 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 - `lift32`: one-operand `mul`, `imul`, `div` and `idiv` at 8 and 16 bits use AX
   and DX:AX. Every width was lifted as the 32-bit EDX:EAX form, so `div cl`
   overwrote EDX. One-operand `mul`/`imul` now set CF and OF; signed
-  `INT_MIN / -1` takes the divide-by-zero path instead of C undefined behaviour.
+  `INT_MIN / -1` takes the divide-by-zero path instead of C undefined behavior.
   (`lift32_cpu` already had this right.) Eight difftest cases: 183/195 match,
   12 known divergences, 0 failures.
 

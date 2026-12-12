@@ -78,6 +78,22 @@ to a small offset while `CS_BASE` is the buffer, which is how such a driver
 calls through its own `cs:` dispatch table. If the program loads the module
 again elsewhere, the newest load wins.
 
+A driver the program's own loader lays out, rather than reading it straight
+into a buffer, is lifted at the address it will run at instead. Miles' AIL/32
+drivers are one-object LX "DLLs" (`A32ADLIB.DLL`, `A32SBDG.DLL`; Syndicate's
+`GAMEFM.DLL` and `GAMEDG.DLL`) that the API's `DLL_load` copies to the start of
+a block it allocates and fixes up there. `tools/le/ail32.py` lays a driver out
+at a base the same way and finds its entries (the API's function table, and the
+interrupt handlers it installs); the game's `run_lift.py` lifts it there, and
+its host has `DLL_load` load it at that base (its `dest` argument, with
+`DLLMEM_ALLOC` cleared) rather than in a block of its own, so the game's calls
+reach the lifted code with no mapping. Pick a base in committed memory no guest
+address uses: above the heap, below 256 MB (Syndicate uses 0x08000000 up).
+The drivers read the CRTC's port through selector 0040h, which is the BIOS data
+area here as under DOS/4GW, and the Sound Blaster driver's IRQ handler checks
+the PIC's in-service register for a spurious IRQ 7 (`OCW3 0Bh`), which dos32
+answers.
+
 ## Guest memory
 
 One 4 GB reservation; guest linear address = offset into it (`g_mem_base`).
@@ -127,6 +143,30 @@ That grain is coarser than hardware's and is what makes it safe.
   cursor back itself (Theme Park) needs it; the host captures the pointer to
   feed it.
 
+## Sound
+
+Two ways, by what the program does:
+
+- **It calls a sound library** (the Miles Sound System, HMI SOS): the host answers the
+  library's API, `mss.c` (Miles' digital API) and `mss_xmidi.c` (its XMIDI music, on an
+  emulated OPL3), mapped in `run_lift.py` OVERRIDES. The library's real-mode drivers never run.
+- **It drives the card itself, or through drivers lifted with it** (X-COM's own sound code;
+  Sierra's SCI drivers, `ADL.DRV` and `DACBLAST.DRV`; Miles' AIL/32 drivers, see "Code loaded
+  at run time"): `sb.c` puts a Sound Blaster Pro on
+  the bus. Its DSP plays 8-bit DMA (single-cycle, auto-init, high-speed and the SB16's 8-bit
+  commands) through the 8237's channels 0-3 and raises the card's IRQ; its FM chip, an OPL3
+  on ymfm (OPL2 programs see an OPL2's registers), answers at 388h-38Bh, base+0..3 and
+  base+8..9. A host links `sb.c`, `opl3.cpp` and ymfm, opens the mixer and calls
+  `sb_init(port, irq, dma)` with what the program expects (its setup file, or a driver's
+  defaults). The card plays as the mixer pulls it: a block ends, and its interrupt is raised,
+  when the mixer has taken its last byte; FM writes are stamped and played at their place in
+  the mix, a block late. `SB_LOG=1` traces the DSP's commands, the interrupts and the FM
+  writes a second (`2`: every FM write).
+
+With no sound device (`--headless`, a muted run), `audio_pump(wav)` pulls the mix at the
+clock's pace, so a card's blocks still end and a program waiting on them goes on; given a
+path, it writes the mix as a WAV.
+
 ## Video
 
 Mode 13h reads the window at `0xA0000`. VESA 640x400 to 1024x768 at 8 bpp,
@@ -149,6 +189,16 @@ DOS-era programs often have no frame limiter at all. Theme Park counts every
 timeout in frames and paces nothing, so natively its name prompt timed out in
 a fraction of a second. The host has to choose where to pace; Theme Park does it
 on its per-frame input poll.
+
+- `DOS32_EPOCH=<unix seconds>` (environment) pins the start time the DOS
+  clock counts from, so a program that seeds its random numbers from the clock
+  makes the same choices every run (UFO's manual-check page).
+- `dos32_kbhit_idle`: seconds each keyboard poll (int 21h `0Bh`) takes. UFO's
+  Geoscape steps game time between polls and nothing else; without it a day
+  went by in seconds.
+- The CMOS clock (int 1Ah `02h`/`04h`, BCD) reads the same guest clock; DOS
+  set date/time (int 21h `2Bh`/`2Dh`) is accepted and ignored. UFO waits for
+  the CMOS second to turn over at exit.
 
 ## Save states
 
@@ -218,8 +268,9 @@ Deliberate shortcuts, each with what would lift it:
 - Implicit es (`stos`, `movs` destination) is flat; only explicit `es:` has a base.
 - No unchained VGA (mode X) and no planar EGA: reported once if a program
   turns chain-4 off.
-- No sound hardware on the bus: Sound Blaster, MPU-401 and AdLib ports read
-  0xFF. Sound belongs at the program's sound-library API (HMI SOS, MSS), in
-  the game's host.
+- Sound hardware on the bus only with `sb.c` (a Sound Blaster Pro and its FM
+  chip); otherwise the Sound Blaster, MPU-401 and AdLib ports read 0xFF. No
+  MPU-401, Gravis or 16-bit DMA. A program that calls a sound library is
+  better answered at the library's API (Sound, above).
 - No real-mode code: DPMI `0300h` runs the host's own int handlers in real-mode
   form; `0301h`/`0302h` far calls are reported, not run.

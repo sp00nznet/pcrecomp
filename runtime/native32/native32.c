@@ -7,8 +7,10 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "native32.h"
+#include "ntguest.h"
 #include "image_loader.h"
 #include "recomp_trace.h"
 
@@ -30,6 +32,7 @@ xmm_t     g_xmm[8];
 uint32_t  g_mxcsr = 0x1F80;
 uint32_t  g_fs_base, g_gs_base;
 ptrdiff_t g_mem_base = 0;
+uint32_t g_es_base, g_cs_base, g_ds_base, g_ss_base;   /* Win9x segment bases (vxd32.c sets them) */
 uint32_t  g_cur_func;
 uint32_t  g_icall_trace[ICALL_TRACE_SIZE], g_icall_from[ICALL_TRACE_SIZE];
 uint32_t  g_icall_trace_idx, g_icall_count;
@@ -40,6 +43,10 @@ uint32_t native32_fs_mirror_lo, native32_fs_mirror_hi;
 
 typedef struct {
     uint32_t eax, ecx, edx, esp, ebx, esi, edi, ebp, fs, cur;
+    /* segment state is per thread too: Win9x guests (kernel32's threads,
+     * KRNL386's TIB) each run on their own fs/ss, and a wait switches threads */
+    uint16_t seg[6];
+    uint32_t gs, es_b, cs_b, ds_b, ss_b;
     double   st[8];
     int      fp_top;
     uint16_t fpu_cw;
@@ -52,6 +59,8 @@ static void regs_save(regs_t* r) {
     r->eax = g_eax; r->ecx = g_ecx; r->edx = g_edx; r->esp = g_esp;
     r->ebx = g_ebx; r->esi = g_esi; r->edi = g_edi; r->ebp = g_ebp;
     r->fs = g_fs_base; r->cur = g_cur_func;
+    r->seg[0] = g_seg_cs; r->seg[1] = g_seg_ds; r->seg[2] = g_seg_es; r->seg[3] = g_seg_fs; r->seg[4] = g_seg_gs; r->seg[5] = g_seg_ss;
+    r->gs = g_gs_base; r->es_b = g_es_base; r->cs_b = g_cs_base; r->ds_b = g_ds_base; r->ss_b = g_ss_base;
     memcpy(r->st, g_st, sizeof g_st); r->fp_top = g_fp_top; r->fpu_cw = g_fpu_cw;
     memcpy(r->mm, g_mm, sizeof g_mm);
     memcpy(r->xmm, g_xmm, sizeof g_xmm); r->mxcsr = g_mxcsr;
@@ -61,6 +70,8 @@ static void regs_load(const regs_t* r) {
     g_eax = r->eax; g_ecx = r->ecx; g_edx = r->edx; g_esp = r->esp;
     g_ebx = r->ebx; g_esi = r->esi; g_edi = r->edi; g_ebp = r->ebp;
     g_fs_base = r->fs; g_cur_func = r->cur;
+    g_seg_cs = r->seg[0]; g_seg_ds = r->seg[1]; g_seg_es = r->seg[2]; g_seg_fs = r->seg[3]; g_seg_gs = r->seg[4]; g_seg_ss = r->seg[5];
+    g_gs_base = r->gs; g_es_base = r->es_b; g_cs_base = r->cs_b; g_ds_base = r->ds_b; g_ss_base = r->ss_b;
     memcpy(g_st, r->st, sizeof g_st); g_fp_top = r->fp_top; g_fpu_cw = r->fpu_cw;
     memcpy(g_mm, r->mm, sizeof g_mm);
     memcpy(g_xmm, r->xmm, sizeof g_xmm); g_mxcsr = r->mxcsr;
@@ -77,6 +88,12 @@ static DWORD g_mach_tls = TLS_OUT_OF_INDEXES;
 #define BRIDGE_SLOTS 24
 
 #define GUEST_STACK (4u << 20)
+/* native32_guest_stack: the first guest thread's stack goes as high as it
+ * fits below this, if not anywhere VirtualAlloc likes. g_stack0_at is where
+ * native32_hold_image reserved it in this process before it ran (written
+ * from the launching process: the same image at the same base). */
+static uint32_t g_stack0_below, g_stack0_size, g_stack0_at;
+static volatile LONG g_stack0_taken;
 
 /* Static TLS (__declspec(thread), Borland's threadvars): the guest reads its
  * block as fs:[2Ch][index]. Windows sets that up only for modules its loader
@@ -91,6 +108,7 @@ static int g_tls_n;
 /* A guest thread's TIB. Lifted code reads fs:[n] as MEM32(g_fs_base + n); the
  * real TEB stays the host's, so a guest SEH frame never lands on a chain
  * Windows walks. The PEB is the real one: code that reads fs:[30h] wants it. */
+uint32_t native32_guest_peb;   /* syscall32.c: a lifted ntdll's own PEB */
 static uint32_t make_tib(uint32_t lo, uint32_t hi) {
     uint32_t* t = (uint32_t*)VirtualAlloc(NULL, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     t[0] = 0xFFFFFFFFu;                          /* ExceptionList: end of chain */
@@ -99,6 +117,22 @@ static uint32_t make_tib(uint32_t lo, uint32_t hi) {
     t[0x18 / 4] = (uint32_t)(uintptr_t)t;        /* Self                        */
     t[0x24 / 4] = GetCurrentThreadId();
     t[0x30 / 4] = __readfsdword(0x30);
+    if (native32_guest_peb) {
+        /* A lifted NT userland (ntdll + kernel32) reads its own PEB and the
+         * TEB fields NT 5 has: ClientId, the static Unicode string the A
+         * functions convert into, the deallocation stack. */
+        t[0x30 / 4] = native32_guest_peb;
+        t[0x20 / 4] = GetCurrentProcessId();
+        t[0xBF8 / 4] = 0x020A0000u;                       /* Length 0, MaximumLength 0x20A */
+        t[0xBFC / 4] = (uint32_t)(uintptr_t)t + 0xC00;    /* -> StaticUnicodeBuffer */
+        t[0xE0C / 4] = lo;                                /* DeallocationStack */
+        if (nt_guest_xp(native32_guest_peb)) {
+            /* XP's TEB+0x1A8 ACTIVATION_CONTEXT_STACK: its FrameListCache
+             * (+0xC) an empty list, as XP's kernel makes it (ntdll's
+             * RtlActivateActivationContextEx walks it) */
+            t[0x1B4 / 4] = t[0x1B8 / 4] = (uint32_t)(uintptr_t)t + 0x1B4;
+        }
+    }
     if (g_tls_n) {
         uint32_t* slots = (uint32_t*)calloc(MAX_TLS, 4);
         for (int i = 0; i < g_tls_n; i++) {
@@ -162,6 +196,7 @@ static void WINAPI tslot_free(void* v) {
     InterlockedExchange(&g_tid[k], 0);
 }
 
+extern void (*native32_on_enter)(void);
 void mach_enter(void) {
     if (!t_slot) {
         t_slot = tslot(GetCurrentThreadId(), 1) + 1;
@@ -184,26 +219,77 @@ void mach_enter(void) {
         ULONG guarantee = 64 * 1024;
         SetThreadStackGuarantee(&guarantee);
         m = (mstate*)calloc(1, sizeof *m);
-        uint32_t lo = (uint32_t)(uintptr_t)VirtualAlloc(NULL, GUEST_STACK,
-                          MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        uint32_t size = GUEST_STACK, lo = 0;
+        if (g_stack0_size && !InterlockedExchange(&g_stack0_taken, 1)) {
+            if (g_stack0_at)
+                lo = (uint32_t)(uintptr_t)VirtualAlloc((void*)(uintptr_t)g_stack0_at, g_stack0_size, MEM_COMMIT, PAGE_READWRITE);
+            /* Else the highest free span of that size below the limit, in 64 KB steps. */
+            for (uint32_t at = (g_stack0_below - g_stack0_size) & ~0xFFFFu; !lo && at >= 0x10000u && at < g_stack0_below;
+                 at -= 0x10000u) {
+                MEMORY_BASIC_INFORMATION mi;
+                if (VirtualQuery((void*)(uintptr_t)at, &mi, sizeof mi) && mi.State == MEM_FREE &&
+                    (uint32_t)(uintptr_t)mi.BaseAddress + mi.RegionSize >= at + g_stack0_size)
+                    lo = (uint32_t)(uintptr_t)VirtualAlloc((void*)(uintptr_t)at, g_stack0_size,
+                                                           MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            }
+            if (lo) size = g_stack0_size;
+            else fprintf(stderr, "[native32] no 0x%X bytes free below 0x%08X for the guest stack: placed anywhere\n",
+                         g_stack0_size, g_stack0_below);
+        }
+        if (!lo) lo = (uint32_t)(uintptr_t)VirtualAlloc(NULL, GUEST_STACK, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         /* The bridge copies BRIDGE_SLOTS words up from esp whatever the
          * callee takes, so the first call made from an empty stack must not
          * read off the end of it. With 64 bytes of headroom it did, and faulted
          * whenever ASLR left the next page unmapped: the selftest crashed on
          * about two runs in three. */
-        m->r.esp = lo + GUEST_STACK - BRIDGE_SLOTS * 4 - 64;
-        m->r.fs = make_tib(lo, lo + GUEST_STACK);
+        regs_save(&m->r);                 /* selectors as they stood (a new thread used to inherit them) */
+        m->r.esp = lo + size - BRIDGE_SLOTS * 4 - 64;
+        m->r.fs = make_tib(lo, lo + size);
         m->r.fpu_cw = 0x027F;
         m->r.mxcsr = 0x1F80;              /* exceptions masked, round to nearest */
         TlsSetValue(g_mach_tls, m);
     }
-    if (m->depth++ == 0) regs_load(&m->r);
+    if (m->depth++ == 0) { regs_load(&m->r); if (native32_on_enter) native32_on_enter(); }
 }
 
+void (*native32_on_enter)(void);
 void mach_leave(void) {
     mstate* m = (mstate*)TlsGetValue(g_mach_tls);
     if (--m->depth == 0) regs_save(&m->r);
     LeaveCriticalSection(&g_mach);
+}
+
+/* A host call that may wait on another guest thread gives up the machine at
+ * every level it holds: inside a window procedure (a callback, depth 2) one
+ * mach_leave still held it, and explorer's main thread, sending to the tray
+ * thread from its WM_CREATE, kept the tray thread from ever running. */
+int mach_release(void) {
+    mstate* m = (mstate*)TlsGetValue(g_mach_tls);
+    int n = m->depth;
+    regs_save(&m->r);
+    m->depth = 0;
+    for (int i = 0; i < n; i++) LeaveCriticalSection(&g_mach);
+    return n;
+}
+
+void mach_reacquire(int n) {
+    mach_enter();                                  /* reloads this thread's registers */
+    for (int i = 1; i < n; i++) EnterCriticalSection(&g_mach);
+    ((mstate*)TlsGetValue(g_mach_tls))->depth = n;
+}
+
+DWORD native32_wait(HANDLE h, DWORD ms) {
+    mstate* m = (mstate*)TlsGetValue(g_mach_tls);
+    int depth = m ? m->depth : 0;
+    regs_t r;
+    uint32_t fk = g_flag_k, fa = g_flag_a, fb = g_flag_b, fc = g_flag_cf;
+    regs_save(&r);
+    for (int i = 0; i < depth; i++) LeaveCriticalSection(&g_mach);
+    DWORD rc = WaitForSingleObject(h, ms);
+    for (int i = 0; i < depth; i++) EnterCriticalSection(&g_mach);
+    regs_load(&r);
+    g_flag_k = fk; g_flag_a = fa; g_flag_b = fb; g_flag_cf = fc;
+    return rc;
 }
 
 /* RECOMP_BACKEDGE's hand-over: let another guest thread take the machine.
@@ -219,7 +305,7 @@ static void native32_yield(void) {
 
 /* ---------------------------------------------------------------- modules */
 
-#define MAX_MODULES 32
+#define MAX_MODULES 64
 static struct { uint32_t base, span; int native; char name[MAX_PATH]; } g_mods[MAX_MODULES];
 static int g_mod_n;
 
@@ -337,8 +423,17 @@ int native32_in_guest(uint32_t va) {
  * variable, so it never launches again; the standard handles are passed on
  * explicitly, so a harness reading a pipe sees the child's output. */
 #define NATIVE32_HELD_ENV "NATIVE32_HELD"
+static uint32_t g_hold_range[8][2];   /* native32_hold_range: more spans the relaunch reserves */
+void native32_hold_range(uint32_t base, uint32_t size) {
+    for (int i = 0; i < 8; i++) if (!g_hold_range[i][1]) { g_hold_range[i][0] = base; g_hold_range[i][1] = size; return; }
+}
+
+void native32_guest_stack(uint32_t below, uint32_t size) {
+    g_stack0_below = below, g_stack0_size = size;
+}
 
 int native32_hold_image(const char* path, uint32_t base) {
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);   /* no box on the real desktop; children inherit it */
     char flag[16], me[MAX_PATH];
     if (GetEnvironmentVariableA(NATIVE32_HELD_ENV, flag, sizeof flag)) {
         SetEnvironmentVariableA(NATIVE32_HELD_ENV, NULL);  /* not passed on to what the guest starts */
@@ -363,20 +458,39 @@ int native32_hold_image(const char* path, uint32_t base) {
     for (int i = 0; i < 3; i++)
         if (std[i] && std[i] != INVALID_HANDLE_VALUE) SetHandleInformation(std[i], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
     GetModuleFileNameA(NULL, me, MAX_PATH);
-    SetEnvironmentVariableA(NATIVE32_HELD_ENV, "1");
-    BOOL made = CreateProcessA(me, GetCommandLineA(), NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &si, &pi);
-    SetEnvironmentVariableA(NATIVE32_HELD_ENV, NULL);
-    if (!made) {
-        fprintf(stderr, "[native32] cannot start the host again (error %lu)\n", GetLastError());
-        return 0;
-    }
-    if (!VirtualAllocEx(pi.hProcess, (void*)(uintptr_t)base, span, MEM_RESERVE, PAGE_NOACCESS)) {
-        fprintf(stderr, "[native32] 0x%08X+0x%X is taken at process start (error %lu): link the host "
-                "with a small /STACK and run the lifted code on a thread with a large one\n",
-                base, span, GetLastError());
+    /* With an ASLR host, bottom-up randomization can put the suspended
+     * child's first allocations in a span we hold: start it again (a few
+     * tries; a /DYNAMICBASE:NO host puts them at the bottom every time). */
+    for (int tries = 0;; tries++) {
+        SetEnvironmentVariableA(NATIVE32_HELD_ENV, "1");
+        BOOL made = CreateProcessA(me, GetCommandLineA(), NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &si, &pi);
+        SetEnvironmentVariableA(NATIVE32_HELD_ENV, NULL);
+        if (!made) {
+            fprintf(stderr, "[native32] cannot start the host again (error %lu)\n", GetLastError());
+            return 0;
+        }
+        int held = VirtualAllocEx(pi.hProcess, (void*)(uintptr_t)base, span, MEM_RESERVE, PAGE_NOACCESS) != NULL;
+        for (int r = 0; held && r < 8 && g_hold_range[r][1]; r++)
+            held = VirtualAllocEx(pi.hProcess, (void*)(uintptr_t)g_hold_range[r][0], g_hold_range[r][1], MEM_RESERVE, PAGE_NOACCESS) != NULL;
+        if (held) {
+            /* The guest stack below the image, before the WOW64 layer and
+             * the heaps take the low memory (native32_guest_stack). */
+            for (uint32_t at = (g_stack0_below - g_stack0_size) & ~0xFFFFu; g_stack0_size && at >= 0x10000u &&
+                 at < g_stack0_below; at -= 0x10000u)
+                if (VirtualAllocEx(pi.hProcess, (void*)(uintptr_t)at, g_stack0_size, MEM_RESERVE, PAGE_READWRITE)) {
+                    WriteProcessMemory(pi.hProcess, &g_stack0_at, &at, sizeof at, NULL);
+                    break;
+                }
+            break;
+        }
+        DWORD err = GetLastError();
         TerminateProcess(pi.hProcess, 1);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
+        if (tries < 8) continue;
+        fprintf(stderr, "[native32] 0x%08X+0x%X (or the native32_hold_range span) is taken at process start "
+                "(error %lu): link the host with a small /STACK and run the lifted code on a thread with a large one\n",
+                base, span, err);
         return 0;
     }
     HANDLE job = CreateJobObjectA(NULL, NULL);
@@ -387,6 +501,34 @@ int native32_hold_image(const char* path, uint32_t base) {
         AssignProcessToJobObject(job, pi.hProcess);
     }
     ResumeThread(pi.hThread);
+    if (getenv("NATIVE32_DEBUG_CHILD") && DebugActiveProcess(pi.dwProcessId)) {
+        /* The held process debugged from here: an exception its own handlers
+         * never see (a second chance, an exit unwind's STATUS_UNWIND) is
+         * reported with the lifted function it died in (the same image at
+         * the same base: g_cur_func's address is ours). */
+        DEBUG_EVENT ev;
+        DebugSetProcessKillOnExit(TRUE);
+        while (WaitForDebugEvent(&ev, INFINITE)) {
+            DWORD cont = DBG_CONTINUE;
+            if (ev.dwDebugEventCode == EXCEPTION_DEBUG_EVENT) {
+                EXCEPTION_RECORD* r = &ev.u.Exception.ExceptionRecord;
+                uint32_t cur = 0;
+                ReadProcessMemory(pi.hProcess, &g_cur_func, &cur, 4, NULL);
+                if (r->ExceptionCode != EXCEPTION_BREAKPOINT)
+                    fprintf(stderr, "[debug] exception %08lX at %p (%s chance) in sub_%08X\n", r->ExceptionCode,
+                            r->ExceptionAddress, ev.u.Exception.dwFirstChance ? "first" : "second", cur);
+                if (r->ExceptionCode != EXCEPTION_BREAKPOINT) cont = DBG_EXCEPTION_NOT_HANDLED;
+            } else if (ev.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT && ev.dwProcessId == pi.dwProcessId) {
+                ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, DBG_CONTINUE);
+                break;
+            } else if (ev.dwDebugEventCode == LOAD_DLL_DEBUG_EVENT && ev.u.LoadDll.hFile) {
+                CloseHandle(ev.u.LoadDll.hFile);
+            } else if (ev.dwDebugEventCode == CREATE_PROCESS_DEBUG_EVENT && ev.u.CreateProcessInfo.hFile) {
+                CloseHandle(ev.u.CreateProcessInfo.hFile);
+            }
+            ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, cont);
+        }
+    }
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
@@ -395,8 +537,12 @@ int native32_hold_image(const char* path, uint32_t base) {
 
 uint32_t native32_map(const char* path, uint32_t base) {
     uint32_t span = recomp_load_image(path, base);
-    if (!span || g_mod_n == MAX_MODULES) return 0;
+    if (g_mod_n == MAX_MODULES) { fprintf(stderr, "[load] more than %d modules\n", MAX_MODULES); return 0; }
+    if (!span) return 0;
     const char* file = strrchr(path, '\\');
+    /* a side-by-side assembly's DLL keeps its "sxs\<assembly>\" (native32_module):
+     * by its bare name the guest's loader got the system comctl32 for 6.0's file */
+    for (const char* p = path; (p = strstr(p, "\\sxs\\")) != NULL; p++) file = p;
     g_mods[g_mod_n].base = base;
     g_mods[g_mod_n].span = span;
     strncpy(g_mods[g_mod_n++].name, file ? file + 1 : path, MAX_PATH - 1);
@@ -428,9 +574,18 @@ uint32_t native32_map(const char* path, uint32_t base) {
 
 uint32_t native32_module(const char* name) {
     const char* file = strrchr(name, '\\');
+    size_t n = strlen(name);
     file = file ? file + 1 : name;
+    /* a module named with a directory ("sxs\X\comctl32.dll": a side-by-side
+     * assembly's DLL next to the system one of the same name) is that path's
+     * tail; it is never the answer for the bare name */
+    for (int i = 0; i < g_mod_n; i++) {
+        size_t k = strlen(g_mods[i].name);
+        if (strchr(g_mods[i].name, '\\') && n > k && name[n - k - 1] == '\\' && !_stricmp(name + n - k, g_mods[i].name))
+            return g_mods[i].base;
+    }
     for (int i = 0; i < g_mod_n; i++)
-        if (!_stricmp(g_mods[i].name, file)) return g_mods[i].base;
+        if (!strchr(g_mods[i].name, '\\') && !_stricmp(g_mods[i].name, file)) return g_mods[i].base;
     return 0;
 }
 
@@ -450,7 +605,24 @@ uint32_t native32_export(uint32_t base, const char* name) {
     else
         for (uint32_t i = 0; i < e->NumberOfNames; i++)
             if (!strcmp((const char*)(b + names[i]), name)) { idx = ords[i]; break; }
-    return idx < e->NumberOfFunctions && funcs[idx] ? base + funcs[idx] : 0;
+    if (idx >= e->NumberOfFunctions || !funcs[idx]) return 0;
+    /* A forwarder ("NTDLL.RtlAllocateHeap", "NTDLL.#12"): the RVA points into
+     * the export directory at that string. Followed to a guest module of that
+     * name, else to the host's DLL (Windows 2000's kernel32 HeapAlloc). */
+    if (funcs[idx] >= dd.VirtualAddress && funcs[idx] < dd.VirtualAddress + dd.Size) {
+        char dll[MAX_PATH];
+        const char* fwd = (const char*)(b + funcs[idx]);
+        const char* dot = strrchr(fwd, '.');
+        if (!dot || dot - fwd > MAX_PATH - 5) return 0;
+        _snprintf(dll, MAX_PATH - 1, "%.*s.dll", (int)(dot - fwd), fwd);
+        dll[MAX_PATH - 1] = 0;
+        const char* sym = dot[1] == '#' ? (const char*)(uintptr_t)strtoul(dot + 2, NULL, 10) : dot + 1;
+        uint32_t g = native32_module(dll);
+        if (g) return native32_export(g, sym);
+        HMODULE h = LoadLibraryA(dll);
+        return h ? (uint32_t)(uintptr_t)GetProcAddress(h, sym) : 0;
+    }
+    return base + funcs[idx];
 }
 
 /* ---------------------------------------------------------------- names */
@@ -490,7 +662,7 @@ static void native_bridge(void) {
     uint32_t fn = g_native_target;
     uint32_t* src = (uint32_t*)(uintptr_t)(g_esp + 4);   /* past the dummy ret */
     uint32_t this_ecx = g_ecx, r_eax, r_edx, purge;
-    uint16_t sw0, sw1;
+    uint16_t sw0, sw1, cw0;
     double r_st = 0;
     const char* saved_import = g_cur_import;
     if (native32_trace_native) {
@@ -531,6 +703,7 @@ static void native_bridge(void) {
      * (ArbitraryUserPointer, fs:[0x14], its old value saved and put back, so a
      * nested bridge through a callback unwinds in order). */
     __asm {
+        fnstcw cw0               ; the host's control word, put back below
         fnstsw ax
         mov  sw0, ax             ; x87 TOP before
         mov  edx, src
@@ -559,10 +732,20 @@ static void native_bridge(void) {
         mov  r_eax, eax
         mov  r_edx, edx
         mov  purge, ecx
+        fldcw cw0                ; see below
         fxam                     ; C3..C0 classify st(0)
         fnstsw ax
         mov  sw1, ax             ; x87 TOP after
     }
+    /* The x87 control word comes back as it went in. Direct3D (7, 8 and 9,
+     * unless the device is made with FPU_PRESERVE) sets the calling thread
+     * to 24-bit precision at CreateDevice and leaves it there. The lifted
+     * FPU is the host's C doubles, so from then on every lifted x87 result
+     * was rounded to a float's 24 bits, and nearbyint (fistp's rounding)
+     * stopped rounding: Red Faction's software-transformed vertices came out
+     * with broken 1/w, and its levels drew as streaks. The guest's own
+     * control word is g_fpu_cw, never the host's, so nothing the guest asked
+     * for is lost. Direct3D at 53 bits is only slower, as FPU_PRESERVE is. */
     /* A float result comes back in st(0): TOP moved down by exactly one and
      * st(0) is not empty. A native fninit/_fpreset also moves TOP; without the
      * fxam check that read as a returned float and pushed junk onto the lifted
@@ -586,17 +769,71 @@ static void native_bridge(void) {
     SetLastError(last_error);
 }
 
-static recomp_func_t dispatch_find(uint32_t va) {
-    uint32_t lo = 0, hi = recomp_dispatch_count;
+static recomp_func_t table_find(const recomp_dispatch_entry_t *t, uint32_t n, uint32_t va) {
+    uint32_t lo = 0, hi = n;
     while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2, m = recomp_dispatch_table[mid].address;
-        if (m == va) return recomp_dispatch_table[mid].func;
+        uint32_t mid = lo + (hi - lo) / 2, m = t[mid].address;
+        if (m == va) return t[mid].func;
         if (m < va) lo = mid + 1; else hi = mid;
     }
     return NULL;
 }
+#ifdef RECOMP_PARTS
+/* A host built with pcrecomp_gen_parts: each lifted module is its own DLL
+ * next to the exe (RECOMP_PARTS="a.dll,b.dll"), with its own dispatch table
+ * (recomp_part_dispatch). They load on the first lookup, after the guest's
+ * address ranges are taken. The exe stays small: one image of every lift
+ * outgrew what CreateProcess maps (error 308). */
+static struct { const recomp_dispatch_entry_t *t; uint32_t n, lo, hi; } g_parts[64];
+static int g_nparts;
+static INIT_ONCE g_parts_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK parts_load(PINIT_ONCE o, PVOID a, PVOID *c) {
+    (void)o; (void)a; (void)c;
+    char dir[MAX_PATH], path[MAX_PATH], list[] = RECOMP_PARTS, *ctx;
+    GetModuleFileNameA(NULL, dir, MAX_PATH);
+    char *e = strrchr(dir, '\\'); if (e) e[1] = 0;
+    for (char *p = strtok_s(list, ",", &ctx); p && g_nparts < 64; p = strtok_s(NULL, ",", &ctx)) {
+        snprintf(path, sizeof path, "%s%s", dir, p);
+        HMODULE h = LoadLibraryExA(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+        typedef const recomp_dispatch_entry_t *(*getf)(uint32_t *);
+        getf g = h ? (getf)(void *)GetProcAddress(h, "recomp_part_dispatch") : NULL;
+        if (!g) { fprintf(stderr, "[native32] part %s did not load (error %lu)\n", path, GetLastError()); fflush(stderr); TerminateProcess(GetCurrentProcess(), 3); }
+        int k = g_nparts++;
+        g_parts[k].t = g(&g_parts[k].n);
+        g_parts[k].lo = g_parts[k].n ? g_parts[k].t[0].address : 1;
+        g_parts[k].hi = g_parts[k].n ? g_parts[k].t[g_parts[k].n - 1].address : 0;
+    }
+    return TRUE;
+}
+#endif
+static recomp_func_t dispatch_find(uint32_t va) {
+    recomp_func_t f = table_find(recomp_dispatch_table, recomp_dispatch_count, va);
+#ifdef RECOMP_PARTS
+    InitOnceExecuteOnce(&g_parts_once, parts_load, NULL, NULL);
+    for (int i = 0; !f && i < g_nparts; i++)
+        if (va >= g_parts[i].lo && va <= g_parts[i].hi) f = table_find(g_parts[i].t, g_parts[i].n, va);
+#endif
+    return f;
+}
 
+/* native32_replace: a lifted function answered by the host instead, for every
+ * call that resolves its address (indirect calls, imports the guest's own
+ * loader snapped). Direct calls inside its own module still reach the lift. */
+#define MAX_REPLACE 256
+static struct { uint32_t va; recomp_func_t fn; } g_replace[MAX_REPLACE];
+static int g_nreplace;
+void native32_replace(uint32_t va, recomp_func_t fn) {
+    if (g_nreplace < MAX_REPLACE) g_replace[g_nreplace].va = va, g_replace[g_nreplace++].fn = fn;
+    else { fprintf(stderr, "[native32] native32_replace table full (%d): 0x%08X not replaced\n", MAX_REPLACE, va); abort(); }
+}
+
+static int lu2_is(uint32_t va);
+static int lu2_own(uint32_t va);
+static void lu2_funclet(void);
 recomp_func_t recomp_lookup(uint32_t va) {
+    if (lu2_is(g_cur_func) && va != g_cur_func && !lu2_own(va)) return lu2_funclet;   /* __local_unwind2's funclet call (eh32 section) */
+    for (int i = 0; i < g_nreplace; i++)
+        if (g_replace[i].va == va) return g_replace[i].fn;
     if (native_module_at(va)) return NULL;    /* its original code runs: recomp_lookup_import */
     return dispatch_find(va);
 }
@@ -1121,6 +1358,7 @@ static void* g_dd_primary[4];
 static void* g_dd_blt_mine[4];
 static void* g_dd_flip_mine[4];
 static void dd_patch(void** slot, void* mine, void** real);
+static void dd_prime(void* surf, int k);
 static HRESULT WINAPI dd_surf(int k, void* self, void* desc, void** out, void* outer) {
     HRESULT hr = g_dd_surf[k](self, desc, out, outer);
     DWORD* caps = desc ? (DWORD*)((uint8_t*)desc + 0x68) : NULL;   /* ddsCaps, both desc sizes */
@@ -1131,9 +1369,12 @@ static HRESULT WINAPI dd_surf(int k, void* self, void* desc, void** out, void* o
         *caps = was;
     }
     if (hr >= 0 && caps && (*caps & 0x200) && out && *out) {      /* DDSCAPS_PRIMARYSURFACE */
-        g_dd_primary[k] = *out;
-        dd_patch(&(*(void***)*out)[5], g_dd_blt_mine[k], (void**)&g_dd_blt[k]);    /* Blt */
-        dd_patch(&(*(void***)*out)[11], g_dd_flip_mine[k], (void**)&g_dd_flip[k]); /* Flip */
+        /* By the surface's version, not the DirectDraw's: IDirectDraw2 makes
+         * an IDirectDrawSurface (v1) too. Primed as k=1, its v1 vtable (already
+         * k=0's from an earlier primary) kept the old surface as k=0's primary,
+         * so the Surface2 queried from the new one was never primed and its
+         * blits never reached the host (Allegro 4's windowed DirectDraw: AGS). */
+        dd_prime(*out, k == 1 ? 0 : k);
     }
     return hr;
 }
@@ -1145,9 +1386,17 @@ static HRESULT WINAPI dd_surf(int k, void* self, void* desc, void** out, void* o
  * is black. */
 static void (*g_present_cb)(void* surface, int version);
 void native32_on_present(void (*cb)(void* surface, int version)) { g_present_cb = cb; }
+/* native32_on_present_take: the host shows a windowed game's frame itself
+ * (pcrecomp's presenter, present_show): a non-zero answer and the blit to the
+ * primary is not made, so the game's DirectDraw never draws over the window.
+ * It gets the blit's source rectangle (NULL: all of it): a game that blits
+ * only what changed (SexyApp) leaves the rest of its back buffer stale. */
+static int (*g_present_take)(void* surface, int version, const void* src_rect);
+void native32_on_present_take(int (*cb)(void* surface, int version, const void* src_rect)) { g_present_take = cb; }
 static const int g_dd_surf_ver[4] = { 1, 1, 4, 7 };
 static HRESULT WINAPI dd_blt(int k, void* self, RECT* dr, void* src, RECT* sr, DWORD f, void* fx) {
     if (g_present_cb && src && self == g_dd_primary[k]) g_present_cb(src, g_dd_surf_ver[k]);
+    if (g_present_take && src && self == g_dd_primary[k] && g_present_take(src, g_dd_surf_ver[k], sr)) return 0;
     return g_dd_blt[k](self, dr, src, sr, f, fx);
 }
 static HRESULT WINAPI dd_flip(int k, void* self, void* to, DWORD f) {
@@ -1161,6 +1410,39 @@ static HRESULT WINAPI dd_flip(int k, void* self, void* to, DWORD f) {
 DD_SURF_HOOKS(1, 0) DD_SURF_HOOKS(2, 1) DD_SURF_HOOKS(4, 2) DD_SURF_HOOKS(7, 3)
 static void* g_dd_blt_mine[4] = { (void*)dd_blt1, (void*)dd_blt2, (void*)dd_blt4, (void*)dd_blt7 };
 static void* g_dd_flip_mine[4] = { (void*)dd_flip1, (void*)dd_flip2, (void*)dd_flip4, (void*)dd_flip7 };
+/* The primary under another of its interfaces is the primary too: SexyApp
+ * (PopCap's framework) makes it through IDirectDraw7 and blits through the
+ * IDirectDrawSurface it queries from it, whose vtable is another one. So the
+ * primary's QueryInterface is hooked, and a surface interface it hands out
+ * gets the Blt and Flip hooks of its own version. IDirectDrawSurface3 shares
+ * IDirectDrawSurface2's slot (the same desc size and slots). */
+static const GUID g_dds_iid[5] = {
+    { 0x6c14db81, 0xa733, 0x11ce, { 0xa5, 0x21, 0x00, 0x20, 0xaf, 0x0b, 0xe5, 0x60 } },   /* IDirectDrawSurface */
+    { 0x57805885, 0x6eec, 0x11cf, { 0x94, 0x41, 0xa8, 0x23, 0x03, 0xc1, 0x0e, 0x27 } },   /* IDirectDrawSurface2 */
+    { 0xda044e00, 0x69b2, 0x11d0, { 0xa1, 0xd5, 0x00, 0xaa, 0x00, 0xb8, 0xdf, 0xbb } },   /* IDirectDrawSurface3 */
+    { 0x0b2b8630, 0xad35, 0x11d0, { 0x8e, 0xa6, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b } },   /* IDirectDrawSurface4 */
+    { 0x06675a80, 0x3b9b, 0x11d2, { 0xb9, 0x2f, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b } },   /* IDirectDrawSurface7 */
+};
+static const int g_dds_k[5] = { 0, 1, 1, 2, 3 };
+typedef HRESULT (WINAPI *dd_sqi_t)(void*, const GUID*, void**);
+static dd_sqi_t g_dd_sqi[4];
+static HRESULT WINAPI dd_sqi(int k, void* self, const GUID* riid, void** out) {
+    HRESULT hr = g_dd_sqi[k](self, riid, out);
+    for (int j = 0; hr >= 0 && out && *out && self == g_dd_primary[k] && j < 5; j++)
+        if (!memcmp(riid, &g_dds_iid[j], sizeof(GUID))) dd_prime(*out, g_dds_k[j]);
+    return hr;
+}
+static HRESULT WINAPI dd_sqi1(void* s, const GUID* r, void** o) { return dd_sqi(0, s, r, o); }
+static HRESULT WINAPI dd_sqi2(void* s, const GUID* r, void** o) { return dd_sqi(1, s, r, o); }
+static HRESULT WINAPI dd_sqi4(void* s, const GUID* r, void** o) { return dd_sqi(2, s, r, o); }
+static HRESULT WINAPI dd_sqi7(void* s, const GUID* r, void** o) { return dd_sqi(3, s, r, o); }
+static void* g_dd_sqi_mine[4] = { (void*)dd_sqi1, (void*)dd_sqi2, (void*)dd_sqi4, (void*)dd_sqi7 };
+static void dd_prime(void* surf, int k) {
+    g_dd_primary[k] = surf;
+    dd_patch(&(*(void***)surf)[0], g_dd_sqi_mine[k], (void**)&g_dd_sqi[k]);    /* QueryInterface */
+    dd_patch(&(*(void***)surf)[5], g_dd_blt_mine[k], (void**)&g_dd_blt[k]);    /* Blt */
+    dd_patch(&(*(void***)surf)[11], g_dd_flip_mine[k], (void**)&g_dd_flip[k]); /* Flip */
+}
 static HRESULT WINAPI dd_ident4(void* s, void* o, DWORD f) { return dd_ident(2, s, o, f); }
 static HRESULT WINAPI dd_ident7(void* s, void* o, DWORD f) { return dd_ident(3, s, o, f); }
 static HRESULT WINAPI dd_surf1(void* s, void* d, void** o, void* u) { return dd_surf(0, s, d, o, u); }
@@ -1253,6 +1535,9 @@ static void shim_DirectDrawCreateEx(void) { ddraw_create("DirectDrawCreateEx", 4
 /* _CxxThrowException: a guest throw is dispatched over the guest's own
  * frames (eh32.c), so the guest's catch blocks run. */
 void native32_shim_CxxThrowException(void);
+/* setjmp/longjmp over the guest's registers and its landing pads (eh32.c) */
+void native32_shim_setjmp(void);
+void native32_shim_longjmp(void);
 
 /* msvcrt helpers that take their arguments on the x87 stack (x87crt.c): the
  * bridge passes stack arguments only, and the lifted FPU stack is g_st. */
@@ -1268,10 +1553,35 @@ X87CRT(adj_fprem) X87CRT(adj_fprem1) X87CRT(adj_fptan) X87CRT(adj_fpatan)
 /* native32_set_codepage: the guest's ANSI code page (codepage.c). */
 #include "codepage.c"
 
+/* native32_set_command_line: the guest's argv, not the host's flags. */
+#include "cmdline32.c"
+
+/* native32_palette_device: the display as a 256-colour palette device. */
+#include "palette8.c"
+
 /* native32_registry: the guest's own registry subtrees, from a .reg file. */
 #include "reg32.c"
 
+/* msvcrt's _EH_prolog (and _EH_prolog3 kin are inline): not a C function. It
+ * builds its CALLER's frame -- pushes -1, the handler in eax and fs:[0], links
+ * the new record, saves ebp over its own return address and points ebp at it,
+ * then returns with esp 12 lower. Through the bridge the frame would be built
+ * on the host stack and the caller's ebp-relative arguments read garbage
+ * (Windows 2000 calc's WinMain got hInstance 0). */
+static void shim_EH_prolog(void) {
+    uint32_t ret = MEM32(g_esp);
+    g_esp -= 12;
+    MEM32(g_esp + 8) = 0xFFFFFFFFu;
+    MEM32(g_esp + 4) = g_eax;
+    MEM32(g_esp) = MEM32(g_fs_base);
+    MEM32(g_fs_base) = g_esp;
+    MEM32(g_esp + 12) = g_ebp;
+    g_ebp = g_esp + 12;
+    g_eax = ret;               /* "push eax; ret" leaves esp at E-12 */
+}
+
 static native32_shim_t g_builtin[] = {
+    { "_EH_prolog", shim_EH_prolog },
     { "CreateThread", shim_CreateThread },
     { "RaiseException", shim_RaiseException },
     { "RtlUnwind", shim_RtlUnwind },
@@ -1284,6 +1594,8 @@ static native32_shim_t g_builtin[] = {
     { "DirectDrawCreateEx", shim_DirectDrawCreateEx },
     { "GetForegroundWindow", shim_GetForegroundWindow },
     { "_CxxThrowException", native32_shim_CxxThrowException },
+    { "_setjmp3", native32_shim_setjmp }, { "_setjmp", native32_shim_setjmp },
+    { "longjmp", native32_shim_longjmp },
     { "_ftol", native32_shim_ftol },
     { "_CIsqrt", native32_shim_CIsqrt }, { "_CIsin", native32_shim_CIsin },
     { "_CIcos", native32_shim_CIcos }, { "_CItan", native32_shim_CItan },
@@ -1351,6 +1663,18 @@ int native32_bind(uint32_t base, native32_shim_t* shims, int nshims) {
             char ordname[MAX_PATH + 8];
             if (by_ord) _snprintf(ordname, sizeof ordname, "%s#%u", dll, *ilt & 0xFFFF);
             uint32_t va = 0;
+            /* "<dll>!<name>" replaces that export even of a GUEST module: a
+             * lifted ntdll's CsrClient* are answered by the host, not by
+             * csrss (win2000). A plain name never shims a guest import. */
+            if (!by_ord) {
+                size_t dl = strlen(dll);
+                for (int i = 0; !va && i < nshims; i++)
+                    if (!_strnicmp(shims[i].name, dll, dl) && shims[i].name[dl] == '!' &&
+                        !strcmp(shims[i].name + dl + 1, nm)) {
+                        va = shims[i].va;
+                        shimmed++;
+                    }
+            }
             for (int i = 0; !guest && !va && i < nshims; i++)
                 if (by_ord ? !_stricmp(shims[i].name, ordname) : !strcmp(shims[i].name, nm)) {
                     va = shims[i].va;
@@ -1419,6 +1743,12 @@ static struct recomp_ehframe* eh32_frames(void);
  * by a throw: the purge it had the last time it returned. */
 static struct { uint32_t va, purge; } cb_purge[1024];
 
+/* native32_cb_in/out: a host's look at every Windows -> guest call, on the
+ * guest stack's copy of its arguments (in) and at its result (out): w32kgdi
+ * translates the GDI handles window messages carry. NULL by default. */
+void (*native32_cb_in)(uint32_t* args);
+void (*native32_cb_out)(uint32_t* args, uint32_t* eax);
+
 static uint64_t __cdecl cb_run(uint32_t va, uint32_t* sp, uint32_t ecx, uint32_t* purge_out) {
     recomp_func_t f = IS_SHIM_VA(va) ? recomp_lookup_import(va) : recomp_lookup(va);
     if (native32_trace_callbacks)
@@ -1446,9 +1776,12 @@ static uint64_t __cdecl cb_run(uint32_t va, uint32_t* sp, uint32_t ecx, uint32_t
     guard.frames = eh32_frames();
     t_cb_guard = &guard;
     uint32_t eax, edx, purge, slot = (va >> 2) & 1023;
+    uint32_t* cb_args = (uint32_t*)(uintptr_t)(before + 4);
+    if (native32_cb_in) native32_cb_in(cb_args);
     if (!setjmp(guard.jb)) {
         f();
         eax = g_eax, edx = g_edx, purge = g_esp - before - 4;
+        if (native32_cb_out) native32_cb_out(cb_args, &eax);
         cb_purge[slot].va = va, cb_purge[slot].purge = purge;
     } else {
         /* ponytail: a callback never seen to return is assumed stdcall with
@@ -1623,6 +1956,13 @@ static int atl_thunk(CONTEXT* c, uint32_t pc) {
 static LONG CALLBACK native32_veh(EXCEPTION_POINTERS* ep) {
     EXCEPTION_RECORD* er = ep->ExceptionRecord;
     uint32_t pc = (uint32_t)(uintptr_t)er->ExceptionAddress;
+    if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && getenv("PCRECOMP_FAULTTRACE")) {   /* the guest's stack at a host fault */
+        fprintf(stderr, "[fault] AV at %p (%08X) in %08X, guest esp %08X:", er->ExceptionAddress,
+                er->NumberParameters >= 2 ? (uint32_t)er->ExceptionInformation[1] : 0, g_cur_func, g_esp);
+        for (int i = 0; i < 24 && g_esp; i++) fprintf(stderr, " %08X", MEM32(g_esp + 4 * i));
+        fprintf(stderr, "\n");
+        recomp_dump_trace("fault");
+    }
     if (er->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION && lifted_in_native(pc)) {
         t_lin_va = pc;                          /* native code reached a lifted one */
         ep->ContextRecord->Eip = (DWORD)(uintptr_t)lin_tramp;
@@ -1770,6 +2110,7 @@ static void native32_mute(void) {
 }
 
 void native32_init(void) {
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);   /* no box on the real desktop; children inherit it */
     native32_mute();
     eh32_init();
     /* Every Windows -> guest call relies on the guest's code faulting when it
@@ -1812,6 +2153,183 @@ void native32_dump_icalls(int n) {
 #include "eh32.c"
 #include "x87crt.c"
 
+/* ---- MSVC's __local_unwind2, in C ----------------------------------------
+ * The CRT helper that runs a frame's __finally blocks down to a try level
+ * (a `return` out of a __try, and every unwind). A finally block that tests
+ * AbnormalTermination() can end in code it shares with its function's exit
+ * (Windows 2000's ntdll, RtlDosPathNameToNtPathName_U's finally: on a path
+ * it cannot convert it frees its buffer, `mov esp, [ebp-18h]` and returns
+ * FALSE from the function itself). Natively that return leaves
+ * __local_unwind2 behind; lifted, the funclet returns to it as a C call with
+ * esp moved, and its loop read the scope table off the wrong stack (cmd
+ * `dir ""` and the folder window's GetFileAttributesW("") faulted). Here a
+ * funclet that comes back with esp moved has done its function's exit:
+ * the unwind restores its own state and goes on, and the function's own
+ * continuation after the unwind returns the same way (its result in al is
+ * the same failure). Each copy is found by its bytes in every guest module. */
+#define LU2_MAX 16
+static uint32_t g_lu2[LU2_MAX], g_lu2_jmp[LU2_MAX * 4];   /* its entries; its own jumps' targets (lifted as chunks) */
+static int g_nlu2, g_nlu2_jmp;
+/* What its `call [ebx+esi*4+8]` reaches (recomp_lookup while g_cur_func is a
+ * __local_unwind2): the funclet, and a return with esp moved undone. */
+static void lu2_funclet(void) {
+    uint32_t esp = g_esp, ebp = g_ebp, ebx = g_ebx, esi = g_esi, edi = g_edi, fs0 = MEM32(g_fs_base);
+    uint32_t cur = g_cur_func;
+    g_cur_func = 0;                                       /* the funclet itself, not this again */
+    recomp_func_t f = recomp_lookup(MEM32(g_ebx + g_esi * 4 + 8));
+    g_cur_func = cur;
+    if (f) f();
+    if (g_esp != esp + 4) {                               /* it did its function's exit: back to the unwind */
+        g_esp = esp + 4, g_ebp = ebp, g_ebx = ebx, g_esi = esi, g_edi = edi;
+        MEM32(g_fs_base) = fs0;
+    }
+}
+static int lu2_is(uint32_t va) {
+    for (int i = 0; i < g_nlu2; i++) if (g_lu2[i] == va) return 1;
+    return 0;
+}
+static int lu2_own(uint32_t va) {
+    for (int i = 0; i < g_nlu2_jmp; i++) if (g_lu2_jmp[i] == va) return 1;
+    return 0;
+}
+
+/* push ebx; push esi; push edi; mov eax, [esp+10h]; push eax; push -2; push handler;
+ * push fs:[0]; mov fs:[0], esp */
+int native32_local_unwind2(void) {
+    static const uint8_t pre[] = { 0x53, 0x56, 0x57, 0x8B, 0x44, 0x24, 0x10, 0x50, 0x6A, 0xFE, 0x68 };
+    static const uint8_t post[] = { 0x64, 0xFF, 0x35, 0, 0, 0, 0, 0x64, 0x89, 0x25, 0, 0, 0, 0 };
+    for (int i = 0; i < g_mod_n && g_nlu2 < LU2_MAX; i++) {
+        uint8_t* b = (uint8_t*)(uintptr_t)g_mods[i].base;
+        uint32_t size = ((IMAGE_NT_HEADERS32*)(b + ((IMAGE_DOS_HEADER*)b)->e_lfanew))->OptionalHeader.SizeOfImage;
+        for (uint32_t o = 0x1000; o + 40 < size && g_nlu2 < LU2_MAX; o++)
+            if (b[o] == 0x53 && !memcmp(b + o, pre, sizeof pre) && !memcmp(b + o + 15, post, sizeof post) &&
+                recomp_lookup(g_mods[i].base + o)) {
+            {
+                uint32_t va = g_mods[i].base + o;
+                g_lu2[g_nlu2++] = va;
+                for (uint32_t k = o; k < o + 0x60 && k + 6 < size && g_nlu2_jmp < LU2_MAX * 4; k++)
+                    if (b[k] == 0x0F && (b[k + 1] & 0xF0) == 0x80)
+                        g_lu2_jmp[g_nlu2_jmp++] = g_mods[i].base + k + 6 + *(int32_t*)(b + k + 2);
+                    else if ((b[k] & 0xF0) == 0x70 || b[k] == 0xEB)
+                        g_lu2_jmp[g_nlu2_jmp++] = g_mods[i].base + k + 2 + (int8_t)b[k + 1];
+            }
+            }
+    }
+    return g_nlu2;
+}
+
+/* ---- the RPC client call guard ------------------------------------------
+ * A guest MIDL client stub calls NdrClientCall2/NdrClientCall, and the RPC
+ * runtime RAISES a communication failure (RPC_S_SERVER_UNAVAILABLE when the
+ * host refuses the endpoint mapper: no host RPC). Windows 2000's ole32 calls
+ * rpcss with no __except around those stubs: rpcss is always there. Here
+ * it is not, so a failure no guest frame takes ends that call instead: the
+ * __finally blocks the call entered run (an unwind, as RtlUnwind's), and
+ * the stub returns the status, as a [comm_status] procedure does.
+ * native32_rpc_guard(va) wraps one lifted export; native32_rpc_fail is the
+ * unhandled-exception path's question "is a guarded call live?". */
+typedef struct rpc_guard {
+    struct rpc_guard* prev;
+    jmp_buf jb;
+    uint32_t chain, esp, ebx, esi, edi, ebp, func, status;
+    struct recomp_ehframe* frames;
+    cb_guard_t* cb;
+} rpc_guard_t;
+static __declspec(thread) rpc_guard_t* t_rpc_guard;
+static recomp_func_t g_rpc_orig[2];
+
+static void rpc_guarded(int k) {
+    rpc_guard_t g;
+    g.prev = t_rpc_guard, g.chain = MEM32(g_fs_base), g.frames = eh32_frames(), g.cb = t_cb_guard;
+    g.esp = g_esp, g.ebx = g_ebx, g.esi = g_esi, g.edi = g_edi, g.ebp = g_ebp, g.func = g_cur_func;
+    t_rpc_guard = &g;
+    if (!setjmp(g.jb)) g_rpc_orig[k]();                /* the lifted export: pops its return address (cdecl) */
+    else {
+        MEM32(g_fs_base) = g.chain;
+        t_frames = g.frames, t_cb_guard = g.cb;
+        g_esp = g.esp + 4, g_ebx = g.ebx, g_esi = g.esi, g_edi = g.edi, g_ebp = g.ebp, g_cur_func = g.func;
+        g_eax = g.status, g_edx = 0;
+        fprintf(stderr, "[rpc] client call failed with %08X: returned to the stub, not raised\n", g.status);
+    }
+    t_rpc_guard = g.prev;
+}
+static void shim_rpc_call2(void) { rpc_guarded(0); }
+static void shim_rpc_call(void) { rpc_guarded(1); }
+
+void native32_rpc_guard(uint32_t ndr_client_call2, uint32_t ndr_client_call) {
+    recomp_func_t f;
+    if (ndr_client_call2 && (f = recomp_lookup(ndr_client_call2)) != NULL) g_rpc_orig[0] = f, native32_replace(ndr_client_call2, shim_rpc_call2);
+    if (ndr_client_call && (f = recomp_lookup(ndr_client_call)) != NULL) g_rpc_orig[1] = f, native32_replace(ndr_client_call, shim_rpc_call);
+}
+
+/* XP's ole32 registers a CLSCTX_LOCAL_SERVER class object by marshaling it
+ * through rpcss's OXID resolver, which a guest never has (no host RPC), so
+ * CoRegisterClassObject failed for explorer's own TaskBand, TrayBandSiteService
+ * and its desktop classes (INPROC|LOCAL): no taskbar bands. Another process
+ * cannot reach a guest's class object anyway; a failed registration that
+ * asked for the local server is made again in process only. */
+static recomp_func_t g_coreg_orig;
+static void shim_co_register(void) {
+    uint32_t sp = g_esp, a[6];
+    for (int i = 0; i < 6; i++) a[i] = MEM32(sp + 4 * i);
+    g_coreg_orig();
+    if ((int32_t)g_eax < 0 && (a[3] & 4) && (a[3] & ~4u)) {
+        g_esp = sp;
+        for (int i = 0; i < 6; i++) MEM32(sp + 4 * i) = a[i];
+        MEM32(sp + 0xC) = a[3] & ~4u;
+        g_coreg_orig();
+    }
+}
+void native32_co_register_guard(uint32_t co_register_class_object) {
+    recomp_func_t f;
+    if (co_register_class_object && (f = recomp_lookup(co_register_class_object)) != NULL)
+        g_coreg_orig = f, native32_replace(co_register_class_object, shim_co_register);
+}
+
+/* A lifted netapi32's workstation calls go to wkssvc over \pipe\wkssvc, which
+ * the file box refuses: rpcrt4 raises ERROR_ACCESS_DENIED (not an RPC_S_*
+ * status, so not the guard's above) into netapi32's own RpcExcept, and that
+ * resume sometimes went to address 0 (XP explorer, ~1 run in 8, through
+ * shdocvw's NetGetJoinInformation). They are refused before the RPC, as the
+ * host proxy's NetWkstaGetInfo is (regbox32.c): no workstation service to ask.
+ * All are stdcall (server, x, out*): *out = NULL, and for
+ * NetGetJoinInformation *type = NetSetupUnknownStatus. */
+static void net_refuse3(void) {
+    uint32_t sp = g_esp;
+    if (MEM32(sp + 12)) MEM32(MEM32(sp + 12)) = 0;
+    g_eax = ERROR_ACCESS_DENIED, g_esp += 4 + 12;
+}
+static void net_join_refuse(void) {
+    uint32_t sp = g_esp;
+    if (MEM32(sp + 8)) MEM32(MEM32(sp + 8)) = 0;
+    if (MEM32(sp + 12)) MEM32(MEM32(sp + 12)) = 0;
+    g_eax = ERROR_ACCESS_DENIED, g_esp += 4 + 12;
+}
+void native32_netapi_refuse(void) {
+    static const char* wks[] = { "NetWkstaGetInfo", "NetWkstaUserGetInfo" };
+    uint32_t n = native32_module("netapi32.dll"), va;
+    if (!n) return;
+    for (int i = 0; i < 2; i++) if ((va = native32_export(n, wks[i]))) native32_replace(va, net_refuse3);
+    if ((va = native32_export(n, "NetGetJoinInformation"))) native32_replace(va, net_join_refuse);
+}
+
+/* An RPC status (RPC_S_*, 0x6A4..0x7FF, or its HRESULT) no guest frame took
+ * inside a guarded call: unwind the guest frames the call entered and end
+ * it. Returns only if there is no such call (or a callback is newer). */
+void native32_rpc_fail(uint32_t er, uint32_t ctx) {
+    rpc_guard_t* g = t_rpc_guard;
+    uint32_t code = er ? MEM32(er) : 0, c = (code & 0xFFFF0000u) == 0x80070000u ? code & 0xFFFF : code;
+    if (!g || g->cb != t_cb_guard || c < 0x6A4 || c > 0x7FF) return;
+    MEM32(er + 4) |= SEH_UNWINDING;
+    for (uint32_t reg = MEM32(g_fs_base); reg && reg != 0xFFFFFFFFu && reg != g->chain; ) {
+        seh_call(MEM32(reg + 4), er, reg, ctx);
+        reg = MEM32(reg);
+        MEM32(g_fs_base) = reg;
+    }
+    g->status = c;
+    longjmp(g->jb, 1);
+}
+
 /* native32_headless: see the header. */
 int native32_headless(void) {
     char name[64];
@@ -1837,3 +2355,52 @@ int native32_headless(void) {
     CloseDesktop(desk);
     return (int)rc;
 }
+
+uint32_t native32_shim_va(const char* name) {
+    if ((uintptr_t)name < 0x10000) return 0;          /* an ordinal: no name to match */
+    for (int i = 0; i < g_nshims; i++)
+        if (!strchr(g_shims[i].name, '!') && !strchr(g_shims[i].name, '#') && !strcmp(g_shims[i].name, name))
+            return g_shims[i].va;
+    return 0;
+}
+
+/* A built-in shim by name ("RtlUnwind"): for native32_replace. */
+recomp_func_t native32_shim(const char* name) {     /* a built-in shim, by name */
+    for (int i = 0; i < (int)(sizeof g_builtin / sizeof g_builtin[0]); i++)
+        if (!strcmp(g_builtin[i].name, name)) return g_builtin[i].fn;
+    return NULL;
+}
+
+/* PCRECOMP_MUTE with Windows' own winmm lifted: no audio device is ever opened.
+ * The lifted winmm would load the host's drivers (wdmaud) on its first device
+ * call; under the mute it reports no devices and refuses every open
+ * (MMSYSERR_NODRIVER), so a program like Sound Recorder runs without one. */
+static void mm_none0(void) { g_eax = 0; g_esp += 4; }
+static void mm_nodrv5(void) { g_eax = 6; g_esp += 4 + 20; }
+static void mm_nodrv6(void) { g_eax = 6; g_esp += 4 + 24; }
+void native32_mute_winmm(void) {
+    static const char* none[] = { "waveOutGetNumDevs", "waveInGetNumDevs", "midiOutGetNumDevs",
+                                  "midiInGetNumDevs", "mixerGetNumDevs", "auxGetNumDevs" };
+    static const char* open5[] = { "midiOutOpen", "midiInOpen", "mixerOpen" };
+    uint32_t w = native32_module("winmm.dll"), va;
+    if (!w || !getenv("PCRECOMP_MUTE")) return;
+    for (int i = 0; i < 6; i++) if ((va = native32_export(w, none[i]))) native32_replace(va, mm_none0);
+    for (int i = 0; i < 3; i++) if ((va = native32_export(w, open5[i]))) native32_replace(va, mm_nodrv5);
+    if ((va = native32_export(w, "waveOutOpen"))) native32_replace(va, mm_nodrv6);
+    if ((va = native32_export(w, "waveInOpen"))) native32_replace(va, mm_nodrv6);
+}
+
+#ifdef RECOMP_ABI_CHECK
+/* RECOMP_CALL_K's claim broke: the callee changed a register the lift's
+ * LIFT32_ABI plan says it keeps (recomp_types.h). Reported once a caller. */
+void recomp_abi_violation(uint32_t caller, uint32_t mask)
+{
+    static uint32_t seen[256];
+    uint32_t h = (caller * 2654435761u) >> 24;
+    if (seen[h] == caller) return;
+    seen[h] = caller;
+    fprintf(stderr, "[abi] 0x%08X: a callee changed %s%s%s%s\n", caller,
+            mask & 1 ? "ebx " : "", mask & 2 ? "esi " : "", mask & 4 ? "edi " : "", mask & 8 ? "ebp" : "");
+    fflush(stderr);
+}
+#endif

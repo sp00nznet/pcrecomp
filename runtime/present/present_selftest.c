@@ -1,0 +1,263 @@
+/*
+ * present_selftest.c - the presenter's checks, with no window and no game:
+ * where the picture goes, the pixel formats, the ini, the command line, the
+ * title bar, the BMP header, the pad's controller.ini (Windows), and
+ * present_test drawing a made-up picture through every scaling offscreen
+ * (Direct3D 11 or WARP on Windows, SDL's software renderer elsewhere).
+ *
+ *   Windows: clang-cl /I. present_selftest.c present.c present_win.c present_d3d.c pad.c
+ *              user32.lib gdi32.lib shell32.lib d3d11.lib dxgi.lib dxguid.lib
+ *   Linux:   cc -I. present_selftest.c present.c present_sdl.c $(sdl2-config --cflags --libs) -lm
+ *   then:    present_selftest [DIR]     (DIR: where the BMPs go; default the temp folder)
+ *
+ * Prints one line per check and exits with the number that failed.
+ */
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <SDL.h>
+#endif
+
+#include "present_int.h"
+
+static int fails;
+static void check(const char* what, int ok) {
+    printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+    fails += !ok;
+}
+
+/* A 320x200 picture in 8 bits: a white frame round a red field, a blue square. */
+static uint8_t pic[320 * 200];
+static uint32_t pal[256];
+
+static int frame(present_frame* f) {
+    memset(f, 0, sizeof *f);
+    f->px = pic; f->w = 320; f->h = 200; f->bpp = 8; f->pal = pal; f->aspect_w = 4; f->aspect_h = 3;
+    return 1;
+}
+
+static const char* note_text;
+static const char* note(void) { return note_text; }
+
+static int keys_down, mute_calls;
+static void key(int sc, int down) { (void)sc; keys_down += down ? 1 : -1; }
+static void mute(int on) { (void)on; mute_calls++; }
+#ifdef _WIN32
+static int game_keys;               /* what reached a present_attach'd window's own procedure */
+static LPARAM game_mouse;
+static LRESULT CALLBACK game_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == WM_KEYDOWN) game_keys++;
+    if (m == WM_MOUSEMOVE) game_mouse = lp;
+    return DefWindowProcA(h, m, wp, lp);
+}
+#endif
+
+present_hooks present_title = { .name = "Selftest", .section = "display", .scale = PRESENT_INTEGER,
+                                .frame = frame, .key = key, .note = note, .mute = mute };
+
+static int rect_is(const present_rect* r, int l, int t, int w, int h) {
+    return r->left == l && r->top == t && r->right - r->left == w && r->bottom - r->top == h;
+}
+
+static uint32_t bmp_px(const char* path, int x, int y, int* w, int* h) {
+    uint8_t hd[54];
+    uint32_t v = 0xDEADBEEF;
+    FILE* f = fopen(path, "rb");
+    if (!f) return v;
+    if (fread(hd, 1, 54, f) == 54) {
+        *w = hd[18] | hd[19] << 8 | hd[20] << 16 | hd[21] << 24;
+        *h = -(int)(hd[22] | hd[23] << 8 | hd[24] << 16 | (uint32_t)hd[25] << 24);
+        fseek(f, 54 + ((long)y * *w + x) * 4, SEEK_SET);
+        if (fread(&v, 4, 1, f) != 1) v = 0xDEADBEEF;
+    }
+    fclose(f);
+    return v;
+}
+
+int main(int argc, char** argv) {
+    present_rect r;
+    present_frame f;
+    char dir[1024], path[1100], t[256];
+
+    /* where the picture goes */
+    frame(&f);
+    present_fit(1440, 1080, &f, PRESENT_SHARP, &r);
+    check("320x200 at 4:3 fills 1440x1080", rect_is(&r, 0, 0, 1440, 1080));
+    present_fit(1440, 1080, &f, PRESENT_INTEGER, &r);
+    check("320x200 integer in 1440x1080: 4x, 1280x800 centered", rect_is(&r, 80, 140, 1280, 800));
+    present_fit(1920, 1080, &f, PRESENT_SMOOTH, &r);
+    check("320x200 at 4:3 in 1920x1080: bars at the sides", rect_is(&r, 240, 0, 1440, 1080));
+    f.w = 640; f.h = 480; f.aspect_w = f.aspect_h = 0;
+    present_fit(1440, 1080, &f, PRESENT_NEAREST, &r);
+    check("640x480 square in 1440x1080", rect_is(&r, 0, 0, 1440, 1080));
+    present_fit(856, 600, &f, PRESENT_SHARP, &r);
+    check("640x480 in 856x600: bars at the sides", rect_is(&r, 28, 0, 800, 600));
+    f.w = 1920; f.h = 1080;
+    present_fit(1280, 720, &f, PRESENT_INTEGER, &r);
+    check("integer, larger than the window: shrunk to fit, not cut", rect_is(&r, 0, 0, 1280, 720));
+
+    /* the pixel formats */
+    {
+        static const uint16_t p16[4] = { 0xFFFF, 0xF800, 0x07E0, 0x001F };
+        static const uint32_t p32[4] = { 0x123456, 0, 0x654321, 0 };
+        static const uint8_t p8[3] = { 0, 1, 2 };
+        uint32_t pl[256] = { 0x000000, 0xFF8000, 0xFFFFFF };
+        present_frame a = { p16, 4, 1, 16, 0, NULL, 0, 0 }, b = { p32, 1, 2, 32, 8, NULL, 0, 0 }, c = { p8, 3, 1, 8, 0, pl, 0, 0 };
+        const uint32_t* o = present_xrgb(&a);
+        check("5-6-5: white is FFFFFF, each primary full", o && o[0] == 0xFFFFFF && o[1] == 0xFF0000 && o[2] == 0x00FF00 && o[3] == 0x0000FF);
+        o = present_xrgb(&b);
+        check("32-bit rows with a pitch are packed", o && o[0] == 0x123456 && o[1] == 0x654321);
+        o = present_xrgb(&c);
+        check("8-bit through the palette", o && o[0] == 0 && o[1] == 0xFF8000 && o[2] == 0xFFFFFF);
+    }
+
+    /* the ini, the settings and the command line */
+    remove(present_ini());
+    present_load_settings();
+    check("no ini: the title's scaling, vsync on", g_present.scale == PRESENT_INTEGER && g_present.vsync == 1 && !g_present.look);
+    g_present.scale = PRESENT_CRT; g_present.look = 1;
+    present_save_settings();
+    present_save_place(10, 20, 640, 480);
+    present_ini_set("game", "fps", "25");
+    g_present.scale = 0; g_present.look = 0;
+    present_load_settings();
+    {
+        int x, y, w, h;
+        check("settings round trip", g_present.scale == PRESENT_CRT && g_present.look == 1);
+        check("the window's place round trip", present_saved_place(&x, &y, &w, &h) && x == 10 && y == 20 && w == 640 && h == 480);
+        check("another section beside it", present_ini_int("game", "fps", 0) == 25 && present_ini_int("game", "x", 7) == 7);
+    }
+    {
+        char* av[] = { "x", "--scale", "nearest", "--fullscreen", "--look", "vivid", "--gdi", "--other" };
+        int i = 1, taken = 0;
+        for (; i < 8; i++) taken += present_arg(8, av, &i);
+        check("--scale --fullscreen --look --gdi taken, --other not", taken == 4 && g_present.scale == PRESENT_NEAREST &&
+              g_present.fullscreen && g_present.look && g_present.gdi);
+        g_present.gdi = 0; g_present.fullscreen = 0;
+    }
+    remove(present_ini());
+
+    /* the title bar (PCRECOMP_MUTE=1 in the environment would add ", muted") */
+    g_present.muted = 0;
+    present_changed_at = 0;
+    present_caption(t, sizeof t, 5000);
+    check("title: the name", !strcmp(t, "Selftest"));
+    present_changed_at = 4000; g_present.scale = PRESENT_SHARP; g_present.look = 1;
+    present_caption(t, sizeof t, 5000);
+    check("title: a change shows the scaling", !strcmp(t, "Selftest - sharp, vivid"));
+    note_text = "Saved slot 1";
+    present_caption(t, sizeof t, 5000);
+    check("title: the title's note first", !strcmp(t, "Selftest - Saved slot 1"));
+    note_text = NULL; present_changed_at = 0; g_present.look = 0;
+
+    /* keys held when the window loses the keyboard; mute */
+    present_key(0x38, 1); present_key(0xE038, 1); present_key(0x1E, 1); present_key(0x1E, 0);
+    present_release_held();
+    check("the focus lost: every key the game holds is let go", keys_down == 0);
+    remove(present_ini());
+#ifdef _WIN32
+    _putenv("PCRECOMP_MUTE=1");
+#else
+    setenv("PCRECOMP_MUTE", "1", 1);
+#endif
+    present_load_settings();
+    check("PCRECOMP_MUTE=1 mutes the run", g_present.muted == 1);
+    present_toggle_mute();
+    check("Mute: the title's hook and [sound] mute", mute_calls == 1 && !g_present.muted && present_ini_int("sound", "mute", 7) == 0);
+    remove(present_ini());
+
+#ifdef _WIN32
+    /* the pad's mapping file */
+    {
+        char ini[MAX_PATH];
+        GetTempPathA(MAX_PATH, ini);
+        strcat(ini, "present_selftest_controller.ini");
+        remove(ini);
+        present_pad_load(ini, "a = ENTER ; select\r\nrt = CTRL\r\nstick_up = UPARROW\r\nlb = z\r\nx = F5\r\n");
+        check("controller.ini written and read", present_pad_mapped("a") == VK_RETURN && present_pad_mapped("rt") == VK_CONTROL &&
+              present_pad_mapped("stick_up") == VK_UP && present_pad_mapped("lb") == 'Z' && present_pad_mapped("x") == VK_F5);
+        char l1[] = "b = SEMICOLON   ; a comment", l2[] = "y = nonsense";
+        check("a comment, and a bad key refused", present_pad_line(l1, 1) && present_pad_mapped("b") == VK_OEM_1 &&
+              !present_pad_line(l2, 2));
+        int a = present_pad_press(VK_UP, 1), b = present_pad_press(VK_UP, 1), c = present_pad_press(VK_UP, 0),
+            d = present_pad_press(VK_UP, 0);
+        check("two inputs on one key: down with the first, up with the last", a && !b && !c && d);
+        char l3[] = "pointer = left_stick", l4[] = "a = MOUSE1", l5[] = "pointer = middle";
+        check("the pointer: a stick, the mouse's buttons", present_pad_line(l3, 3) && present_pad_pointer == 1 &&
+              present_pad_line(l4, 4) && present_pad_mapped("a") == VK_LBUTTON && !present_pad_line(l5, 5));
+        remove(ini);
+    }
+    /* present_attach: a window the game draws itself (hidden, as a --headless run's is) */
+    {
+        WNDCLASSA wc = { 0 };
+        wc.lpfnWndProc = game_proc;
+        wc.lpszClassName = "present_selftest_game";
+        RegisterClassA(&wc);
+        HWND h = CreateWindowExA(0, wc.lpszClassName, "game", WS_POPUP, 0, 0, 640, 480, NULL, NULL, NULL, NULL);
+        g_present.fullscreen = 0;
+        present_attach(h);
+        check("attach: the presenter's window, its style a window's, still hidden",
+              present_window() == h && (GetWindowLongA(h, GWL_STYLE) & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW &&
+              !IsWindowVisible(h));
+        MSG f11 = { h, WM_KEYDOWN, VK_F11, 0 }, f12 = { h, WM_KEYDOWN, VK_F12, 0 }, f9 = { h, WM_KEYDOWN, VK_F9, 0 };
+        check("attach: F11 is ours, F9 and F12 the game's", present_takes_message(&f11) && !present_takes_message(&f12) &&
+              !present_takes_message(&f9));
+        SendMessageA(h, WM_KEYDOWN, VK_F12, 0);
+        SendMessageA(h, WM_MOUSEMOVE, 0, MAKELPARAM(600, 400));
+        check("attach: F12 and the mouse reach the game's procedure, the mouse unmapped",
+              game_keys == 1 && game_mouse == MAKELPARAM(600, 400));
+        SetWindowLongA(h, GWL_STYLE, WS_POPUP);   /* as a game's own fullscreen toggle (the SDK's) makes it */
+        present_set_fullscreen(1);
+        present_set_fullscreen(0);
+        RECT wr;
+        GetWindowRect(h, &wr);
+        check("attach: F11 twice from the game's popup gives back a window, at a size",
+              (GetWindowLongA(h, GWL_STYLE) & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW &&
+              wr.right - wr.left >= 320 && wr.bottom - wr.top >= 240);
+        DestroyWindow(h);
+    }
+#endif
+
+    /* present_test: the picture through every scaling, offscreen */
+    for (int y = 0; y < 200; y++)
+        for (int x = 0; x < 320; x++)
+            pic[y * 320 + x] = (x < 4 || y < 4 || x >= 316 || y >= 196) ? 2 : (x >= 140 && x < 180 && y >= 80 && y < 120) ? 3 : 1;
+    pal[1] = 0xC00000; pal[2] = 0xFFFFFF; pal[3] = 0x0000C0;
+    if (argc > 1) snprintf(dir, sizeof dir, "%s", argv[1]);
+#ifdef _WIN32
+    else GetTempPathA(sizeof dir, dir);
+#else
+    else snprintf(dir, sizeof dir, "/tmp");
+#endif
+    {
+        size_t n = strlen(dir);
+        while (n && (dir[n - 1] == '\\' || dir[n - 1] == '/')) dir[--n] = 0;
+    }
+#ifndef _WIN32
+    SDL_Init(0);
+#endif
+    int bad = present_test(dir);
+    check("present_test drew all five", bad == 0);
+    if (!bad) {
+        int w = 0, h = 0;
+        snprintf(path, sizeof path, "%s/integer.bmp", dir);
+        uint32_t bar = bmp_px(path, 2, 2, &w, &h), mid = bmp_px(path, 720, 540, &w, &h), edge = bmp_px(path, 81, 141, &w, &h);
+        check("integer.bmp: 1440x1080, black bars, the blue square in the middle, white edge",
+              w == 1440 && h == 1080 && bar == 0xFF000000u && mid == 0xFF0000C0u && edge == 0xFFFFFFFFu);
+        snprintf(path, sizeof path, "%s/nearest.bmp", dir);
+        uint32_t red = bmp_px(path, 300, 300, &w, &h);
+        check("nearest.bmp: the red field fills to the window's edge", red == 0xFFC00000u && bmp_px(path, 2, 2, &w, &h) == 0xFFFFFFFFu);
+        snprintf(path, sizeof path, "%s/crt.bmp", dir);
+        uint32_t c = bmp_px(path, 300, 301, &w, &h);
+        check("crt.bmp: scanlines darken and brighten the red, and only the red",
+              c != 0xFFC00000u && (c & 0xFF0000) && !(c & 0xFFFF));
+    }
+    printf("%d failed\n", fails);
+    return fails;
+}

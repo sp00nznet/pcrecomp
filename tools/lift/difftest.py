@@ -613,6 +613,14 @@ CASES = [
          regs={'eax': 0x45}, undef=('OF', 'SF', 'AF', 'PF', 'ZF')),
     Case('btr.imm', bytes.fromhex('0fbaf3070f92c1'),                # btr ebx,7; setc cl
          undef=('OF', 'SF', 'AF', 'PF', 'ZF')),
+    # The carry a bt leaves is read by sbb/adc too: the CRT's _ftol2 takes a
+    # float's sign with `btr ecx, 15; sbb edx, edx`.
+    Case('btr.sbb.sign-set', bytes.fromhex('0fbaf10f1bd2'),          # btr ecx,15; sbb edx,edx
+         regs={'ecx': 0xC003, 'edx': 0x1234}, undef=('OF', 'SF', 'AF', 'PF', 'ZF')),
+    Case('btr.sbb.sign-clear', bytes.fromhex('0fbaf10f1bd2'),
+         regs={'ecx': 0x4003, 'edx': 0x1234}, undef=('OF', 'SF', 'AF', 'PF', 'ZF')),
+    Case('bt.adc', bytes.fromhex('0fa3d883d100'),                    # bt eax,ebx; adc ecx,0
+         regs={'eax': 0x10, 'ebx': 4, 'ecx': 7}, undef=('OF', 'SF', 'AF', 'PF', 'ZF')),
     # `bt; jae` takes the branch on CF=0; setae is the same condition code.
     Case('bt.setae.bit-clear', bytes.fromhex('0fa3060f93c1'),        # bt [esi],eax; setae cl
          regs={'eax': 69}, mem={SCRATCH: bytes(32)},
@@ -819,7 +827,13 @@ def _sse_forms():
                      'pcmpgtb': '660f64c1', 'pcmpgtw': '660f65c1', 'pcmpgtd': '660f66c1',
                      'pmaxsw': '660feec1', 'pminsw': '660feac1',
                      'pextrw': '660fc5c003', 'pextrw.6': '660fc5c906', 'pinsrw': '660fc4c005',
-                     'pinsrw.mem': '660fc44e0802', 'pmovmskb': '660fd7c0', 'cvtdq2pd': 'f30fe6c1'}.items():
+                     'pinsrw.mem': '660fc44e0802', 'pmovmskb': '660fd7c0', 'cvtdq2pd': 'f30fe6c1',
+                     'pshuflw': 'f20f70c11b', 'pshuflw.0': 'f20f70c100', 'pshufhw': 'f30f70c1b1',
+                     'punpcklbw': '660f60c1', 'punpcklwd': '660f61c1', 'punpckldq': '660f62c1',
+                     'punpckhbw': '660f68c1', 'punpckhwd': '660f69c1', 'punpckhdq': '660f6ac1',
+                     'punpcklbw.mem': '660f604610', 'pmuludq': '660ff4c1', 'pmuludq.mem': '660ff44610',
+                     'paddb': '660ffcc1', 'paddw': '660ffdc1', 'psubb': '660ff8c1', 'psubw': '660ff9c1',
+                     'paddq': '660fd4c1', 'psubq': '660ffbc1'}.items():
         for tag, data in (('', ps), ('.int', ints)):
             out.append(Case('sse.%s%s' % (name, tag), load + bytes.fromhex(op) + store,
                             regs={'eax': 0xFFFFFF85, 'ecx': 0x12345678}, mem={SCRATCH: data + extra}))

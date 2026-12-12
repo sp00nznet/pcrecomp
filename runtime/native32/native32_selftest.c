@@ -32,6 +32,19 @@ static int __stdcall add3(int a, int b, int c) { return a + b * 10 + c * 100; }
 static int __cdecl sub2(int a, int b) { return a - b; }
 static int __fastcall this_plus(int self, int unused, int x) { (void)unused; return self + x; }
 static double __cdecl half(int a) { return a / 2.0; }
+/* What Direct3D does at CreateDevice without FPU_PRESERVE: 24-bit precision */
+static int __stdcall to_single(int unused) {
+    unsigned short cw = 0x007F;
+    (void)unused;
+    __asm { fldcw cw }
+    return 0;
+}
+
+static int g_paints;
+static LRESULT CALLBACK paint_count_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == WM_PAINT) { PAINTSTRUCT ps; BeginPaint(w, &ps); EndPaint(w, &ps); g_paints++; return 0; }
+    return DefWindowProcA(w, m, wp, lp);
+}
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -76,6 +89,13 @@ int main(void) {
     call(half, 1, h, &after);
     CHECK(g_fp_top == top + 1);          /* one value pushed on the lifted x87 */
     CHECK(g_st[0] == 3.5);
+
+    g_esp = esp0;                        /* the host's control word survives a callee's */
+    unsigned short cw0, cw1;
+    __asm fnstcw cw0
+    call(to_single, 1, h, &after);
+    __asm fnstcw cw1
+    CHECK(cw1 == cw0);
 
     mach_leave();
 
@@ -123,6 +143,12 @@ int main(void) {
         CHECK(native32_map(sys2, 0x21000000u) != 0);
         native32_bind(0x21000000u, shims, 1);
         CHECK(recomp_lookup_import(va1) == (recomp_func_t)add3);
+        /* GetProcAddress's answer (native32_shim_va): the host's shim, a
+         * built-in one (DirectDrawCreateEx, for a game that loads ddraw.dll
+         * itself), and nothing for a name no shim takes. */
+        CHECK(native32_shim_va(shims[0].name) == va1);
+        CHECK(native32_shim_va("DirectDrawCreateEx") != 0);
+        CHECK(native32_shim_va("NoFunctionIsCalledThis") == 0);
     }
 
     /* A DLL every one of whose imports the host shims is never loaded:
@@ -304,6 +330,25 @@ int main(void) {
         VirtualFree(code, 0, MEM_RELEASE);
     }
 
+    /* native32_headless's child: RedrawWindow(RDW_INVALIDATE | RDW_UPDATENOW) paints at once
+     * even where Windows would not (a hidden window here, any window on that desktop). */
+    {
+        uint32_t codepage_func(const char* name);
+        WNDCLASSA wc = { 0 };
+        wc.lpfnWndProc = paint_count_proc, wc.lpszClassName = "native32-selftest-paint";
+        RegisterClassA(&wc);
+        HWND w = CreateWindowA(wc.lpszClassName, "", WS_OVERLAPPED, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+        CHECK(w && codepage_func("RedrawWindow") == 0);              /* off outside the child */
+        SetEnvironmentVariableA("NATIVE32_HEADLESS", "selftest");
+        uint32_t rw = codepage_func("RedrawWindow"), after;
+        CHECK(rw && codepage_func("InvalidateRect") && codepage_func("UpdateWindow") == 0);
+        uint32_t a[4] = { (uint32_t)(uintptr_t)w, 0, 0, RDW_INVALIDATE | RDW_UPDATENOW };
+        g_paints = 0;
+        CHECK(rw && call((void*)(uintptr_t)rw, 4, a, &after) && g_paints == 1);
+        SetEnvironmentVariableA("NATIVE32_HEADLESS", NULL);
+        DestroyWindow(w);
+    }
+
     /* Code page 932 for the guest: "\x93\xfa\x96\x7b" is Shift-JIS for U+65E5 U+672C,
      * whatever the system's ANSI code page is. */
     {
@@ -352,6 +397,42 @@ int main(void) {
             RemoveDirectoryW(dir);
         }
         native32_set_codepage(0);
+    }
+
+    /* The palette device: 8 bits with a palette, the static colours, and a
+     * realized identity palette's animation in the system palette. */
+    {
+        uint32_t codepage_func(const char* name);
+        native32_palette_device();
+        typedef int (WINAPI *caps_t)(HDC, int);
+        typedef UINT (WINAPI *sys_t)(HDC, UINT, UINT, LPPALETTEENTRY);
+        typedef UINT (WINAPI *real_t)(HDC);
+        typedef BOOL (WINAPI *anim_t)(HPALETTE, UINT, UINT, const PALETTEENTRY*);
+        caps_t caps = (caps_t)(uintptr_t)codepage_func("GetDeviceCaps");
+        sys_t sys = (sys_t)(uintptr_t)codepage_func("GetSystemPaletteEntries");
+        real_t real = (real_t)(uintptr_t)codepage_func("RealizePalette");
+        anim_t anim = (anim_t)(uintptr_t)codepage_func("AnimatePalette");
+        CHECK(caps && sys && real && anim);
+        if (caps && sys && real && anim) {
+            HDC dc = GetDC(NULL);
+            PALETTEENTRY pe[256];
+            struct { WORD ver, n; PALETTEENTRY e[256]; } lp = { 0x300, 256 };
+            CHECK(caps(dc, BITSPIXEL) == 8 && caps(dc, SIZEPALETTE) == 256 && (caps(dc, RASTERCAPS) & RC_PALETTE));
+            CHECK(sys(dc, 0, 256, pe) == 256 && pe[250].peGreen == 255 && pe[250].peRed == 0 && pe[7].peRed == 192);
+            for (int i = 10; i < 246; i++) lp.e[i].peRed = (BYTE)i, lp.e[i].peFlags = PC_RESERVED;
+            HPALETTE hp = CreatePalette((LOGPALETTE*)&lp), old = SelectPalette(dc, hp, FALSE);
+            real(dc);
+            CHECK(sys(dc, 100, 1, pe) == 1 && pe[0].peRed == 100);
+            PALETTEENTRY to = { 1, 2, 3, PC_RESERVED };
+            anim(hp, 100, 1, &to);
+            CHECK(sys(dc, 100, 1, pe) == 1 && pe[0].peRed == 1 && pe[0].peGreen == 2 && pe[0].peBlue == 3);
+            uint32_t xrgb[256];
+            native32_system_palette(xrgb);
+            CHECK(xrgb[100] == 0x010203 && xrgb[255] == 0xFFFFFF);
+            SelectPalette(dc, old, FALSE);
+            DeleteObject(hp);
+            ReleaseDC(NULL, dc);
+        }
     }
 
     printf("native32 selftest: %s\n", fails ? "FAILED" : "ok");

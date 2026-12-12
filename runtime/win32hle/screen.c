@@ -46,6 +46,8 @@ static SDL_Texture *g_tex;
 static int g_tex_w, g_tex_h, g_tex_fmt;
 static unsigned g_shown_seq = ~0u;
 static uint32_t g_last_present;
+static uint32_t g_hold_until;                        /* hle_screen_hold: the host presents until then */
+static int held(void) { return g_hold_until && (int32_t)(hle_ticks_ms() - g_hold_until) < 0; }
 static int g_headless, g_fullscreen;
 static SDL_Rect g_dst;                                   /* where the picture is in the window */
 /* GL mode (hle_screen_gl set before hle_screen_open): the window is made for
@@ -184,9 +186,15 @@ static uint32_t scan_of(SDL_Scancode s) {
     return (unsigned)s < SDL_NUM_SCANCODES ? t[s] : 0;
 }
 
-/* window points -> game pixels, clamped to the picture */
+/* window points -> game pixels, clamped to the picture. The last point
+ * inside the picture is the game's last pixel: the mouse is held to the
+ * points wholly inside it (confine_update, to_points), and unless the
+ * picture is a whole number of pixels a point, that point's pixel maps a
+ * pixel or two short of the right and bottom edges, so a game that scrolls
+ * at its screen's last pixel (Red Alert 2) never scrolled right or down. */
 static void to_game(int x, int y, int *gx, int *gy) {
-    int w = g_src_w, h = g_src_h, bpp, pw, ph, ww, wh;
+    int w = g_src_w, h = g_src_h, bpp, pw = 0, ph = 0, ww = 0, wh = 0;
+    int px = x, py = y;                                 /* in points, as events count */
     if (w <= 0 || h <= 0) hle_dd_mode(&w, &h, &bpp);
     if (g_ren && g_win) {                                /* HiDPI: the renderer counts pixels, events points */
         SDL_GetRendererOutputSize(g_ren, &pw, &ph);
@@ -202,6 +210,10 @@ static void to_game(int x, int y, int *gx, int *gy) {
     if (g_dst.w <= 0 || g_dst.h <= 0) { *gx = x, *gy = y; return; }
     *gx = (int)((long long)(x - g_dst.x) * w / g_dst.w);
     *gy = (int)((long long)(y - g_dst.y) * h / g_dst.h);
+    if (pw > 0 && ph > 0 && ww > 0 && wh > 0) {         /* the picture's last point, as to_points rounds it */
+        if (px >= (int)((long long)(g_dst.x + g_dst.w) * ww / pw) - 1) *gx = w - 1;
+        if (py >= (int)((long long)(g_dst.y + g_dst.h) * wh / ph) - 1) *gy = h - 1;
+    }
     if (*gx < 0) *gx = 0;
     if (*gy < 0) *gy = 0;
     if (*gx >= w) *gx = w - 1;
@@ -376,6 +388,15 @@ static void present(int flip) {
         g_dst.w = w * k, g_dst.h = h * k;
     }
     g_dst.x = (ww - g_dst.w) / 2, g_dst.y = (wh - g_dst.h) / 2;
+    {   /* a crop (hle_screen_crop_hook): that part fills the window, the rest of the picture past its edges */
+        int cx, cy, cw, ch;
+        if (hle_screen_crop_hook && hle_screen_crop_hook(w, h, &cx, &cy, &cw, &ch) && cw > 0 && ch > 0
+            && cx >= 0 && cy >= 0 && cx + cw <= w && cy + ch <= h && (cw < w || ch < h)) {
+            double k = (double)ww / cw < (double)wh / ch ? (double)ww / cw : (double)wh / ch;
+            g_dst.w = (int)(w * k + 0.5), g_dst.h = (int)(h * k + 0.5);
+            g_dst.x = (int)((ww - cw * k) / 2 - cx * k), g_dst.y = (int)((wh - ch * k) / 2 - cy * k);
+        }
+    }
     SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 255);
     SDL_RenderClear(g_ren);
     if (g_bars && (g_dst.w < ww || g_dst.h < wh)) {     /* the bars: the picture, tiny then stretched, dark */
@@ -464,6 +485,7 @@ static void present(int flip) {
  * Alert 2) uses the Windows cursor there: its host's hook says when, and the
  * window shows the cursor the game set, built from its resources. */
 int (*hle_screen_cursor_hook)(void);
+int (*hle_screen_crop_hook)(int, int, int *, int *, int *, int *);
 int (*hle_screen_key_hook)(int sdl_scancode, int down);
 void (*hle_screen_poll_hook)(void);
 
@@ -791,7 +813,9 @@ static SDL_Rect to_points(SDL_Rect r) {
 #define RELEASE_KEYS "Ctrl+Super"
 #endif
 static int g_confine = 1, g_released, g_regrab_up;
-void hle_screen_confine(int on) { g_confine = on != 0; }
+/* 0 never, 1 always while focused, 2 only while the game draws its own cursor
+ * (a battle: hle_screen_cursor_hook says the menus' Windows cursor is not up) */
+void hle_screen_confine(int on) { g_confine = on; }
 /* A game holding the mouse for its movement alone (dinput.c): while the
  * mouse is held, the window gives that (SDL's relative mode), so the game's
  * cursor goes on where the desktop's pointer would stop at the edge. */
@@ -807,8 +831,17 @@ static void confine_update(void) {
     static SDL_Rect at;
     if (!g_win || !g_ren) return;
     int want = g_confine && !g_released && !g_menu_depth && g_dst.w > 0 && g_dst.h > 0
+               && !(g_confine == 2 && hle_screen_cursor_hook && hle_screen_cursor_hook())
                && (SDL_GetWindowFlags(g_win) & SDL_WINDOW_INPUT_FOCUS);
     SDL_Rect r = want ? to_points(g_dst) : (SDL_Rect){ 0, 0, 0, 0 };
+    if (want) {                                          /* a crop puts the picture past the window's edges */
+        int ww, wh;
+        SDL_GetWindowSize(g_win, &ww, &wh);
+        if (r.x < 0) r.w += r.x, r.x = 0;
+        if (r.y < 0) r.h += r.y, r.y = 0;
+        if (r.x + r.w > ww) r.w = ww - r.x;
+        if (r.y + r.h > wh) r.h = wh - r.y;
+    }
     int rel = want && g_want_rel;
     if (rel != g_rel) {
         SDL_SetRelativeMouseMode(rel ? SDL_TRUE : SDL_FALSE);
@@ -925,8 +958,14 @@ void hle_screen_pump(void) {
         }
     }
     if (hle_screen_poll_hook) hle_screen_poll_hook();
-    present(0);
+    if (!held()) present(0);
     confine_update();
+}
+
+void hle_screen_hold(uint32_t ms) { g_hold_until = hle_ticks_ms() + (ms ? ms : 1); }
+void hle_screen_present(void) {
+    if (g_ren && !pthread_equal(pthread_self(), g_video_thread)) return;
+    present(1);
 }
 
 static void present_gdi(void) { present(0); }
@@ -947,7 +986,7 @@ static void warp(int x, int y) {
  * (macOS's spinning cursor). The events wait in SDL's queue for the pump. */
 static void primary_changed(void) {
     static uint32_t last_events;
-    if (!g_ren || !pthread_equal(pthread_self(), g_video_thread)) return;
+    if (!g_ren || !pthread_equal(pthread_self(), g_video_thread) || held()) return;
     uint32_t now = hle_ticks_ms();
     int flip = hle_dd_flipping();
     if (!flip && now - g_last_present < 15) return;
@@ -962,7 +1001,12 @@ int hle_screen_open(const char *title, int fullscreen, int headless) {
     hle_gdi_window_hook = present_gdi;                   /* a GDI game's blit shows, pumping or not (a loading bar) */
     if (headless) return 0;
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");      /* SIGINT and SIGTERM end the process: SDL would make them a close the game can refuse */
-    SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "1"); /* macOS: full screen in its own Space, as apps do */
+    /* macOS: full screen as a borderless window over the whole display, not in
+     * its own Space: a Space's full screen slides the menu bar and the Dock in
+     * when the mouse reaches the top or bottom edge, which is where a battle
+     * scrolls. (F11 or Option+Return toggles it; the title bar's green button
+     * no longer offers the Space.) */
+    SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "[screen] SDL: %s\n", SDL_GetError()); return -1; }
     g_win = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 960,
                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)

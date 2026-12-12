@@ -326,6 +326,7 @@ typedef struct {
     SwrContext *swr;
     int stream;                   /* the sound's mixer stream */
     int paused, have_frame, done;
+    int started;                  /* the clock runs from the first frame taken, not from BinkOpen */
     uint32_t start_ms, paused_at;
     float volume;
 } bink_t;
@@ -445,13 +446,32 @@ static void k_Close(void) { if (A32(0)) close_bink((bink_t *)APTR(0)); RETV(1); 
 
 static void k_DoFrame(void) {                            /* decode the current frame */
     bink_t *b = (bink_t *)APTR(0);
+    /* As Bink does, the movie's time starts with its first frame: a game that
+     * opens a movie and takes the first frame later (the radar's, once its
+     * panel has opened) would otherwise find the opening second already
+     * overdue, and its "while (!BinkWait)" loop ran through it at once. */
+    if (!b->started) {
+        b->started = 1;
+        b->start_ms = hle_ticks_ms() - (uint32_t)((uint64_t)(b->FrameNum - 1) * 1000u * b->FrameRateDiv / b->FrameRate);
+    }
     b->have_frame = decode_frame(b);
     b->LastFrameNum = b->FrameNum;
     RET(0, 1);
 }
+/* As Bink does: past the last frame, back to frame 1, the movie playing again
+ * from the start in real time. A game's loop is "do frame; copy; next; while
+ * (!BinkWait)": held on the last frame, that frame stays overdue, BinkWait
+ * never says wait and the loop never ends (an in-battle animation froze). */
 static void k_NextFrame(void) {
     bink_t *b = (bink_t *)APTR(0);
     if (b->FrameNum < b->Frames) b->FrameNum++;
+    else {
+        av_seek_frame(b->fmt, b->vs, 0, AVSEEK_FLAG_BACKWARD);
+        avcodec_flush_buffers(b->vdec);
+        b->done = 0, b->FrameNum = 1;
+        /* the timeline goes on: frame 1 is due a frame after the last, not now */
+        b->start_ms += (uint32_t)((uint64_t)b->Frames * 1000u * b->FrameRateDiv / b->FrameRate);
+    }
     RETV(1);
 }
 /* BinkWait: nonzero while it is not yet time for the next frame. */
@@ -477,14 +497,30 @@ static void k_SetVolume(void) {                          /* (bink, volume) 32768
     if (b->stream >= 0 && !b->paused) hle_audio_stream_gain(b->stream, b->volume);
     RETV(2);
 }
-static void k_Goto(void) {                               /* (bink, frame, flags): back to the start, then forward */
+/* BinkGoto(bink, frame, flags): back to the start, then forward. The start by
+ * the demuxer's own seek, to its first key frame: AVSEEK_FLAG_BYTE would go
+ * round it and leave its frame count where it was, at the end after a whole
+ * movie, with nothing more to read. The sound queued from before the seek is
+ * dropped, as is what the frames passed over bring. */
+static void k_Goto(void) {
     bink_t *b = (bink_t *)APTR(0);
     uint32_t to = A32(1) ? A32(1) : 1;
-    av_seek_frame(b->fmt, b->vs, 0, AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_BYTE);
+    int stream = -1;
+    if (av_seek_frame(b->fmt, b->vs, 0, AVSEEK_FLAG_BACKWARD) < 0) g_error = "cannot seek in the movie";
     avcodec_flush_buffers(b->vdec);
+    if (b->adec) avcodec_flush_buffers(b->adec);
+    if (b->stream >= 0) {
+        hle_audio_stream_close(b->stream);
+        stream = hle_audio_stream_open(b->adec->sample_rate, b->adec->ch_layout.nb_channels > 1 ? 2 : 1);
+        if (stream >= 0) hle_audio_stream_gain(stream, b->paused ? 0.0f : b->volume);
+    }
+    b->stream = -1;
     b->done = 0, b->FrameNum = 1;
     while (b->FrameNum < to && decode_frame(b)) b->FrameNum++;
-    b->start_ms = hle_ticks_ms() - (uint32_t)((uint64_t)(b->FrameNum - 1) * 1000u * b->FrameRateDiv / b->FrameRate);
+    b->stream = stream;
+    b->started = 1;
+    b->start_ms = b->paused_at = hle_ticks_ms();
+    b->start_ms -= (uint32_t)((uint64_t)(b->FrameNum - 1) * 1000u * b->FrameRateDiv / b->FrameRate);
     RETV(3);
 }
 
@@ -524,7 +560,9 @@ typedef struct {
     uint32_t ClientOffsetX, ClientOffsetY, ScreenWidth, ScreenHeight, ScreenDepth;
     uint32_t pad[48];
     int destx, desty;                                    /* ours */
+    int to_dd;                                           /* ours: BinkBufferSetDDPrimary */
 } binkbuf_t;
+static int g_bink_to_dd;                                 /* BinkBufferSetDDPrimary before any buffer exists: GTA2 */
 static void k_BufferOpen(void) {                         /* (hwnd, width, height, flags) */
     binkbuf_t *b = (binkbuf_t *)hle_alloc(sizeof *b);   /* the game reads its fields */
     int sw, sh;
@@ -533,6 +571,7 @@ static void k_BufferOpen(void) {                         /* (hwnd, width, height
     b->SurfaceType = 3;                                  /* BINKSURFACE32 */
     b->BufferPitch = (int32_t)(b->Width * 4);
     b->Buffer = hle_va(hle_alloc((b->Width * b->Height + 1) * 4u));
+    b->to_dd = g_bink_to_dd;                             /* a SetDDPrimary before the open, as GTA2 does it */
     if (hle_gdi_window_frame(&px, &sw, &sh, &pitch, &bpp, NULL)) b->ScreenWidth = (uint32_t)sw, b->ScreenHeight = (uint32_t)sh, b->ScreenDepth = (uint32_t)bpp;
     RETP(b, 4);
 }
@@ -548,10 +587,48 @@ static void k_BufferSetOffset(void) {                    /* (buf, x, y) */
     if (b) b->destx = (int)A32(1), b->desty = (int)A32(2);
     RET(1, 3);
 }
+/* BinkBufferSetDDPrimary(buf, lpDD): a DirectDraw game's movie is to land on
+ * the DirectDraw primary (GTA2). The game may call it before its buffer
+ * exists (GTA2 does: SetDDPrimary, then BufferOpen), so the flag is the
+ * module's and the next-opened buffer inherits it. The buffer's blit then
+ * targets the primary, in place of a GDI window frame that a DirectDraw
+ * game has none of. */
+static void k_BufferSetDDPrimary(void) {
+    binkbuf_t *b = (binkbuf_t *)APTR(0);
+    if (b) b->to_dd = 1;
+    g_bink_to_dd = 1;
+    RET(1, 1);
+}
+static void k_BufferCheckWinPos(void) { RET(1, 3); }
 static void k_BufferBlit(void) {                         /* (buf, rects, n): the whole picture, whatever changed */
     binkbuf_t *b = (binkbuf_t *)APTR(0);
     const uint8_t *px;
     int sw, sh, pitch, bpp;
+    if (b && b->to_dd) {                                 /* a DirectDraw game: into the primary */
+        int dw, dh, dpitch, dbpp;
+        const uint32_t *pal;
+        unsigned seq;
+        if (b->Buffer && hle_dd_frame(&px, &dw, &dh, &dpitch, &dbpp, &pal, &seq)) {
+            const uint32_t *src0 = (const uint32_t *)hle_ptr(b->Buffer);
+            for (int y = 0; y < (int)b->Height; y++) {
+                int ty = b->desty + y;
+                if (ty < 0 || ty >= dh) continue;
+                const uint32_t *src = src0 + (size_t)y * b->Width;
+                uint8_t *row = (uint8_t *)px + (size_t)ty * dpitch;   /* hle_dd_frame hands a host pointer */
+                for (int x = 0; x < (int)b->Width; x++) {
+                    int tx = b->destx + x;
+                    if (tx < 0 || tx >= dw) continue;
+                    uint32_t p = src[x];
+                    int r = (p >> 16) & 255, g = (p >> 8) & 255, bl = p & 255;
+                    if (dbpp == 16) ((uint16_t *)row)[tx] = (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | bl >> 3);
+                    else if (dbpp == 8) row[tx] = (uint8_t)((r * 30 + g * 59 + bl * 11) / 100);   /* ponytail: grey, not the palette; match it if an 8-bit game plays a movie this way */
+                    else ((uint32_t *)row)[tx] = 0xFF000000u | p;   /* the buffer is XRGB, as the primary */
+                }
+            }
+            hle_dd_touch();                              /* as a guest blit: the presenter shows it */
+        }
+        RET(1, 3);
+    }
     if (b && hle_gdi_window_frame(&px, &sw, &sh, &pitch, &bpp, NULL) && bpp == 32) {
         for (int y = 0; y < (int)b->Height; y++) {
             int ty = b->desty + y;
@@ -573,6 +650,7 @@ const win32hle_shim win32hle_bink[] = {
     { "_BinkBufferOpen@16", k_BufferOpen }, { "_BinkBufferClose@4", k_BufferClose },
     { "_BinkBufferLock@4", k_BufferLock }, { "_BinkBufferUnlock@4", k_BufferUnlock },
     { "_BinkBufferSetOffset@12", k_BufferSetOffset }, { "_BinkBufferBlit@12", k_BufferBlit },
+    { "_BinkBufferSetDDPrimary@4", k_BufferSetDDPrimary }, { "_BinkBufferCheckWinPos@12", k_BufferCheckWinPos },
     { "_BinkGetRects@8", k_GetRects }, { "_BinkSetIOSize@4", k_SetIOSize },
     { "_BinkOpen@8", k_Open }, { "_BinkClose@4", k_Close }, { "_BinkDoFrame@4", k_DoFrame },
     { "_BinkNextFrame@4", k_NextFrame }, { "_BinkWait@4", k_Wait }, { "_BinkCopyToBuffer@28", k_CopyToBuffer },

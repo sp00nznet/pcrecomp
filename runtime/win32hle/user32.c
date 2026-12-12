@@ -544,16 +544,25 @@ static int next_message(msg_t *out, uint32_t hwnd, uint32_t lo, uint32_t hi, int
             }
         }
     if (!(lo || hi) || (WM_TIMER >= lo && WM_TIMER <= hi)) {
+        /* The most overdue timer first. Taking the first due one in the table let a short
+         * timer that was due again by the time its message was handled win every time, and
+         * the timers after it starved: Red Alert 2's menu radar (its own window's timer)
+         * went seconds without a WM_TIMER while the menu's other animations had theirs,
+         * whenever a frame took longer than the shortest timer (in a window, not headless). */
         uint32_t now = hle_ticks_ms();
+        int best = -1;
         for (int i = 0; i < MAX_TIMERS; i++)
             if (g_timer[i].used && (int32_t)(now - g_timer[i].due) >= 0 &&
-                (!hwnd || g_timer[i].hwnd == hwnd || is_descendant(g_timer[i].hwnd, hwnd))) {
-                memset(out, 0, sizeof *out);
-                out->hwnd = g_timer[i].hwnd, out->message = WM_TIMER, out->wParam = g_timer[i].id;
-                out->lParam = g_timer[i].proc, out->time = now;
-                if (remove) g_timer[i].due = now + g_timer[i].elapse;
-                return 1;
-            }
+                (!hwnd || g_timer[i].hwnd == hwnd || is_descendant(g_timer[i].hwnd, hwnd)) &&
+                (best < 0 || (int32_t)(g_timer[i].due - g_timer[best].due) < 0))
+                best = i;
+        if (best >= 0) {
+            memset(out, 0, sizeof *out);
+            out->hwnd = g_timer[best].hwnd, out->message = WM_TIMER, out->wParam = g_timer[best].id;
+            out->lParam = g_timer[best].proc, out->time = now;
+            if (remove) g_timer[best].due = now + g_timer[best].elapse;
+            return 1;
+        }
     }
     return 0;
 }
@@ -737,6 +746,13 @@ void hle_input_mouse(uint32_t message, int sx, int sy) {
     }
     /* DirectInput hears of it whether or not a window is there to message
      * (a game reading the mouse before its window, or over none of it) */
+    /* Windows asks the window under a moving mouse what is there (WM_NCHITTEST, screen
+     * coordinates) before it hears of the move. A dialog can watch the pointer that way:
+     * Red Alert 2's and Yuri's Revenge's campaign screens light their side emblems
+     * (statics, transparent to the mouse) from it, and stayed dark without it. Only for
+     * a dialog, which the default answers HTCLIENT, and not while a window has the mouse. */
+    if (t && message == WM_MOUSEMOVE && !(g_capture && W(g_capture)) && W(t) && W(t)->kind == K_DIALOG)
+        q_push(t, WM_NCHITTEST, 0, ((uint32_t)(sy & 0xFFFF) << 16) | (uint32_t)(sx & 0xFFFF));
     if (t) q_push(t, message, mk_state(), ((uint32_t)(cy & 0xFFFF) << 16) | (uint32_t)(cx & 0xFFFF));
     if (hle_input_hook) hle_input_hook();
 }
@@ -850,14 +866,28 @@ static void u_DefFrameProcA(void)    { RET(def_proc(A32(0), A32(2), A32(3), A32(
 static void u_DefMDIChildProcA(void) { RET(def_proc(A32(0), A32(1), A32(2), A32(3)), 4); }
 
 /* ---- the standard controls ---- */
-static void owner_draw(win_t *x, uint32_t type, int item, uint32_t state, int l, int t, int r, int b) {
+static void owner_draw_as(win_t *x, uint32_t type, int item, uint32_t action, uint32_t state, int l, int t, int r, int b) {
     win_t *p = W(x->parent);
     if (!p) return;
-    uint32_t dis[12] = { type, x->id, (uint32_t)item, 1u /* ODA_DRAWENTIRE */, state, x->hwnd, 0x0DC00001u,
+    uint32_t dis[12] = { type, x->id, (uint32_t)item, action, state, x->hwnd, 0x0DC00001u,
                          (uint32_t)l, (uint32_t)t, (uint32_t)r, (uint32_t)b, item >= 0 && item < x->nitems ? x->items[item].data : 0 };
     uint32_t mark = hle_scratch_mark();                  /* DRAWITEMSTRUCT */
     hle_send(p->hwnd, WM_DRAWITEM, x->id, hle_scratch_copy(dis, sizeof dis));
     hle_scratch_release(mark);
+}
+static void owner_draw(win_t *x, uint32_t type, int item, uint32_t state, int l, int t, int r, int b) {
+    owner_draw_as(x, type, item, 1u /* ODA_DRAWENTIRE */, state, l, t, r, b);
+}
+/* An owner-drawn button whose pushed state changed: Windows draws it then and
+ * there, a WM_DRAWITEM to the parent with ODA_SELECT and ODS_SELECTED while it
+ * is down, not only from WM_PAINT. A game that paints its buttons itself (its
+ * own WM_PAINT, never the button's) learns of the press only this way: Red
+ * Alert 2's and Yuri's Revenge's menu buttons showed no pressed frame. */
+static void button_select_changed(win_t *x) {
+    uint32_t h = x->hwnd;
+    if ((x->style & 0xF) != 0xB) return;                 /* BS_OWNERDRAW */
+    owner_draw_as(x, 4 /* ODT_BUTTON */, 0, 2u /* ODA_SELECT */, (x->state ? 1u : 0u) | (g_focus == h ? 0x10u : 0u) |
+                  (x->style & WS_DISABLED ? 4u : 0u), 0, 0, x->w, x->h);
 }
 
 static void radio_group_clear(win_t *x) {
@@ -885,7 +915,13 @@ static uint32_t button_proc(win_t *x, uint32_t m, uint32_t w, uint32_t l) {
     case 0x00F0u: return (uint32_t)x->check;            /* BM_GETCHECK */
     case 0x00F1u: x->check = (int)w; invalidate(x, 0); return 0;   /* BM_SETCHECK */
     case 0x00F2u: return (uint32_t)x->check | (x->state ? 4u : 0u) | (g_focus == h ? 8u : 0u);    /* BM_GETSTATE */
-    case 0x00F3u: x->state = w != 0; invalidate(x, 0); return 0;   /* BM_SETSTATE */
+    case 0x00F3u: {                                      /* BM_SETSTATE */
+        int was = x->state;
+        x->state = w != 0;
+        invalidate(x, 0);
+        if (x->state != was) button_select_changed(x);
+        return 0;
+    }
     case 0x00F4u: x->style = (x->style & 0xFFFF0000u) | (w & 0xFFFF); invalidate(x, 0); return 0;  /* BM_SETSTYLE */
     case 0x00F5u: button_click(x); return 0;            /* BM_CLICK */
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK:
@@ -893,6 +929,7 @@ static uint32_t button_proc(win_t *x, uint32_t m, uint32_t w, uint32_t l) {
         x->state = 1, g_capture = h;
         set_focus(h);
         invalidate(x, 0);
+        if ((x = W(h))) button_select_changed(x);
         return 0;
     case WM_LBUTTONUP: {
         int was = x->state;
@@ -900,7 +937,8 @@ static uint32_t button_proc(win_t *x, uint32_t m, uint32_t w, uint32_t l) {
         x->state = 0;
         if (g_capture == h) g_capture = 0;
         invalidate(x, 0);
-        if (was && cx >= 0 && cy >= 0 && cx < x->w && cy < x->h) button_click(x);
+        if (was) button_select_changed(x);
+        if ((x = W(h)) && was && cx >= 0 && cy >= 0 && cx < x->w && cy < x->h) button_click(x);
         return 0;
     }
     case WM_KEYUP: if (w == ' ') button_click(x); return 0;
@@ -2013,7 +2051,28 @@ static void u_CharUpperA(void) { uint32_t s = A32(0); if (s < 0x10000u) RET(s >=
 static void u_CharLowerA(void) { uint32_t s = A32(0); if (s < 0x10000u) RET(s >= 'A' && s <= 'Z' ? s + 32 : s, 1); for (char *p = ASTR(0); *p; p++) if (*p >= 'A' && *p <= 'Z') *p += 32; RET(s, 1); }
 static void u_RegisterHotKey(void) { RET(1, 4); }
 static void u_UnregisterHotKey(void) { RET(1, 2); }
-static void u_TranslateAcceleratorA(void) { RET(0, 3); }
+/* An accelerator table is its RT_ACCELERATOR resource's bytes: ACCELTABLEENTRY
+ * {fFlags, wAnsi, wId, pad}, 8 bytes each, the last flagged 0x80. A key down
+ * that matches one (its virtual key and Shift/Ctrl/Alt, or its character)
+ * is WM_COMMAND to hwnd, as Windows sends it (Fury3's F2 New Game). */
+#define ACC_NONE 0x1C000005u   /* LoadAcceleratorsA's answer for a table it has not */
+static void u_TranslateAcceleratorA(void) {               /* (hwnd, haccel, MSG*) */
+    uint32_t t = A32(1), msg = A32(2);
+    if (!t || t == ACC_NONE || !msg) RET(0, 3);
+    uint32_t m = MEM32(msg + 4), key = MEM32(msg + 8);
+    int virt = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+    if (!virt && m != WM_CHAR && m != WM_SYSCHAR) RET(0, 3);
+    int mods = (hle_input_vk(VK_SHIFT) & 0x80 ? 0x04 : 0) | (hle_input_vk(VK_CONTROL) & 0x80 ? 0x08 : 0) |
+               (hle_input_vk(VK_MENU) & 0x80 ? 0x10 : 0);
+    for (int i = 0; i < 1024; i++, t += 8) {
+        uint32_t f = MEM16(t), k = MEM16(t + 2), id = MEM16(t + 4);
+        int match = (f & 0x01) ? virt && k == key && (f & 0x1C) == (uint32_t)mods   /* FVIRTKEY; FSHIFT, FCONTROL, FALT */
+                               : !virt && k == key;
+        if (match) { hle_send(A32(0), WM_COMMAND, id | 1u << 16, 0); RET(1, 3); }
+        if (f & 0x80) break;
+    }
+    RET(0, 3);
+}
 static void u_WinHelpA(void) { RET(0, 4); }
 static void u_WaitForInputIdle(void) { RET(0, 2); }
 static void u_MessageBeep(void) { RET(1, 1); }
@@ -2160,7 +2219,11 @@ static void u_LoadBitmapA(void) {                        /* (hinst, name) */
     uint32_t hb = load_bitmap(A32(0), A32(1), 0);
     RET(hb ? hb : 0x1C000004u, 2);
 }
-static void u_LoadAcceleratorsA(void){ RET(0x1C000005u, 2); }  /* nonzero: games treat NULL as fatal */
+static void u_LoadAcceleratorsA(void) {                  /* (hinst, name): the resource's bytes */
+    uint32_t r = hle_find_resource(A32(0), A32(1), 9), n = 0;   /* RT_ACCELERATOR */
+    uint32_t t = r ? hle_resource_data(A32(0), r, &n) : 0;
+    RET(t && n >= 8 ? t : ACC_NONE, 2);                  /* nonzero: games treat NULL as fatal */
+}
 /* ---- menus ----
  * A menu is a flat list of items; a popup item carries a submenu handle. Menus
  * are not drawn (no menu bar on the surface yet), but a game queries and edits

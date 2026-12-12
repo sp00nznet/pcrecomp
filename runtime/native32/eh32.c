@@ -32,6 +32,11 @@
  * so the host's crash report sees it as before.
  *
  * Included at the end of native32.c, so hosts need no change to their build.
+ * Another recomp32 host (Gunman's, Sven Co-op's) compiles it on its own with
+ * EH32_STANDALONE defined, calls eh32_standalone_init() before guest code
+ * runs, and sends RaiseException(0xE06D7363, ...) to native32_cxx_raise.
+ * native32's __try/__except frames (seh32.c) and callback guards are not
+ * there, so only C++ frames are caught.
  *
  * A frame's ebp is the record + 12 whichever way its function was compiled:
  * with `push ebp; mov ebp, esp` first, that is the function's own ebp (entry
@@ -60,6 +65,11 @@
 #include <string.h>
 
 #include "recomp_types.h"
+
+#ifdef EH32_STANDALONE
+#include <setjmp.h>
+static const int seh_trace = 0;   /* native32's seh32.c */
+#endif
 
 #define EH_MAGIC_VC6   0x19930520u
 #define EH_MAGIC_VC7   0x19930521u
@@ -121,6 +131,7 @@ static int eh_trace = -1;
  * ebp. Only an address the frame lists, so a genuinely unresolved target is
  * still reported as one. */
 static int recomp_eh_jump(uint32_t va) {
+    if (eh_trace < 0) eh_trace = getenv("NATIVE32_TRACE_EH") != NULL;
     if (eh_trace > 0 || seh_trace > 0)
         fprintf(stderr, "[eh32] miss at 0x%08X with ebp 0x%08X: is it a handler's continuation?\n", va, g_ebp);
     recomp_ehframe_t* f = recomp_eh_find(va, g_ebp);
@@ -289,6 +300,64 @@ void native32_shim_CxxThrowException(void) {
     real((void*)(uintptr_t)obj, (void*)(uintptr_t)info);
 }
 
+#ifndef EH32_STANDALONE
+/* msvcrt's setjmp and longjmp, imported. The real ones save and restore the
+ * host's registers at the bridge, so a guest longjmp landed in the host
+ * (Unreal Tournament 2004's Karma: qhull reports a degenerate hull with
+ * longjmp back to qh_new_qhull's setjmp, and the process faulted). These keep
+ * the guest's: setjmp stores its caller's ebx/esi/edi/ebp and the esp it
+ * returns with; longjmp puts them back and resumes the body that owns that
+ * esp (the newest landing pad entered above it) after its call to setjmp,
+ * through the landing
+ * pad the lifter gives every setjmp call site (tools/lift/drive32.py puts the
+ * site in the body's resume list). The buffer is the guest's own jmp_buf (16
+ * dwords); only these two read it.
+ * ponytail: one setjmp call site per function is told apart; a function with
+ * two resumes at the first. */
+static int is_setjmp_site(uint32_t va) {
+    static uint32_t sj[3];
+    uint32_t slot;
+    if (!sj[0]) sj[0] = native32_shim_va("_setjmp3"), sj[1] = native32_shim_va("_setjmp"),
+                sj[2] = native32_shim_va("setjmp");
+    if (MEM8(va - 6) == 0xFF && MEM8(va - 5) == 0x15) slot = MEM32(va - 4);   /* call dword ptr [slot] */
+    else if (MEM8(va - 5) == 0xE8) {                                          /* call thunk: jmp [slot] */
+        uint32_t t = va + MEM32(va - 4);
+        if (!native32_in_guest(t) || MEM8(t) != 0xFF || MEM8(t + 1) != 0x25) return 0;
+        slot = MEM32(t + 2);
+    } else return 0;
+    uint32_t target = native32_in_guest(slot) ? MEM32(slot) : 0;
+    return target && (target == sj[0] || target == sj[1] || target == sj[2]);
+}
+
+/* _setjmp3(jmp_buf, count, ...), _setjmp(jmp_buf): cdecl */
+void native32_shim_setjmp(void) {
+    uint32_t jb = MEM32(g_esp + 4);
+    MEM32(jb) = g_ebp, MEM32(jb + 4) = g_ebx, MEM32(jb + 8) = g_edi, MEM32(jb + 12) = g_esi;
+    MEM32(jb + 16) = g_esp + 4;                             /* esp once setjmp has returned */
+    MEM32(jb + 20) = g_cur_func;                            /* for the report: often the import thunk */
+    g_eax = 0;
+    g_esp += 4;
+}
+
+/* longjmp(jmp_buf, value): cdecl, never returns */
+void native32_shim_longjmp(void) {
+    uint32_t jb = MEM32(g_esp + 4), val = MEM32(g_esp + 8), esp = MEM32(jb + 16), func = MEM32(jb + 20);
+    recomp_ehframe_t* f = recomp_eh_owner(esp);
+    uint32_t resume = 0;
+    for (const uint32_t* r = f ? f->resume_at : NULL; r && *r && !resume; r++)
+        if (is_setjmp_site(*r)) resume = *r;
+    if (!resume) {
+        fprintf(stderr, "[longjmp] buffer 0x%08X (esp 0x%08X, sub_%08X): no lifted setjmp site to resume\n",
+                jb, esp, func);
+        TerminateProcess(GetCurrentProcess(), 3);
+    }
+    g_ebp = MEM32(jb), g_ebx = MEM32(jb + 4), g_edi = MEM32(jb + 8), g_esi = MEM32(jb + 12);
+    g_esp = esp;
+    g_eax = val ? val : 1;
+    recomp_eh_resume(f, resume);
+}
+#endif
+
 /* RaiseException(0xE06D7363, ...): a throw from a statically linked CRT's
  * _CxxThrowException. ExceptionInformation is {magic, object, ThrowInfo}.
  * Returns only if no guest frame catches it. */
@@ -303,6 +372,7 @@ int native32_cxx_raise(uint32_t n, uint32_t args) {
     if (!info) obj = t_cur_obj, info = t_cur_info;          /* `throw;` */
     if (info) dispatch(obj, info);
     if (eh_trace) fprintf(stderr, "[eh32] %s: no guest frame catches it\n", throw_type(info));
+#ifndef EH32_STANDALONE
     if (t_cb_guard) {
         /* Inside a callback: unwind the guest frames it entered and end it
          * (cb_run's guard). */
@@ -315,10 +385,16 @@ int native32_cxx_raise(uint32_t n, uint32_t args) {
         t_frames = g->frames;
         longjmp(g->jb, 1);
     }
+#endif
     return 0;
 }
 
+#ifdef EH32_STANDALONE
+/* Set once, before any guest code runs. */
+void eh32_standalone_init(void) { recomp_eh_jump_hook = recomp_eh_jump; }
+#else
 static struct recomp_ehframe* eh32_frames(void) { return t_frames; }
 
 /* Set once, before any guest code runs (native32_init). */
 static void eh32_init(void) { recomp_eh_jump_hook = recomp_eh_jump; recomp_trap_hook = seh_trap; }
+#endif

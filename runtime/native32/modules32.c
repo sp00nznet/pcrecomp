@@ -172,7 +172,10 @@ static void shim_GetProcAddress(void) {
     uint32_t codepage_func(const char* name);
     /* A host's native32_redirect covers a native DLL's run-time lookups too
      * (opengl32's wglSwapBuffers, found by GetProcAddress, never by import). */
-    g_eax = native32_module_by_base(h) ? native32_export(h, nm) : codepage_func(nm);
+    /* A native DLL's function the host or native32 shims is answered with
+     * that shim, as an import of it would be. */
+    g_eax = native32_module_by_base(h) ? native32_export(h, nm) : native32_shim_va(nm);
+    if (!g_eax && !native32_module_by_base(h)) g_eax = codepage_func(nm);
     if (!g_eax) g_eax = (uint32_t)(uintptr_t)GetProcAddress((HMODULE)(uintptr_t)h, nm);
     if (!g_eax) SetLastError(ERROR_PROC_NOT_FOUND);
     g_esp += 12;
