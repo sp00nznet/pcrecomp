@@ -1089,7 +1089,12 @@ class Disassembler:
                   # 4.1 codec has 211 of them; skipped, every one was a lifted
                   # jump with nowhere to go.
                   own = {i.address for b in func.blocks.values() for i in b.instructions}
-                  own_lo, own_hi = (min(own), max(own)) if own else (0, 0)
+                  # From the entry up: a block below it is a tail jump's
+                  # target, not the body, and a span from there took in whole
+                  # functions as "holes". Enemy Territory's 0x00405280 jumps
+                  # back to 0x00403720 and stores `mov ecx, offset 0x403C00`
+                  # (a handler) - dropped as a table, an unresolved ICALL.
+                  own_lo, own_hi = (func.address, max(own)) if own else (0, 0)
                   for b in func.blocks.values():
                       for ins in b.instructions:
                           if ins.is_call or ins.is_jump or not ins.operands:
@@ -2150,6 +2155,18 @@ def demo():
                       BASE, [_Sec(".text", 0x1000, 0x400, 0x200, True)])
     kf = kd.find_functions(BASE + 0x1000, BASE + 0x1200, {}, seeds={BASE + 0x1004})
     assert BASE + 0x1000 in kf and BASE + 0x1004 in kf, sorted(map(hex, kf))
+
+    # An address loaded into a register below the entry is not a hole in the
+    # body, even when the body tail-jumps below it (Enemy Territory 0x00405280).
+    hd = (b"\x90\xc3" + b"\xcc" * 14                                # 0x1000: a tail target
+          + b"\x83\xec\x0c\x33\xc0\x83\xc4\x0c\xc3" + b"\xcc" * 23   # 0x1010: the handler
+          + b"\xb9" + (BASE + 0x1010).to_bytes(4, "little")         # 0x1030: mov ecx, 0x1010
+          + b"\x89\x0d" + (BASE + 0x1800).to_bytes(4, "little")     # mov [0x1800], ecx
+          + b"\xe9" + (0x1000 - 0x1040).to_bytes(4, "little", signed=True))   # jmp 0x1000
+    hdis = Disassembler(b"\x00" * 0x400 + hd + b"\xcc" * (0x200 - len(hd)),
+                        BASE, [_Sec(".text", 0x1000, 0x400, 0x200, True)])
+    hf = hdis.find_functions(BASE + 0x1000, BASE + 0x1200, {}, seeds={BASE + 0x1030})
+    assert BASE + 0x1010 in hf, sorted(map(hex, hf))
 
     print("disasm32.py self-test OK")
 
