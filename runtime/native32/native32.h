@@ -51,6 +51,12 @@ void native32_set_codepage(unsigned cp);
  * name never sees. Call before native32_bind; up to 32. */
 void native32_redirect(const char* name, void* fn);
 
+/* MCI "cdaudio" from a BIN/CUE (mcicd32.c, with runtime/cdda/cdda.c): a CUE file, or a
+ * folder holding one. Redirects mciSendCommandA; the cdaudio device plays the image's
+ * tracks through a waveOut stream of its own, every other device is the real one. Call
+ * before native32_bind. 0 (and nothing redirected) when it has no audio tracks. */
+int native32_cdaudio(const char* cue_or_dir);
+
 /* The guest's command line ("winmine.exe -x"), not the host's flags:
  * GetCommandLineA/W and the host msvcrt's __getmainargs/__wgetmainargs
  * answer it (cmdline32.c). Call before native32_bind; uses 4 redirects. */

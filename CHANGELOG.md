@@ -6,6 +6,12 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- native32: MCI `cdaudio` from the player's BIN/CUE (`native32_cdaudio`, `runtime/native32/mcicd32.c`
+  with `runtime/cdda`). `mciSendCommandA` to the cdaudio device is answered from the CUE's track table
+  (TMSF, MSF and milliseconds; status, play, stop, pause, resume) and the play is mixed into a waveOut
+  stream of its own, with `MM_MCINOTIFY` when a track ends so a game's loop restarts it; every other
+  device goes to the real winmm. For Quake II's `cd_win.c` and the games built on it: Kingpin's music
+  plays from the US CD image. (`mciSendStringA` is not redirected yet.)
 - native32: a virtual cursor under synthetic input. `GetCursorPos` answers it plus the host's
   synthetic mouse motion and `SetCursorPos` only moves it, so a game that reads the mouse the Win32 way
   (Quake 3 engines: the cursor against the window's centre, then put back) turns as asked on a headless
