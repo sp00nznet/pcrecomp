@@ -1009,6 +1009,9 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   gone by, not only when the queue is empty. A window whose timer is due again by the time its
   WM_TIMER is handled never empties the queue, and clicks and keys never came in (Red Alert 2's Load
   screen: Load and Back did nothing for minutes). New `pump_timers_selftest.c`.
+- win32hle screen: no `SDL_SetWindowMouseRect` under gamescope. SDL's XFixes pointer barriers
+  are refused there (BadValue), and Xlib's default error handler ended the game when the mouse was
+  first held (Red Alert 2, as a battle started). The window grab still holds the mouse.
 - win32hle ddraw: `Flip(target)` swaps the front with that target, and does nothing when the
   target is the front itself. SciTech MGL (GTA1) flips by page, the second `Flip` naming the
   primary; swapping there put the frame from two before back on screen every other frame.
