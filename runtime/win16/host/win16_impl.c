@@ -1891,7 +1891,15 @@ void USER_MESSAGEBOX(CPU *cpu) {
         fprintf(stderr, "\n");
         dump_guest_stack(cpu, 40);
     }
-    cpu->ax = 1;                            /* IDOK */
+    /* Nobody is there to click: answer as Enter would, with the default
+       button. IDOK for every box made Outpost's Yes/No "MISSION BRIEF" a No,
+       and New Game went straight back to the menu. */
+    {   static const uint8_t first[7][3] = { {1}, {1, 2}, {3, 4, 5}, {6, 7, 2}, {6, 7}, {4, 2}, {1} };
+        unsigned type = a16(cpu, 0) & 0x0F, def = (a16(cpu, 0) >> 8) & 0x0F;
+        if (type > 6) type = 0;
+        uint8_t id = def < 3 ? first[type][def] : 0;
+        cpu->ax = id ? id : 1;
+    }
     ret(cpu, 12);
 }
 

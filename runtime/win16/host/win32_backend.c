@@ -764,18 +764,34 @@ uint8_t *recomp_mem_section(uint32_t size) {
     return m;                               /* zero-filled, as calloc */
 }
 
-/* The DIB section over the packed DIB at guest linear address lin, or NULL. */
-static HBITMAP dib_over_guest(CPU *cpu, uint32_t lin) {
+/* The DIB section over the packed DIB at guest linear address lin, or NULL.
+ * A section's bits must start on a DWORD; Outpost's often sit 2 bytes off. For
+ * 8 bpp the view starts that many bytes early on a bitmap that many pixels
+ * wider -- same stride, so every row lines up -- and *shift tells the caller
+ * to move the DC's origin right by as much. */
+static HBITMAP dib_over_guest(CPU *cpu, uint32_t lin, int *shift) {
+    *shift = 0;
     if (!g_mem_section || lin + 40 > cpu->mem_size) return NULL;
-    const BITMAPINFOHEADER *h = (const BITMAPINFOHEADER *)(cpu->mem + lin);
+    BITMAPINFOHEADER *h = (BITMAPINFOHEADER *)(cpu->mem + lin);
     if (h->biSize < 12 || h->biBitCount == 0 || h->biCompression != BI_RGB) return NULL;
     uint32_t ncol = h->biClrUsed ? h->biClrUsed : (h->biBitCount <= 8 ? 1u << h->biBitCount : 0);
     uint32_t bits = lin + h->biSize + ncol * 4;
+    int s = (int)(bits & 3);
+    LONG w = h->biWidth;
+    if (s && (h->biBitCount != 8 || ((w + s + 3) & ~3) != ((w + 3) & ~3))) {
+        fprintf(stderr, "[dib] DIB.DRV surface %ldx%ld at %06X: unaligned, not mapped\n",
+                (long)w, (long)h->biHeight, bits);
+        return NULL;
+    }
+    unsigned char bi[sizeof(BITMAPINFOHEADER) + 256 * 4];
+    size_t n = h->biSize + ncol * 4;
+    memcpy(bi, h, n > sizeof bi ? sizeof bi : n);
+    ((BITMAPINFOHEADER *)bi)->biWidth = w + s;
     void *pv = NULL;
-    HBITMAP bm = (bits & 3) ? NULL
-        : CreateDIBSection(NULL, (const BITMAPINFO *)h, DIB_RGB_COLORS, &pv, g_mem_section, bits);
-    fprintf(stderr, "[dib] DIB.DRV surface %ldx%ld %ubpp at %06X -> %s\n", (long)h->biWidth,
-            (long)h->biHeight, h->biBitCount, bits, bm ? "ok" : "FAILED");
+    HBITMAP bm = CreateDIBSection(NULL, (const BITMAPINFO *)bi, DIB_RGB_COLORS, &pv, g_mem_section, bits - s);
+    fprintf(stderr, "[dib] DIB.DRV surface %ldx%ld %ubpp at %06X (shift %d) -> %s\n", (long)w,
+            (long)h->biHeight, h->biBitCount, bits, s, bm ? "ok" : "FAILED");
+    *shift = s;
     return bm;
 }
 
@@ -786,9 +802,13 @@ void GDI_CREATEDC(CPU *cpu) {
     if (d) b_asciiz(cpu, (uint16_t)(d >> 16), (uint16_t)d, drv, sizeof drv);
     HDC dc = NULL;
     if (!_stricmp(drv, "dib") || !_stricmp(drv, "dib.drv")) {
-        HBITMAP bm = init ? dib_over_guest(cpu, seg_off(cpu, (uint16_t)(init >> 16), (uint16_t)init)) : NULL;
-        if (bm && (dc = CreateCompatibleDC(NULL)) != NULL)
+        int sh = 0;
+        HBITMAP bm = init ? dib_over_guest(cpu, seg_off(cpu, (uint16_t)(init >> 16), (uint16_t)init), &sh) : NULL;
+        if (bm && (dc = CreateCompatibleDC(NULL)) != NULL) {
             SelectObject(dc, bm);           /* ponytail: the section is not freed at DeleteDC; a few per game */
+            /* ponytail: a guest SetViewportOrg on this DC would drop the shift */
+            if (sh) SetViewportOrgEx(dc, sh, 0, NULL);
+        }
     } else {
         dc = CreateDCA("DISPLAY", NULL, NULL, NULL);
     }
