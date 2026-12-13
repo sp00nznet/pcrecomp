@@ -207,6 +207,7 @@ const hle_cursor_image_t *hle_cursor_image(uint32_t handle);   /* NULL: not one 
 uint32_t hle_current_cursor(void);                              /* the last SetCursor; 0 if none */
 int      hle_cursor_shown(void);                                /* ShowCursor's count is not negative */
 extern void (*hle_proc_hook)(uint32_t hwnd, uint32_t msg, uint32_t wParam, uint32_t lParam);   /* every message delivered */
+extern uint32_t (*hle_proc_filter)(uint32_t hwnd, uint32_t msg, uint32_t wParam, uint32_t lParam);   /* returns the lParam to deliver */
 extern volatile int hle_lbutton_reads;   /* GetKeyState/GetAsyncKeyState(VK_LBUTTON) calls so far */
 int         hle_is_window(uint32_t h);
 int         hle_window_screen_rect(uint32_t h, int *l, int *t, int *r, int *b);

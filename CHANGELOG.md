@@ -37,6 +37,11 @@ versions follow [SemVer](https://semver.org/).
   AND mask) goes to `SDL_SetWindowIcon`. New: `hle_first_resource` (the first resource of a type,
   whatever its name), `hle_main_icon_png`, `hle_main_icon_rgba`. Without it the Dock showed a
   blank program icon.
+- win32hle user32: `hle_proc_filter`, beside `hle_proc_hook`: a host may hand a window procedure
+  another lParam for a message, the one the filter returns (the hook sees that one too). For a
+  host's own text in a control the game keeps emptying: Red Alert 2's main menu strip is set to ""
+  on every mouse move off a button, and a text put back after it flickered. `procfilter_selftest`
+  has 8 checks.
 - win32hle, for a DirectX 7 game (GTA1's and GTA2's native hosts, sp00nznet/gta#1): `IDirectDraw7`
   is its own object (the 4's slots, then `StartModeTests` and `EvaluateMode`; slot 27 read past the
   4's vtable), `DirectDrawCreateClipper`, `DirectInput8Create`, `dmusic` and `dsound3d` as

@@ -180,8 +180,12 @@ static win_t *W(uint32_t h) {
  * hle_proc_hook sees every message a window procedure is given (a test
  * driver watching for a button's click). */
 void (*hle_proc_hook)(uint32_t hwnd, uint32_t msg, uint32_t wParam, uint32_t lParam);
+/* hle_proc_filter may hand the window procedure another lParam for a message
+ * (a host's own text for a control, say); it returns the one to deliver. */
+uint32_t (*hle_proc_filter)(uint32_t hwnd, uint32_t msg, uint32_t wParam, uint32_t lParam);
 static int g_msgtrace = -1;                      /* HLE_MSGTRACE=1: every message, but paints and mouse moves */
 static uint32_t call_proc(uint32_t proc, uint32_t h, uint32_t m, uint32_t w, uint32_t l) {
+    if (hle_proc_filter) l = hle_proc_filter(h, m, w, l);
     if (hle_proc_hook) hle_proc_hook(h, m, w, l);
     if (!proc) return 0;
     if (g_msgtrace < 0) g_msgtrace = getenv("HLE_MSGTRACE") != NULL;
