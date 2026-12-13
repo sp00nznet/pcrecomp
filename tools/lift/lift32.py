@@ -274,7 +274,7 @@ class Lifter:
 
     def __init__(self, iat_map: dict = None, func_names: dict = None,
                  lifted: set = None, precise_sbb: bool = False,
-                 patch_sites: set = None, precise_carry: bool = False,
+                 patch_sites: set = None, precise_carry: bool = False, patch_sites8: set = None,
                  reloc=None, dos: bool = False, call_pop: set = None,
                  computed_ret: bool = False):
         """
@@ -305,6 +305,9 @@ class Lifter:
         # instruction whose trailing imm32 sits on one of these is patched at
         # runtime, so its constant in the file is a placeholder.
         self.patch_sites = patch_sites or set()
+        # The same for a byte write: an imm8 the program rewrites (a shift
+        # count, `adc ah, 1` in Driver's Ed's rmDGFX span routines).
+        self.patch_sites8 = patch_sites8 or set()
         # A DOS-extender program (LE, see tools/le/): int, port I/O, cli/sti,
         # hlt and iretd call into the host instead of being dropped.
         self.dos = dos
@@ -555,10 +558,10 @@ class Lifter:
         matters, because a compiler still type-checks the unreachable half of a
         ternary and warns about the negative shift inside it.
         """
-        if op.type == X86_OP_IMM:
+        if op.type == X86_OP_IMM and not self._patched_imm:
             n = op.imm & 31
             return f"{n}u", n
-        return f"(({self._fmt_read(op)}) & 31)", None
+        return f"(({self._fmt_read(op)}) & 31)", None   # a register, or a count the code rewrites
 
     def _shift_out_cf(self, a, count, n, width, kind):
         """CF is the last bit shifted out of the operand.
@@ -879,6 +882,9 @@ class Lifter:
                 self._patched_disp = (ph, f"MEM32(0x{at:08X}u)")
             elif getattr(insn, 'imm_size', 0) == 4 and insn.address + insn.imm_offset in self.patch_sites:
                 self._patched_imm = f"MEM32(0x{insn.address + insn.imm_offset:08X}u)"
+        if not self._patched_imm and self.patch_sites8 and getattr(insn, 'imm_size', 0) == 1 \
+                and insn.address + insn.imm_offset in self.patch_sites8:
+            self._patched_imm = f"MEM8(0x{insn.address + insn.imm_offset:08X}u)"
         m = insn.mnemonic
         # Capstone reports `lock inc dword ptr [x]` with mnemonic 'lock inc' (or
         # plain 'lock' + op_str); the operands are decoded either way. Single-
