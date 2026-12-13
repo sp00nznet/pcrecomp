@@ -15,6 +15,38 @@
  * socket that has become readable posts its window message, as Winsock's
  * window-message notification does.
  */
+#ifdef _WIN32
+/* Windows (win/posix.h): no BSD sockets here, so Winsock answers that the
+ * network is not ready, and a game carries on offline.
+ * ponytail: offline only; Winsock proper (SOCKETs are not small fds, errors
+ * come from WSAGetLastError) when a game on a Windows host needs the network. */
+#include <stdint.h>
+#include "win32hle.h"
+
+#define SOCKET_ERROR     0xFFFFFFFFu
+#define WSASYSNOTREADY   10091u
+#define WSAENETDOWN      10050u
+static uint32_t g_wsa_error = WSAENETDOWN;
+static uint32_t swap32(uint32_t v) { return v >> 24 | (v >> 8 & 0xFF00u) | (v << 8 & 0xFF0000u) | v << 24; }
+
+#define DOWN(fn, n) static void fn(void) { g_wsa_error = WSAENETDOWN; RET(SOCKET_ERROR, n); }
+DOWN(w_EnumProtocolsA, 3) DOWN(w_bind, 3) DOWN(w_closesocket, 1) DOWN(w_connect, 3) DOWN(w_getsockname, 3)
+DOWN(w_getsockopt, 5) DOWN(w_ioctlsocket, 3) DOWN(w_listen, 2) DOWN(w_recv, 4) DOWN(w_recvfrom, 6)
+DOWN(w_select, 5) DOWN(w_send, 4) DOWN(w_sendto, 6) DOWN(w_setsockopt, 5) DOWN(w_socket, 3)
+DOWN(w_gethostname, 2) DOWN(w_WSAAsyncSelect, 4) DOWN(w_WSACancelAsyncRequest, 1)
+static void w_gethostbyname(void) { g_wsa_error = WSAENETDOWN; RET(0, 1); }
+static void w_inet_addr(void) { RET(0xFFFFFFFFu, 1); }
+static void w_inet_ntoa(void) { RET(0, 1); }
+static void w_htonl(void) { RET(swap32(A32(0)), 1); }
+static void w_htons(void) { RET(swap32(A32(0)) >> 16, 1); }
+static void w_WSAStartup(void) { RET(WSASYSNOTREADY, 2); }
+static void w_WSACleanup(void) { RET(0, 0); }
+static void w_WSAGetLastError(void) { RET(g_wsa_error, 0); }
+static void w_WSASetLastError(void) { g_wsa_error = A32(0); RETV(1); }
+#define w_ntohl w_htonl
+#define w_ntohs w_htons
+void hle_ws_poll(void) {}
+#else
 #define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>
@@ -397,6 +429,8 @@ static void w_select(void) {
     for (int k = 0; k < 3; k++) if (set[k]) MEM32(set[k]) = out[k];
     RET(total, 5);
 }
+
+#endif /* _WIN32 */
 
 #define SHIM2(ord, name, fn) { "wsock32.dll#" #ord, fn }, { name, fn }
 const win32hle_shim win32hle_wsock32[] = {

@@ -1124,7 +1124,11 @@ static int pick_device(void) {
     return best;
 }
 static int start(void) {
+#ifdef _WIN32
+    g_lib = dlopen("vulkan-1.dll", RTLD_NOW | RTLD_LOCAL);
+#else
     g_lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+#endif
     if (!g_lib) g_lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
     if (!g_lib) { fprintf(stderr, "[vulkan] no Vulkan loader (libvulkan.so.1): software rendering\n"); return -1; }
     gipa = (PFN_vkGetInstanceProcAddr)dlsym(g_lib, "vkGetInstanceProcAddr");

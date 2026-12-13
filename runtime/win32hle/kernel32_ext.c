@@ -26,6 +26,10 @@
 #define st_mtim st_mtimespec
 #define st_atim st_atimespec
 #endif
+#ifndef HLE_ST_MTIM              /* (seconds, nanoseconds); win/posix.h has seconds only */
+#define HLE_ST_MTIM(st) (st).st_mtim.tv_sec, (st).st_mtim.tv_nsec
+#define HLE_ST_ATIM(st) (st).st_atim.tv_sec, (st).st_atim.tv_nsec
+#endif
 
 #define INVALID_HANDLE  0xFFFFFFFFu
 #define ERROR_FILE_NOT_FOUND    2u
@@ -268,7 +272,11 @@ static void k_SystemTimeToFileTime(void) {               /* (&st, &ft) */
 }
 static int32_t tz_bias_s(void) {                         /* local - UTC, seconds */
     time_t now = time(NULL); struct tm t; localtime_r(&now, &t);
+#ifdef _WIN32                    /* no tm_gmtoff: local time read as UTC, less now */
+    return (int32_t)(timegm(&t) - now);
+#else
     return (int32_t)t.tm_gmtoff;
+#endif
 }
 static void k_FileTimeToLocalFileTime(void) { put_ft(A32(1), get_ft(A32(0)) + (int64_t)tz_bias_s() * 10000000); RET(1, 2); }
 static void k_LocalFileTimeToFileTime(void) { put_ft(A32(1), get_ft(A32(0)) - (int64_t)tz_bias_s() * 10000000); RET(1, 2); }
@@ -302,9 +310,9 @@ static void k_GetFileTime(void) {                        /* (h, &create, &access
     int fd = fd_of(A32(0));
     struct stat st;
     if (fd < 0 || fstat(fd, &st) != 0) { hle_set_last_error(ERROR_INVALID_HANDLE); RET(0, 4); }
-    put_ft(A32(1), unix_to_ft(st.st_mtim.tv_sec, st.st_mtim.tv_nsec));
-    put_ft(A32(2), unix_to_ft(st.st_atim.tv_sec, st.st_atim.tv_nsec));
-    put_ft(A32(3), unix_to_ft(st.st_mtim.tv_sec, st.st_mtim.tv_nsec));
+    put_ft(A32(1), unix_to_ft(HLE_ST_MTIM(st)));
+    put_ft(A32(2), unix_to_ft(HLE_ST_ATIM(st)));
+    put_ft(A32(3), unix_to_ft(HLE_ST_MTIM(st)));
     RET(1, 4);
 }
 static void k_SetFileTime(void) {                        /* (h, &create, &access, &write) */
@@ -331,9 +339,9 @@ static void k_GetFileInformationByHandle(void) {         /* (h, &BY_HANDLE_FILE_
     if (fd < 0 || fstat(fd, &st) != 0) { hle_set_last_error(ERROR_INVALID_HANDLE); RET(0, 2); }
     memset(hle_ptr(o), 0, 52);
     MEM32(o) = attrs_of(&st);
-    put_ft(o + 4, unix_to_ft(st.st_mtim.tv_sec, st.st_mtim.tv_nsec));
-    put_ft(o + 12, unix_to_ft(st.st_atim.tv_sec, st.st_atim.tv_nsec));
-    put_ft(o + 20, unix_to_ft(st.st_mtim.tv_sec, st.st_mtim.tv_nsec));
+    put_ft(o + 4, unix_to_ft(HLE_ST_MTIM(st)));
+    put_ft(o + 12, unix_to_ft(HLE_ST_ATIM(st)));
+    put_ft(o + 20, unix_to_ft(HLE_ST_MTIM(st)));
     MEM32(o + 28) = (uint32_t)st.st_dev;
     MEM32(o + 32) = (uint32_t)((uint64_t)st.st_size >> 32), MEM32(o + 36) = (uint32_t)st.st_size;
     MEM32(o + 40) = (uint32_t)st.st_nlink;
@@ -454,9 +462,9 @@ static void fill_find(uint32_t o, const char *dir, const char *name) {
     memset(hle_ptr(o), 0, 320);
     if (stat(full, &st) == 0) {
         MEM32(o) = attrs_of(&st);
-        put_ft(o + 4, unix_to_ft(st.st_mtim.tv_sec, st.st_mtim.tv_nsec));
-        put_ft(o + 12, unix_to_ft(st.st_atim.tv_sec, st.st_atim.tv_nsec));
-        put_ft(o + 20, unix_to_ft(st.st_mtim.tv_sec, st.st_mtim.tv_nsec));
+        put_ft(o + 4, unix_to_ft(HLE_ST_MTIM(st)));
+        put_ft(o + 12, unix_to_ft(HLE_ST_ATIM(st)));
+        put_ft(o + 20, unix_to_ft(HLE_ST_MTIM(st)));
         MEM32(o + 28) = (uint32_t)((uint64_t)st.st_size >> 32), MEM32(o + 32) = (uint32_t)st.st_size;
     }
     strncpy((char *)hle_ptr(o + 44), name, 259);
@@ -805,10 +813,13 @@ static void k_MapViewOfFile(void) {                      /* (hMap, access, offHi
      * it (a pagefile mapping is the reservation's own zeroed pages) */
     uint32_t va = hle_vm_reserve(0, (uint32_t)len);
     if (!va) { hle_set_last_error(8); RET(0, 5); }       /* ERROR_NOT_ENOUGH_MEMORY */
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(_WIN32)
     /* no mmap of a file at an address: the view is a copy (writes to it do
      * not reach the file) */
     (void)prot;
+#ifdef _WIN32                    /* mingw has no pread */
+#define pread(fd, p, n, at) (lseek((fd), (at), SEEK_SET) < 0 ? -1 : read((fd), (p), (unsigned)(n)))
+#endif
     for (size_t done = 0; m->fd >= 0 && done < len;) {
         ssize_t r = pread(m->fd, (uint8_t *)hle_ptr(va) + done, len - done, (off_t)(off + done));
         if (r <= 0) break;
