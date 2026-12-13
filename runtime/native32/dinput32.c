@@ -103,6 +103,14 @@ static void shim_GetCursorPos(void) {
     }
     g_esp += 4 + 4;
 }
+/* The host puts the virtual cursor somewhere (a scripted click lands where
+ * it points, and an edge-scrolling game is not left scrolling toward wherever
+ * the user's real cursor happened to be). Screen coordinates. */
+void native32_input_cursor(int x, int y) {
+    InterlockedExchange(&g_cur_dx, 0);
+    InterlockedExchange(&g_cur_dy, 0);
+    g_cur_x = x, g_cur_y = y;
+}
 static void shim_SetCursorPos(void) {
     if (!di_synth()) {
         g_eax = SetCursorPos((int)MEM32(g_esp + 4), (int)MEM32(g_esp + 8));

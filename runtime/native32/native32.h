@@ -304,6 +304,8 @@ void native32_on_present_take(int (*cb)(void* surface, int version, const void* 
  * until the next GetDeviceState; b is the button (0 left), dik a DIK_ code. */
 void native32_input_synthetic(int on);
 void native32_input_mouse(int dx, int dy, int dz);
+/* The virtual cursor (GetCursorPos under synthetic input) set to screen x, y. */
+void native32_input_cursor(int x, int y);
 void native32_input_button(int b, int down);
 void native32_input_key(int dik, int down);
 
