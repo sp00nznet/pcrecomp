@@ -504,9 +504,12 @@ static void k_FindFirstFileA(void) {                     /* (pattern, &data) */
     snprintf(gdir, sizeof gdir, "%.*s", (int)(sl - pat), pat);
     if (!gdir[0]) snprintf(gdir, sizeof gdir, ".");
     hle_host_path_base(gdir, f->dir, sizeof f->dir);
+    /* A directory the overlay has: its files listed, then the game's own
+     * (where the game has the directory too). One only the overlay has,
+     * such as a saves folder the game made, is listed all the same. */
     char overlay_dir[1024];
-    if (hle_overlay_of(f->dir, overlay_dir, sizeof overlay_dir) == 1 && (f->base = opendir(f->dir))) {
-        snprintf(f->base_dir, sizeof f->base_dir, "%s", f->dir);
+    if (hle_overlay_of(f->dir, overlay_dir, sizeof overlay_dir) == 1) {
+        if ((f->base = opendir(f->dir))) snprintf(f->base_dir, sizeof f->base_dir, "%s", f->dir);
         snprintf(f->dir, sizeof f->dir, "%s", overlay_dir);
     }
     snprintf(f->mask, sizeof f->mask, "%s", sl);
@@ -531,7 +534,7 @@ static void k_FindFirstFileA(void) {                     /* (pattern, &data) */
     list_dir(f, f->d, 0);
     list_dir(f, f->base, 1);
     if (f->n) qsort(f->names, (size_t)f->n, sizeof *f->names, by_name);
-    if (!f->d || !find_next(f, A32(1))) {
+    if (!find_next(f, A32(1))) {
         find_closer(f);
         if (hle_filetrace()) fprintf(stderr, "[file] FindFirstFileA \"%s\": not found\n", pat);
         hle_set_last_error(ERROR_FILE_NOT_FOUND);
