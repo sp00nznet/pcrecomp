@@ -69,6 +69,16 @@ a table: Theme Park World no longer drops to 30 fps while it streams textures
 (measured on a Steam Deck). Found and proved with Jurassic Park: Operation
 Genesis and Theme Park World.
 
+**Direct3D on the GPU through Vulkan, DirectInput 8, and VC6's exception frames**
+(#187, #268, #270): `d3d_vulkan.c`, the Linux renderer behind `d3d_gpu.h`, made
+part for part like the Metal one, with the same shading as the software
+rasterizer, surfaces packed and unpacked by compute shaders, and frames read
+back into a ring so the game never waits for the GPU; its SPIR-V is pinned to
+one glslang and regenerates byte for byte. DirectInput 8's devices report its
+own types and are `IDirectInputDevice8A`, so Jurassic Park: Operation Genesis's
+pointer moves again. And lift/eh32 knows MSVC 6's `_EH_prolog` frames, found in
+C&C Renegade's `Game.exe`, where a catching frame had no landing pad.
+
 ### Haukur Rósinkranz ([@hauxir](https://github.com/hauxir))
 **win32hle in the browser** (#148): an Emscripten/WebAssembly host for the
 win32hle layer, so a lifted game runs in a web page. The guest image sits in
@@ -134,6 +144,17 @@ map's scrolling edges; `hle_screen_confine(2)`, the mouse held only in a battle;
 and `hle_screen_crop_hook`, so an 800x600 menu fills a large screen. Each
 user32 fix came with a selftest.
 
+**Red Alert 2 saves, input, and the window on Linux and macOS** (#257, #258,
+#259, #263, #264, #265): `StgOpenStorage` reads a compound file that ends in a
+part sector, as Windows writes saves (69 of 84 of one player's original saves
+had crashed on load); the input pump runs between timers, not only on an empty
+queue, so the Load screen's clicks come in when its paint outruns its timer; no
+mouse rectangle under gamescope, whose Xwayland refused it and ended the game as
+a battle began; on macOS, the mouse held by the window's own confinement
+rectangle, so it reaches the bottom row after leaving full screen and back; the
+game's own icon for the window and the Dock; and `hle_proc_filter`, so a host's
+text in a control the game keeps emptying doesn't flicker.
+
 ### Erik Ozzetti Martins ([@erikomis](https://github.com/erikomis))
 **GTA and GTA2, and DirectX 7** (#200): what GTA1's and GTA2's native hosts
 (sp00nznet/gta#1) needed, each learned from a fault or a capture. `Flip` honours
@@ -149,3 +170,21 @@ timestamp read onto its caller's saved registers.
 the scalar pattern and wrote lane 0 only; the masks are now written in every
 lane. Found as a tilted camera and broken geometry in a 64-bit game's 8,772-function
 lift.
+
+### Jonathon Padfield ([@trammel](https://github.com/trammel))
+**Selftests on any Linux, and self-patching jumps in lift16** (#256, #260, #261,
+#262): `build_selftests.sh` asks the compiler where the 32-bit SDL2 lives, so
+the win32hle selftests build on Fedora and Arch as well as Debian, and compiles
+the layer once for all of them (315 seconds to 14); `difftest.py` links with
+libm on Linux, so its default run works again. In `lift16`, a `jmp short` whose
+displacement the program rewrites before it runs (an unrolled sprite blitter's
+per-width entry) now goes where the patch says, through a switch over every
+instruction in reach; before, every sprite was drawn four words wide.
+
+### olivergrosche ([@olivergrosche](https://github.com/olivergrosche))
+**KISS Psycho Circus at 1080p, and CivNet 1.0.2** (#269, #271): gpu3d uploads
+only the rows of a 16-bit 2D layer that changed, or were not all key last time;
+under a HUD that took KISS's first level at 1920x1080 from 41 to 58 frames a
+second. And for the later, four-language CivNet: Win16's `GetTextFace` (without
+it the game said it could not load its fonts and quit), `GetScrollRange`,
+`CopyRect`, `lstrcmp`, `IsCharAlphaNumeric`, and the purge of `WNetGetCaps`.

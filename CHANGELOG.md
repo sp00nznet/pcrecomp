@@ -6,6 +6,9 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- win32hle builds and runs on Windows with mingw-w64 (`win/posix.h`: the POSIX pieces it uses),
+  for Theme Park World's US release (Sim Theme Park) on Windows (cpressland/tpw-recomp#25).
+  Winsock answers that the network is not ready there. (#273)
 - win32hle: Direct3D on the GPU through Vulkan (Linux), `d3d_vulkan.c`, the
   renderer `d3d_gpu.h` describes, made as `d3d_metal.m` is: the same shading
   (`vulkan/d3d.frag` is `d3d_raster.c`'s `shade()`), surfaces packed and
@@ -14,7 +17,7 @@ versions follow [SemVer](https://semver.org/).
   1.3 (dynamic rendering), headless, the loader opened at run time;
   `hle_d3d_vulkan_enable` returns -1 (software rendering) without it, or when
   built without Vulkan's headers. SPIR-V from `vulkan/spv.sh`. Theme Park
-  World's menu on a Steam Deck: 60 frames a second, from 10-15 in software.
+  World's menu on a Steam Deck: 60 frames a second, from 10-15 in software. (#187, by [@cpressland](https://github.com/cpressland))
 - gpu3d/d3d6, for a DirectX 5 game (Recoil) (#267): `IDirectDraw2` takes the `IDirectDraw4` hooks
   (CreateSurface with a `DDSURFACEDESC`, full screen kept in the window at 640x480x16),
   `IDirect3D2` is d3d6's and its device an `IDirect3DDevice2` over d3d6's device (textures by
@@ -36,12 +39,12 @@ versions follow [SemVer](https://semver.org/).
   Yuri's Revenge ship 256x256 ones); elsewhere the largest DIB image (4, 8, 24 or 32 bits, with its
   AND mask) goes to `SDL_SetWindowIcon`. New: `hle_first_resource` (the first resource of a type,
   whatever its name), `hle_main_icon_png`, `hle_main_icon_rgba`. Without it the Dock showed a
-  blank program icon.
+  blank program icon. (#264, by [@GatoHusmeador](https://github.com/GatoHusmeador))
 - win32hle user32: `hle_proc_filter`, beside `hle_proc_hook`: a host may hand a window procedure
   another lParam for a message, the one the filter returns (the hook sees that one too). For a
   host's own text in a control the game keeps emptying: Red Alert 2's main menu strip is set to ""
   on every mouse move off a button, and a text put back after it flickered. `procfilter_selftest`
-  has 8 checks.
+  has 8 checks. (#265, by [@GatoHusmeador](https://github.com/GatoHusmeador))
 - win32hle, for a DirectX 7 game (GTA1's and GTA2's native hosts, sp00nznet/gta#1): `IDirectDraw7`
   is its own object (the 4's slots, then `StartModeTests` and `EvaluateMode`; slot 27 read past the
   4's vtable), `DirectDrawCreateClipper`, `DirectInput8Create`, `dmusic` and `dsound3d` as
@@ -79,7 +82,7 @@ versions follow [SemVer](https://semver.org/).
   names. Unrolled blitters patch the jump with the width of the next span to land part-way into
   the run, and the lift froze it at the placeholder. Found in a DOS game whose
   sprite drawer stores a per-width byte into `cs:` before each row: every sprite was drawn 4 words
-  wide over its neighbours. Opt-in like the rest of `smc_imm`.
+  wide over its neighbours. Opt-in like the rest of `smc_imm`. (#261, by [@trammel](https://github.com/trammel))
 - `lift64_cpu`: `sqrtpd`, `roundss`/`roundsd` (SSE4.1: the imm8 mode, or MXCSR.RC with bit 2) and
   `tzcnt` (BMI1: the operand width for a zero source, CF/ZF as defined) are lifted instead of
   left as `RECOMP_TODO` (#243). Found in Project Zomboid's server DLLs (PZBullet64 has 181
@@ -957,19 +960,19 @@ From #6. Found running SimCity 2000
 
 - Win16, for CivNet 1.0.2 (a later, four-language build): `GetTextFace`, whose missing answer made it say "unable to
   load its fonts" and quit, and `lstrcmp`, `CopyRect`, `IsCharAlphaNumeric` and `GetScrollRange`, which
-  it also imports; the purge of `WNetGetCaps`, without which `ne_link` refuses its lift.
+  it also imports; the purge of `WNetGetCaps`, without which `ne_link` refuses its lift. (#271, by [@olivergrosche](https://github.com/olivergrosche))
 
 ### Changed
 
 - `runtime/win32hle/build_selftests.sh` compiles the layer once, in parallel, and links each
   selftest against it, instead of compiling all of it again for each of the 18 tests. A full run
   went from 315 to 14 seconds (gcc, 8 cores). The objects go in a folder of the run's own, so two
-  runs at once do not share them.
+  runs at once do not share them. (#262, by [@trammel](https://github.com/trammel))
 - `runtime/gpu3d` (#269): of a 16-bit 2D over a 3D, only the rows that are not all key, or were not last
   time, are converted and uploaded. Under a HUD the back buffer is the key nearly everywhere, and all
   of it went up every frame. KISS Psycho Circus's first level at 1920x1080: 12.4 to 3.2 ms a frame in
   d3d6, 41 to 58 frames a second (the game's own cap is 60). Other 2D takes the same path as before.
-  `gpu3d_selftest` has 36 checks.
+  `gpu3d_selftest` has 36 checks. (by [@olivergrosche](https://github.com/olivergrosche))
 - win32hle: a thread handing the machine over (`hle_yield`, `hle_block_end`)
   sleeps on a condition variable the taker signals, for at most 2 ms, instead
   of spinning on `sched_yield` (the browser keeps its spin). Theme Park World
@@ -1020,18 +1023,25 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- lift/eh32: VC6's `_EH_prolog` frames (`mov eax, handler; call _EH_prolog`) are recognised by
+  the helper's first bytes and get their landing pads, as VC8's `__EH_prolog3` ones did. C&C
+  Renegade's `Game.exe` had a catching frame with none. (#268, by [@cpressland](https://github.com/cpressland))
+- win32hle dinput: devices made through `DirectInput8Create` describe themselves with DirectInput
+  8's types (`DI8DEVTYPE_MOUSE`, `_KEYBOARD`) and are `IDirectInputDevice8A`; a DirectX 8 game that
+  keeps only those types made no device, and Jurassic Park: Operation Genesis's pointer stood still.
+  `EnumDevicesBySemantics` and `ConfigureDevices` pop 6 and 5 words. (#270, by [@cpressland](https://github.com/cpressland))
 - win32hle storage: `StgOpenStorage` reads a compound file that ends in a part sector. Windows
   writes a file only up to the end of its data; the reader was handed the bytes on disk only, and
   the last sector of the biggest stream came back short. Red Alert 2 and Yuri's Revenge saves made
   by the original game on Windows crashed on load (69 of 84 in one player's folder). The file is
-  read into whole sectors, the rest zeros, as Windows reads it. `storage_selftest.c` covers it.
+  read into whole sectors, the rest zeros, as Windows reads it. `storage_selftest.c` covers it. (#257, by [@GatoHusmeador](https://github.com/GatoHusmeador))
 - win32hle user32: `GetMessageA` and `PeekMessageA` run the pump (the host's input) once 4 ms have
   gone by, not only when the queue is empty. A window whose timer is due again by the time its
   WM_TIMER is handled never empties the queue, and clicks and keys never came in (Red Alert 2's Load
-  screen: Load and Back did nothing for minutes). New `pump_timers_selftest.c`.
+  screen: Load and Back did nothing for minutes). New `pump_timers_selftest.c`. (#258, by [@GatoHusmeador](https://github.com/GatoHusmeador))
 - win32hle screen: no `SDL_SetWindowMouseRect` under gamescope. SDL's XFixes pointer barriers
   are refused there (BadValue), and Xlib's default error handler ended the game when the mouse was
-  first held (Red Alert 2, as a battle started). The window grab still holds the mouse.
+  first held (Red Alert 2, as a battle started). The window grab still holds the mouse. (#259, by [@GatoHusmeador](https://github.com/GatoHusmeador))
 - win32hle screen (macOS): the held mouse reaches the picture's bottom row after a switch from a
   window back to full screen. SDL's rectangle (3.4's Cocoa, under sdl2-compat) sat 15 points up,
   turned over with a content layout height taller than the window; the window server also kept a
@@ -1042,7 +1052,7 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   point inside the screen's edges, so a hot corner (Quick Note, Mission Control) does not open
   in the middle of a battle, the outermost point counting as the edge; and the Dock and the menu
   bar are hidden (presentation options) rather than only covered. Red Alert 2 never scrolled down
-  after a trip to a window and back.
+  after a trip to a window and back. (#263, by [@GatoHusmeador](https://github.com/GatoHusmeador))
 - win32hle ddraw: `Flip(target)` swaps the front with that target, and does nothing when the
   target is the front itself. SciTech MGL (GTA1) flips by page, the second `Flip` naming the
   primary; swapping there put the frame from two before back on screen every other frame.
@@ -1105,10 +1115,10 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   the compiler would link (`-print-file-name`, on gcc and clang), searches only there, and stops
   with one message naming what is missing. `HLE_PKG_CONFIG_LIBDIR` replaces the search. With
   pkgconf it reads SDL2_ttf's own flags only, so the 32-bit freetype, harfbuzz and their
-  dependencies need no development packages.
+  dependencies need no development packages. (#256, by [@trammel](https://github.com/trammel))
 - `tools/lift/difftest.py` links its generated C with `-lm`, as its `--pe` build already did.
   glibc keeps `sqrt`, `floor`, `nearbyint` and the rest in libm, so on Linux the default run
-  stopped at the link with undefined references and tested nothing.
+  stopped at the link with undefined references and tested nothing. (#260, by [@trammel](https://github.com/trammel))
 - native32: guest setjmp/longjmp imported from msvcrt. drive32 gives each call to
   `_setjmp3`/`_setjmp` (direct or through a `jmp [IAT]` thunk) a landing pad after it, and
   native32's shims save and restore the guest's registers and resume the body that owns the saved
