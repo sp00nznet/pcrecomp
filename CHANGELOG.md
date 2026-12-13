@@ -11,7 +11,17 @@ versions follow [SemVer](https://semver.org/).
   (TMSF, MSF and milliseconds; status, play, stop, pause, resume) and the play is mixed into a waveOut
   stream of its own, with `MM_MCINOTIFY` when a track ends so a game's loop restarts it; every other
   device goes to the real winmm. For Quake II's `cd_win.c` and the games built on it: Kingpin's music
-  plays from the US CD image. (`mciSendStringA` is not redirected yet.)
+  plays from the US CD image.
+- native32: `mciSendStringA` to `cdaudio` (or its alias) in `mcicd32.c`: open/set/status/play/stop/
+  pause/resume/close parsed into the same MCI calls, answers written back as MCI does. Driver's
+  Education '98 drives its music that way. Selftest: `-DMCICD32_SELFTEST`.
+- lift32: `Lifter(patch_sites8=...)`: an imm8 the game rewrites at run time (shift counts included) is
+  read from memory, as `patch_sites` does for imm32/disp32 (Driver's Ed's rmDGFX span routines).
+  `tools/lift/test_patch_imm8.py`.
+- present: `present_release()` gives the game's window back as it was (style, place, procedure, no
+  swap chain on it) after `present_show` took it: for a game that shows a DirectDraw mode in a window
+  it otherwise draws with GDI (Driver's Ed's sim in its shell's window). The next `present_show`
+  takes it again.
 - native32: a virtual cursor under synthetic input. `GetCursorPos` answers it plus the host's
   synthetic mouse motion and `SetCursorPos` only moves it, so a game that reads the mouse the Win32 way
   (Quake 3 engines: the cursor against the window's centre, then put back) turns as asked on a headless

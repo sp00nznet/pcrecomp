@@ -35,7 +35,8 @@ void present_release_held(void);       /* every key the title holds, let go (the
  * an offscreen target, read back into out, cw x ch). 0 if Direct3D can't. */
 int present_d3d_draw(HWND hw, const present_frame* f, const present_rect* r, int cw, int ch,
                      int scale, int look, int vsync, uint32_t* out);
-void present_d3d_shot(const char* path);   /* the next frame drawn into hw, as a BMP */
+void present_d3d_shot(const char* path);
+void present_d3d_forget(void);           /* the device and swap chain let go (present_release) */   /* the next frame drawn into hw, as a BMP */
 
 /* pad.c's mapper, for the menu and the self-test. Its pointer (controller.ini's
  * `pointer = left_stick`, `a = MOUSE1`) reaches the window as these: the move

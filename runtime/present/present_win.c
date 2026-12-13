@@ -545,7 +545,12 @@ static LRESULT CALLBACK adopted_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return CallWindowProcA(s_game_proc, h, m, wp, lp);
 }
 
+static LONG s_game_style, s_game_exstyle;   /* the game's window before adopt() */
+static RECT s_game_rect;
+
 static void adopt(HWND h) {
+    s_game_style = GetWindowLongA(h, GWL_STYLE), s_game_exstyle = GetWindowLongA(h, GWL_EXSTYLE);
+    GetWindowRect(h, &s_game_rect);
     s_wnd = h;
     s_adopted = 1;
     g_present_owns_window = 1;
@@ -589,6 +594,23 @@ int present_show(void* hwnd, const present_frame* f) {
     caption();
     draw();
     return 1;
+}
+
+void present_release(void) {
+    HWND h = s_wnd;
+    if (!s_adopted || s_attached || !h) return;
+    release_mouse();
+    present_release_held();
+    if ((WNDPROC)GetWindowLongPtrA(h, GWLP_WNDPROC) == adopted_proc) SetWindowLongPtrA(h, GWLP_WNDPROC, (LONG_PTR)s_game_proc);
+    present_d3d_forget();
+    s_wnd = NULL, s_adopted = 0, s_game_proc = NULL, s_have_placed = 0;
+    g_present_owns_window = 0;
+    SetWindowLongA(h, GWL_STYLE, s_game_style);
+    SetWindowLongA(h, GWL_EXSTYLE, s_game_exstyle);
+    SetWindowPos(h, NULL, s_game_rect.left, s_game_rect.top, s_game_rect.right - s_game_rect.left,
+                 s_game_rect.bottom - s_game_rect.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    RedrawWindow(h, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+    fprintf(stderr, "[present] the game's window given back\n");
 }
 
 int present_takes_message(const void* msg) {

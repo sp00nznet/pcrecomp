@@ -147,6 +147,11 @@ void present_attach(void* hwnd);
  * Alt+Enter, the menu's right-click) is dispatched and not handed to the game;
  * and the game subclassing its window goes under the presenter, not over it
  * (returns the procedure it would have had). */
+/* Windows: the game's window that present_show took, given back as it was
+ * (style, place, procedure; no swap chain left on it): for a game that shows
+ * a DirectDraw mode in a window it otherwise draws with GDI (Driver's Ed's
+ * sim in its shell's window). The next present_show takes it again. */
+void present_release(void);
 extern int g_present_owns_window;
 int present_takes_message(const void* msg);
 void* present_swap_game_proc(void* proc);

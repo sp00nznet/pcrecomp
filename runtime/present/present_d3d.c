@@ -296,6 +296,7 @@ static void write_shot(void) {
     d.shot[0] = 0;
 }
 
+void present_d3d_forget(void) { release_all(); }
 void present_d3d_shot(const char* path) { snprintf(d.shot, sizeof d.shot, "%s", path); }
 
 int present_d3d_draw(HWND hw, const present_frame* f, const present_rect* r, int cw, int ch,

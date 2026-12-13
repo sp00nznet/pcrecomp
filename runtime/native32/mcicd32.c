@@ -351,7 +351,7 @@ int native32_cdaudio(const char* where)
 
 #ifdef MCICD32_SELFTEST
 /* The string interface, as Driver's Education '98 drives it, on a three-track image:
- *   clang-cl -m32 -DMCICD32_SELFTEST mcicd32.c ../cdda/cdda.c winmm.lib && mcicd32.exe
+ *   clang-cl -m32 -DMCICD32_SELFTEST -I. -I.. -I../recomp32 mcicd32.c ../cdda/cdda.c winmm.lib user32.lib && mcicd32.exe
  * (prints "mcicd32 selftest: ok"). Nothing is heard: the play is checked by position. */
 #include <assert.h>
 void native32_redirect(const char* name, void* fn) { (void)name; (void)fn; }
