@@ -78,7 +78,9 @@ coordinates or the first set). The target's alpha stays 1: a 16-bit target of th
 
 **Textures** are made from the game's surface (8 bits with a palette, 16 or 32 with masks), each
 channel to 0..255 by its mask as the software rasterizers did (16 bits through a 64K-entry table
-made once for the masks: the 2D of a 1920x1080 back buffer went from about 30 ms to 4), with a full
+made once for the masks: the 2D of a 1920x1080 back buffer went from about 30 ms to 4; and of a
+16-bit 2D over a 3D only the rows that are not all key, or were not last time, are converted and
+uploaded: under a HUD about 0.3 ms), with a full
 mip chain. The title keeps
 the handle (`gpu3d_tex*`) with its surface and frees it with it, so a new surface at a freed one's
 address never draws the old one's picture (XWA's bug, fixed there by a version serial).
@@ -121,9 +123,10 @@ clang-cl /I. gpu3d_selftest.c gpu3d.c d3d11.lib dxgi.lib dxguid.lib user32.lib
 gpu3d_selftest [out.bmp]          (GPU3D_DRIVER=warp: on WARP)
 ```
 
-27 checks, offscreen at 960x480: a solid triangle, a 2x2 texture's four texels through the game's
+36 checks, offscreen at 960x480: a solid triangle, a 2x2 texture's four texels through the game's
 nearest filter, the color key (its hole shows what is under), half-white alpha blending over black,
-vertex fog, flat shading, Gouraud, the 2D over the 3D and its holes, the bars outside the picture,
+vertex fog, flat shading, Gouraud, the 2D over the 3D and its holes, the 2D moving, staying and
+going from frame to frame (only its changed rows go up), the bars outside the picture,
 Hor+ drawing left of the picture, a texture made again for a new version, the under layer and its
 key, 2D between two parts of the 3D (over the 3D before it, under the 3D after), a second texture
 stage (a lightmap `MODULATE2X` over the base texture with coordinates of its own, and the base alone

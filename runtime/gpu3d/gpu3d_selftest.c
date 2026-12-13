@@ -209,6 +209,27 @@ int main(int argc, char** argv) {
         gpu3d_texture_free(&lm_t);
     }
 
+    {   /* the 2D from frame to frame: only its rows that changed go up */
+        for (int f = 0; f < 4; f++) {
+            /* the white square at y 10, moved to y 300, left there, gone */
+            int y0 = f == 0 ? 10 : 300;
+            for (int i = 0; i < 640 * 480; i++) over[i] = 0x0001;
+            for (int y = y0; f < 3 && y < y0 + 10; y++) for (int x = 10; x < 20; x++) over[y * 640 + x] = 0xFFFF;
+            gpu3d_begin(NULL, -1);
+            rect(0, 0, 640, 480, 0xFFFF0000u, 0xFFFF0000u, 0, &gour);
+            gpu3d_present(&oi, 0x0001);
+            expect(f == 0 ? "2D rows: drawn" : "2D rows: the old place is a hole again", 15, 15, f ? 0xFF0000 : 0xFFFFFF, 1);
+            if (f) expect(f == 3 ? "2D rows: gone" : f == 2 ? "2D rows: kept" : "2D rows: the new place", 15, 305,
+                          f == 3 ? 0xFF0000 : 0xFFFFFF, 1);
+        }
+        gpu3d_present(&oi, -1);   /* no 3D: the whole layer, opaque (the key's own color) */
+        expect("2D alone: no holes", 15, 305, 0x000008, 1);
+        gpu3d_begin(NULL, -1);
+        rect(0, 0, 640, 480, 0xFFFF0000u, 0xFFFF0000u, 0, &gour);
+        gpu3d_present(&oi, 0x0001);
+        expect("2D rows: holes again after it", 15, 305, 0xFF0000, 1);
+    }
+
     {   /* the mouse: a client point to the game's */
         int x = LEFT + 320, y = 240, x2 = 5, y2 = 240;
         int in = gpu3d_to_game(&x, &y), in2 = gpu3d_to_game(&x2, &y2);
