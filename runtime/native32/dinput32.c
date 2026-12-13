@@ -17,6 +17,7 @@
  * events from a ring per device kind; each device keeps its own read cursor.
  * ponytail: 256 events per kind, older ones are dropped by a slow reader.
  */
+#include <limits.h>
 typedef HRESULT (WINAPI *di_create_dev_t)(void*, const GUID*, void**, void*);
 typedef HRESULT (WINAPI *di_dev1_t)(void*);
 typedef HRESULT (WINAPI *di_state_t)(void*, DWORD, void*);
@@ -47,7 +48,10 @@ void native32_input_synthetic(int on) { g_di_synth = on; }
 static void di_signal(int kind) {
     for (int i = 0; i < 16; i++) if (g_di_devs[i].kind == kind && g_di_devs[i].ev) SetEvent(g_di_devs[i].ev);
 }
+static volatile LONG g_cur_dx, g_cur_dy;     /* for the virtual cursor (below) */
 void native32_input_mouse(int dx, int dy, int dz) {
+    InterlockedExchangeAdd(&g_cur_dx, dx);
+    InterlockedExchangeAdd(&g_cur_dy, dy);
     InterlockedExchangeAdd(&g_mouse_dx, dx);
     InterlockedExchangeAdd(&g_mouse_dy, dy);
     InterlockedExchangeAdd(&g_mouse_dz, dz);
@@ -72,6 +76,41 @@ void native32_input_key(int dik, int down) {
 static int di_synth(void) {
     if (g_di_synth < 0) g_di_synth = GetEnvironmentVariableA("NATIVE32_HEADLESS", NULL, 0) != 0;
     return g_di_synth;
+}
+
+/* A virtual cursor under synthetic input. A game that reads the mouse the
+ * Win32 way (Quake 3 engines: GetCursorPos against the window's centre, then
+ * SetCursorPos back to it) saw a cursor it could not move on the headless
+ * desktop, and turned at full speed every frame (Enemy Territory looked
+ * straight up within a second); its SetCursorPos could also move the user's
+ * own cursor. Here SetCursorPos only sets the virtual cursor, and
+ * GetCursorPos answers it plus the host's synthetic mouse motion. */
+static LONG g_cur_x = LONG_MIN, g_cur_y;
+static void shim_GetCursorPos(void) {
+    POINT* p = (POINT*)(uintptr_t)MEM32(g_esp + 4);
+    if (!di_synth()) {
+        g_eax = GetCursorPos(p);
+    } else {
+        if (g_cur_x == LONG_MIN) {
+            POINT r = { 0, 0 };
+            GetCursorPos(&r);
+            g_cur_x = r.x, g_cur_y = r.y;
+        }
+        g_cur_x += InterlockedExchange(&g_cur_dx, 0);
+        g_cur_y += InterlockedExchange(&g_cur_dy, 0);
+        if (p) p->x = g_cur_x, p->y = g_cur_y;
+        g_eax = 1;
+    }
+    g_esp += 4 + 4;
+}
+static void shim_SetCursorPos(void) {
+    if (!di_synth()) {
+        g_eax = SetCursorPos((int)MEM32(g_esp + 4), (int)MEM32(g_esp + 8));
+    } else {
+        g_cur_x = (LONG)MEM32(g_esp + 4), g_cur_y = (LONG)MEM32(g_esp + 8);
+        g_eax = 1;
+    }
+    g_esp += 4 + 8;
 }
 
 static int di_kind(void* dev) {

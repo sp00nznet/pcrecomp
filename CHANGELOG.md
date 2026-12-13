@@ -6,6 +6,10 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- native32: a virtual cursor under synthetic input. `GetCursorPos` answers it plus the host's
+  synthetic mouse motion and `SetCursorPos` only moves it, so a game that reads the mouse the Win32 way
+  (Quake 3 engines: the cursor against the window's centre, then put back) turns as asked on a headless
+  desktop instead of spinning, and never moves the user's own cursor. Found with Enemy Territory. (#274)
 - lift32, for code a mod rewrites at run time (the X-Wing Alliance Upgrade build, sp00nznet/xwa):
   a patch site may be any imm32 or disp32 in an instruction, not only the last dword, and a rel32
   `call` or `jmp` whose displacement is one becomes a computed call or jump on the live target.
@@ -1036,6 +1040,9 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- disasm32: a function's span for finding holes starts at its entry, not at a block below it that a
+  tail jump reaches. Enemy Territory's `0x00405280` jumps back to `0x00403720`, and a handler it stores
+  (`mov ecx, 0x403C00`) was dropped as a table inside the "body", leaving an unresolved indirect call. (#274)
 - lift/eh32: VC6's `_EH_prolog` frames (`mov eax, handler; call _EH_prolog`) are recognised by
   the helper's first bytes and get their landing pads, as VC8's `__EH_prolog3` ones did. C&C
   Renegade's `Game.exe` had a catching frame with none. (#268, by [@cpressland](https://github.com/cpressland))
