@@ -215,6 +215,11 @@ static MCIERROR WINAPI cd_mciSendCommandA(MCIDEVICEID id, UINT msg, DWORD_PTR fl
 
 int native32_cdaudio(const char* where)
 {
+    /* A full path: the CUE's files are opened at play time, after the game
+     * may have changed directory. */
+    char full[MAX_PATH];
+    if (!GetFullPathNameA(where, MAX_PATH, full, NULL)) return 0;
+    where = full;
     DWORD a = GetFileAttributesA(where);
     int ok = a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) ? cdda_find(where) : cdda_open(where);
     if (!ok) { fprintf(stderr, "[cdaudio] no audio tracks in %s: the real CD drive answers\n", where); return 0; }
