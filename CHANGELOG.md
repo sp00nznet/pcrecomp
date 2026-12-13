@@ -6,6 +6,19 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- lift32, for code a mod rewrites at run time (the X-Wing Alliance Upgrade build, sp00nznet/xwa):
+  a patch site may be any imm32 or disp32 in an instruction, not only the last dword, and a rel32
+  `call` or `jmp` whose displacement is one becomes a computed call or jump on the live target.
+  native32: `native32_direct_calls` points a native DLL's calls into lifted functions at thunks
+  instead of faulting on each (XWA's per-vertex hooks spent most of a frame in exception dispatch),
+  `native32_veh_first` puts the callback handler back in front, and `NATIVE32_CB_RETADDR` gives a
+  callback the native caller's return address. (#192)
+- native32, from Rise of Nations: Extended Edition: a by-value argument that points into itself (an
+  MSVC `std::function`) runs in place on the guest stack; eh32 has a `std::rethrow_exception` shim,
+  so a pplx task's rethrow reaches the guest's catch; the callback trace prints the return value and
+  purge. lift32_sse: `cvtpd2dq`, `cvttpd2dq` and the saturating `paddus`/`psubus` b and w, with
+  difftest cases; an unimplemented `cvttpd2dq` left the game's sine table garbage and crashed map
+  generation. (#193)
 - win32hle builds and runs on Windows with mingw-w64 (`win/posix.h`: the POSIX pieces it uses),
   for Theme Park World's US release (Sim Theme Park) on Windows (cpressland/tpw-recomp#25).
   Winsock answers that the network is not ready there. (#273)
