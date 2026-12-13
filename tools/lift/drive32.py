@@ -67,7 +67,41 @@ def write_part_table(out, entries):
                 ' { *n = %d; return part; }\n' % len(entries))
 
 
-def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=True):
+def store_patch_sites(code, cs):
+    """Self-modifying code that patches its own operands: every dword a
+    `mov [abs32], reg` in `code` (mapped at `cs`) stores onto an instruction's
+    4-byte displacement or immediate in the same span. Those are lift32's
+    patch sites: the lifted instruction reads the operand from memory at run
+    time. Alpha Centauri's _SELFMOD voxel renderer rewrites 292 of them
+    before each draw (screen pitch, clip edges, table bases). Only stores to
+    a constant address count; a store through a register is not seen."""
+    md = Cs(CS_ARCH_X86, CS_MODE_32)
+    md.detail = True
+    md.skipdata = True
+    ce = cs + len(code)
+    insns, stores = {}, set()
+    for i in md.disasm(code, cs):
+        if not i.id:
+            continue
+        insns[i.address] = i
+        if i.mnemonic == 'mov' and len(i.operands) == 2 and i.operands[0].type == X86_OP_MEM \
+                and i.operands[0].size == 4 and not i.operands[0].mem.base and not i.operands[0].mem.index:
+            t = i.operands[0].mem.disp & 0xFFFFFFFF
+            if cs <= t < ce:
+                stores.add(t)
+    sites = set()
+    for t in stores:
+        for a in range(t - 11, t):
+            i = insns.get(a)
+            if i is not None and t < a + i.size and t in (
+                    a + i.disp_offset if i.disp_size == 4 else -1,
+                    a + i.imm_offset if i.imm_size == 4 else -1):
+                sites.add(t)
+                break
+    return sites
+
+
+def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=True, patch_sites=None):
     import json
     info = analyze_pe(img)
     iat = build_iat_map(info)
@@ -90,7 +124,12 @@ def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=
     read = lambda va, n: mapped[va - base:va - base + n] if 0 <= va - base < len(mapped) else None  # noqa: E731
     # precise carry: adc/sbb take their carry from the flag state that set it
     # (64-bit adds and subtracts; ra2's run_lift.py has the history).
-    lifter = Lifter(iat_map=iat, lifted=set(byaddr), precise_carry=precise_carry, precise_sbb=precise_carry)
+    # patch_sites: a set of addresses, or 'stores' for store_patch_sites over the code span.
+    if patch_sites == 'stores':
+        patch_sites = store_patch_sites(code, cs)
+        log('    %d self-modified operand sites' % len(patch_sites))
+    lifter = Lifter(iat_map=iat, lifted=set(byaddr), precise_carry=precise_carry, precise_sbb=precise_carry,
+                    patch_sites=set(patch_sites or ()))
 
     shutil.rmtree(out, ignore_errors=True)            # a smaller lift must not leave stale chunks
     os.makedirs(out)
