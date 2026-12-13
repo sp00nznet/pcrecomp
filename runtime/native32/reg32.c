@@ -14,8 +14,10 @@
  * "name"="string", "name"=dword:0000000a and "name"=hex:01,02 lines (@ is the
  * default value). Every section names a private subtree, even an empty one.
  *
- * ponytail: no RegEnumKey/RegEnumValue, and the W functions go to the real
- * registry; add them when a game needs them.
+ * RegEnumValueA and RegQueryInfoKeyA list a private key's values (Commandos
+ * reads its install key that way).
+ * ponytail: no RegEnumKey (subkeys are not listed), and the W functions go to
+ * the real registry; add them when a game needs them.
  */
 #pragma comment(lib, "advapi32.lib")
 
@@ -141,6 +143,9 @@ static LONG WINAPI reg_QueryValueExA(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPD
 static LONG WINAPI reg_SetValueExA(HKEY, LPCSTR, DWORD, DWORD, const BYTE*, DWORD);
 static LONG WINAPI reg_DeleteValueA(HKEY, LPCSTR);
 static LONG WINAPI reg_CloseKey(HKEY);
+static LONG WINAPI reg_EnumValueA(HKEY, DWORD, LPSTR, LPDWORD, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+static LONG WINAPI reg_QueryInfoKeyA(HKEY, LPSTR, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD,
+                                     LPDWORD, LPDWORD, PFILETIME);
 
 int native32_registry(const char* file) {
     char line[4096];
@@ -201,6 +206,7 @@ int native32_registry(const char* file) {
         { "RegCreateKeyA", reg_CreateKeyA }, { "RegCreateKeyExA", reg_CreateKeyExA },
         { "RegQueryValueExA", reg_QueryValueExA }, { "RegSetValueExA", reg_SetValueExA },
         { "RegDeleteValueA", reg_DeleteValueA }, { "RegCloseKey", reg_CloseKey },
+        { "RegEnumValueA", reg_EnumValueA }, { "RegQueryInfoKeyA", reg_QueryInfoKeyA },
     };
     for (int i = 0; i < (int)(sizeof funcs / sizeof funcs[0]); i++) native32_redirect(funcs[i].name, funcs[i].fn);
     fprintf(stderr, "[native32] registry %s: %d private subtrees, %d values\n", file, g_reg_nroots, g_reg_nvals);
@@ -277,3 +283,57 @@ static LONG WINAPI reg_DeleteValueA(HKEY h, LPCSTR name) {
 }
 
 static LONG WINAPI reg_CloseKey(HKEY h) { return reg_mine(h) ? ERROR_SUCCESS : RegCloseKey(h); }
+
+/* The i-th value of a private key, in the file's order. */
+static reg_value_t* reg_nth(int key, DWORD i) {
+    for (int k = 0; k < g_reg_nvals; k++)
+        if (g_reg_vals[k].key == key && i-- == 0) return &g_reg_vals[k];
+    return NULL;
+}
+
+static LONG WINAPI reg_EnumValueA(HKEY h, DWORD i, LPSTR name, LPDWORD nname, LPDWORD res, LPDWORD type,
+                                  LPBYTE data, LPDWORD size) {
+    if (!reg_mine(h)) return RegEnumValueA(h, i, name, nname, res, type, data, size);
+    LONG r = ERROR_SUCCESS;
+    EnterCriticalSection(&g_reg_lock);
+    reg_value_t* v = reg_nth((int)((uint32_t)(uintptr_t)h - REG_HANDLE0), i);
+    if (!v) r = ERROR_NO_MORE_ITEMS;
+    else if (!nname || *nname <= strlen(v->name)) r = ERROR_MORE_DATA;
+    else {
+        strcpy_s(name, *nname, v->name);
+        *nname = (DWORD)strlen(v->name);
+        if (type) *type = v->type;
+        if (data && size && *size < v->size) r = ERROR_MORE_DATA;
+        else if (data) memcpy(data, v->data, v->size);
+        if (size) *size = v->size;
+    }
+    LeaveCriticalSection(&g_reg_lock);
+    return r;
+}
+
+static LONG WINAPI reg_QueryInfoKeyA(HKEY h, LPSTR cls, LPDWORD ncls, LPDWORD res, LPDWORD nsub, LPDWORD maxsub,
+                                     LPDWORD maxcls, LPDWORD nvals, LPDWORD maxname, LPDWORD maxdata,
+                                     LPDWORD sd, PFILETIME ft) {
+    if (!reg_mine(h)) return RegQueryInfoKeyA(h, cls, ncls, res, nsub, maxsub, maxcls, nvals, maxname, maxdata, sd, ft);
+    DWORD n = 0, mn = 0, md = 0;
+    int key = (int)((uint32_t)(uintptr_t)h - REG_HANDLE0);
+    EnterCriticalSection(&g_reg_lock);
+    for (int k = 0; k < g_reg_nvals; k++)
+        if (g_reg_vals[k].key == key) {
+            n++;
+            if (strlen(g_reg_vals[k].name) > mn) mn = (DWORD)strlen(g_reg_vals[k].name);
+            if (g_reg_vals[k].size > md) md = g_reg_vals[k].size;
+        }
+    LeaveCriticalSection(&g_reg_lock);
+    if (cls && ncls && *ncls) cls[0] = 0;
+    if (ncls) *ncls = 0;
+    if (nsub) *nsub = 0;
+    if (maxsub) *maxsub = 0;
+    if (maxcls) *maxcls = 0;
+    if (nvals) *nvals = n;
+    if (maxname) *maxname = mn;
+    if (maxdata) *maxdata = md;
+    if (sd) *sd = 0;
+    if (ft) memset(ft, 0, sizeof *ft);
+    return ERROR_SUCCESS;
+}

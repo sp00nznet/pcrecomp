@@ -6,6 +6,12 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- native32: the Miles Sound System's `AIL_redbook_*` imports answered from the same BIN/CUE
+  (`native32_cdaudio`); Miles would otherwise drive the real drive through winmm. For Commandos.
+- native32: `RegEnumValueA` and `RegQueryInfoKeyA` on the private registry's keys (`reg32.c`),
+  for Commandos' install key.
+- native32: `native32_input_cursor(x, y)` places the virtual cursor, so a scripted click lands
+  where it points and an edge-scrolling game does not scroll toward the user's real cursor.
 - native32: MCI `cdaudio` from the player's BIN/CUE (`native32_cdaudio`, `runtime/native32/mcicd32.c`
   with `runtime/cdda`). `mciSendCommandA` to the cdaudio device is answered from the CUE's track table
   (TMSF, MSF and milliseconds; status, play, stop, pause, resume) and the play is mixed into a waveOut

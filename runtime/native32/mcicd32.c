@@ -11,6 +11,10 @@
  * game's loop restarts the track on it), MCI_NOTIFY_ABORTED / SUPERSEDED as MCI sends them.
  * Every other device, and everything when no disc was found, goes to the real winmm.
  * Time formats: TMSF, MSF and milliseconds.
+ *
+ * The Miles Sound System's Red Book calls (AIL_redbook_*, imported from mss32.dll by the
+ * game, Commandos for one) are answered from the same image: Miles itself would drive the
+ * real drive through winmm, out of reach of the redirect. Positions are disc milliseconds.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -213,6 +217,43 @@ static MCIERROR WINAPI cd_mciSendCommandA(MCIDEVICEID id, UINT msg, DWORD_PTR fl
     return r;
 }
 
+/* ---- Miles' AIL_redbook_* (mss32.dll imports), stdcall ---- */
+#define RB_HANDLE 0x52420001u
+static uint32_t g_rb_vol = 127;
+static uint32_t ms_of(uint32_t lba) { return (uint32_t)((uint64_t)lba * 1000 / 75); }
+static uint32_t lba_of(uint32_t ms) { return (uint32_t)((uint64_t)ms * 75 / 1000); }
+static uint32_t WINAPI rb_open(uint32_t which) { (void)which; open_out(); printf("[cdaudio] AIL_redbook_open: %d tracks\n", cdda_tracks()); return RB_HANDLE; }
+static uint32_t WINAPI rb_open_drive(int32_t drive) { return rb_open((uint32_t)drive); }
+static void WINAPI rb_close(uint32_t h) { (void)h; cdda_stop(); cdda_stop(); close_out(); }
+static uint32_t WINAPI rb_tracks(uint32_t h) { (void)h; return (uint32_t)cdda_tracks(); }
+static uint32_t WINAPI rb_track(uint32_t h) { (void)h; return (uint32_t)cdda_track_of(cdda_pos()); }
+static void WINAPI rb_track_info(uint32_t h, uint32_t t, uint32_t* start, uint32_t* end)
+{
+    (void)h;
+    if (start) *start = ms_of(cdda_track_start((int)t));
+    if (end) *end = ms_of(cdda_track_start((int)t + 1));
+}
+static uint32_t WINAPI rb_play(uint32_t h, uint32_t start, uint32_t end)
+{
+    uint32_t from = lba_of(start), to = lba_of(end);
+    (void)h;
+    if (to <= from) return 0;
+    EnterCriticalSection(&g_cs);
+    cdda_play(from, to - from);
+    LeaveCriticalSection(&g_cs);
+    printf("[cdaudio] AIL_redbook_play track %d (%u sectors)\n", cdda_track_of(from), to - from);
+    return start;
+}
+static uint32_t WINAPI rb_stop(uint32_t h) { (void)h; cdda_stop(); cdda_stop(); return 0; }
+static uint32_t WINAPI rb_pause(uint32_t h) { (void)h; if (cdda_playing()) cdda_stop(); return 0; }
+static uint32_t WINAPI rb_resume(uint32_t h) { (void)h; cdda_resume(); return 0; }
+/* REDBOOK_PLAYING 1, PAUSED 2, STOPPED 3 */
+static uint32_t WINAPI rb_status(uint32_t h) { (void)h; return cdda_playing() ? 1 : 3; }
+static uint32_t WINAPI rb_position(uint32_t h) { (void)h; return ms_of(cdda_pos()); }
+static uint32_t WINAPI rb_set_volume(uint32_t h, uint32_t v) { (void)h; g_rb_vol = v; return v; }   /* ponytail: kept, not applied */
+static uint32_t WINAPI rb_volume(uint32_t h) { (void)h; return g_rb_vol; }
+static uint32_t WINAPI rb_eject(uint32_t h) { (void)h; return 0; }
+
 int native32_cdaudio(const char* where)
 {
     /* A full path: the CUE's files are opened at play time, after the game
@@ -225,6 +266,21 @@ int native32_cdaudio(const char* where)
     if (!ok) { fprintf(stderr, "[cdaudio] no audio tracks in %s: the real CD drive answers\n", where); return 0; }
     InitializeCriticalSection(&g_cs);
     native32_redirect("mciSendCommandA", (void*)cd_mciSendCommandA);
+    native32_redirect("_AIL_redbook_open@4", (void*)rb_open);
+    native32_redirect("_AIL_redbook_open_drive@4", (void*)rb_open_drive);
+    native32_redirect("_AIL_redbook_close@4", (void*)rb_close);
+    native32_redirect("_AIL_redbook_tracks@4", (void*)rb_tracks);
+    native32_redirect("_AIL_redbook_track@4", (void*)rb_track);
+    native32_redirect("_AIL_redbook_track_info@16", (void*)rb_track_info);
+    native32_redirect("_AIL_redbook_play@12", (void*)rb_play);
+    native32_redirect("_AIL_redbook_stop@4", (void*)rb_stop);
+    native32_redirect("_AIL_redbook_pause@4", (void*)rb_pause);
+    native32_redirect("_AIL_redbook_resume@4", (void*)rb_resume);
+    native32_redirect("_AIL_redbook_status@4", (void*)rb_status);
+    native32_redirect("_AIL_redbook_position@4", (void*)rb_position);
+    native32_redirect("_AIL_redbook_set_volume@8", (void*)rb_set_volume);
+    native32_redirect("_AIL_redbook_volume@4", (void*)rb_volume);
+    native32_redirect("_AIL_redbook_eject@4", (void*)rb_eject);
     printf("[cdaudio] %d tracks from %s\n", cdda_tracks(), where);
     return 1;
 }
