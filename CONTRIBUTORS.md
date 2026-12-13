@@ -188,3 +188,11 @@ under a HUD that took KISS's first level at 1920x1080 from 41 to 58 frames a
 second. And for the later, four-language CivNet: Win16's `GetTextFace` (without
 it the game said it could not load its fonts and quit), `GetScrollRange`,
 `CopyRect`, `lstrcmp`, `IsCharAlphaNumeric`, and the purge of `WNetGetCaps`.
+
+### CJ ([@rages4calm](https://github.com/rages4calm))
+**G-Nome's network play** (#272): DirectPlay's lobby answers `EnumAddressTypes`
+with `DPAID_INet`, the one address type its TCP/IP provider takes. 7th Level's
+G-Nome asks for it before it builds the address it connects with, and without
+an answer hosting and joining never got past the provider list; with it, copies
+of the game host, join and play a match, weapon fire and all. Found and proved
+with g-nome-recomp.

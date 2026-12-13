@@ -1053,6 +1053,10 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   in the middle of a battle, the outermost point counting as the edge; and the Dock and the menu
   bar are hidden (presentation options) rather than only covered. Red Alert 2 never scrolled down
   after a trip to a window and back. (#263, by [@GatoHusmeador](https://github.com/GatoHusmeador))
+- native32 dplay32: the lobby's `EnumAddressTypes` (slot 6) names the one address type
+  TCP/IP takes, `DPAID_INet`, where it returned "unsupported". 7th Level's NETGN (G-Nome, 1997)
+  asks for the address types before it builds the address it connects with, and gave up on
+  TCP/IP when the call failed, so neither hosting nor joining got past the provider list.
 - win32hle ddraw: `Flip(target)` swaps the front with that target, and does nothing when the
   target is the front itself. SciTech MGL (GTA1) flips by page, the second `Flip` naming the
   primary; swapping there put the frame from two before back on screen every other frame.

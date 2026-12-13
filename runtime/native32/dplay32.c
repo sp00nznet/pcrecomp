@@ -733,6 +733,17 @@ static HRESULT WINAPI l_create_address(Obj* o, const GUID* sp, const GUID* type,
     *addr_size = addr_make((uint8_t*)addr, type, data, size);
     return DP_OK;
 }
+/* EnumAddressTypes: the one service provider takes one address type, an INet host name.
+   7th Level's NETGN (G-Nome) asks for it before it builds the address it connects with, and
+   gives up on TCP/IP when the call fails. */
+typedef BOOL (WINAPI* enum_address_type_cb)(const GUID* type, void* ctx, DWORD flags);
+static HRESULT WINAPI l_enum_address_types(Obj* o, void* cb, const GUID* sp, void* ctx, DWORD flags) {
+    (void)o; (void)sp; (void)flags;
+    if (!cb) return DPERR_INVALIDPARAMS;
+    LOG("EnumAddressTypes\n");
+    ((enum_address_type_cb)cb)(&kINet, ctx, 0);
+    return DP_OK;
+}
 static void copy_str(char* to, size_t n, const char* from) { to[0] = 0; if (from) { strncpy(to, from, n - 1); to[n - 1] = 0; } }
 static HRESULT WINAPI l_set_connection(Obj* o, DWORD flags, DWORD app, const DPLCONNECTION* c) {
     (void)o; (void)flags; (void)app;
@@ -780,7 +791,7 @@ static void* g_lobby_vt[] = {
     l_connect,          /* 3 Connect */
     l_create_address,   /* 4 CreateAddress */
     unsup4,             /* 5 EnumAddress(cb, addr, size, ctx) */
-    unsup4,             /* 6 EnumAddressTypes(cb, sp, ctx, flags) */
+    l_enum_address_types, /* 6 EnumAddressTypes(cb, sp, ctx, flags) */
     unsup3,             /* 7 EnumLocalApplications(cb, ctx, flags) */
     l_get_connection,   /* 8 GetConnectionSettings */
     unsup5,             /* 9 ReceiveLobbyMessage */
