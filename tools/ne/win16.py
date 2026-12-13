@@ -235,6 +235,12 @@ PURGE = {
     # ---- MMSYSTEM ----
     ('MMSYSTEM', 'SNDPLAYSOUND'): 6, ('MMSYSTEM', 'TIMEGETDEVCAPS'): 6,
     ('MMSYSTEM', 'TIMEGETTIME'): 0, ('MMSYSTEM', 'MCISENDSTRING'): 12,
+    # Outpost: GetCurrentPosition(hdc), mciGetErrorString(DWORD, LPSTR, UINT),
+    # GetNextDlgTabItem(hwnd, hwnd, BOOL), GrayString(hdc, hbr, proc, LPARAM, 5 ints),
+    # MapDialogRect(hwnd, LPRECT), SetWindowPlacement(hwnd, LPWINDOWPLACEMENT).
+    ('GDI', 'GETCURRENTPOSITION'): 2, ('MMSYSTEM', 'MCIGETERRORSTRING'): 10,
+    ('USER', 'GETNEXTDLGTABITEM'): 6, ('USER', 'GRAYSTRING'): 22,
+    ('USER', 'MAPDIALOGRECT'): 6, ('USER', 'SETWINDOWPLACEMENT'): 6,
     ('GDI', 'SETTEXTJUSTIFICATION'): 6,
     # Johnny Castaway (SCRANTIC.SCR, 1992).
     ('GDI', 'SETPIXEL'): 10, ('GDI', 'CREATEBITMAPINDIRECT'): 4,

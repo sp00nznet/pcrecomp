@@ -66,6 +66,12 @@ typedef struct {
      * client rect is that screen and ClientToScreen is the identity. SimAnt: 1. */
     int real_windows;
 
+    /* With real_windows: the main frame may also be the first top-level popup
+       without a caption. Outpost's is a bare 640x480 WS_POPUP, made after a
+       hidden captioned MciSoundWindow that it destroys when a MIDI ends --
+       which, taken for the main frame, quit the game. */
+    int main_popup;
+
     /* GetProcAddress into a module that was NOT lifted (a DLL the game loads at
      * run time by path, say). Fill a guest far pointer -- usually one from
      * recomp_host_thunk() -- and return 1, or return 0 to report no such

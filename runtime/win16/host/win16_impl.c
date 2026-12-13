@@ -1924,6 +1924,20 @@ void USER_GETCURRENTTIME(CPU *cpu) { USER_GETTICKCOUNT(cpu); }   /* the same clo
 void USER_MESSAGEBEEP(CPU *cpu) { cpu->ax = 1; ret(cpu, 2); }
 
 /* OutputDebugString(LPCSTR): surface the engine's own debug trace. */
+/* FatalAppExit(wAction, lpMessageText) and FatalExit(code): say why, then end
+   the process as Windows would (the stubs returned, and the C runtime's error
+   path spun forever behind them). */
+void KERNEL_FATALAPPEXIT(CPU *cpu) {
+    char s[256]; read_asciiz(cpu, a16(cpu, 2), a16(cpu, 0), s, sizeof s);
+    fprintf(stderr, "[win16] FatalAppExit: %s\n", s);
+    { extern void dump_fn_ring(int); dump_fn_ring(80); }
+    fflush(NULL); ExitProcess(3);
+}
+void KERNEL_FATALEXIT(CPU *cpu) {
+    fprintf(stderr, "[win16] FatalExit(%d)\n", (int16_t)a16(cpu, 0));
+    fflush(NULL); ExitProcess(3);
+}
+
 void KERNEL_OUTPUTDEBUGSTRING(CPU *cpu) {
     uint16_t off = a16(cpu, 0), seg = a16(cpu, 2);
     char s[256]; read_asciiz(cpu, seg, off, s, sizeof(s));
@@ -2361,6 +2375,8 @@ void dos_int21(CPU *cpu) {
     switch (cpu->ah) {
     case 0x4C:                              /* terminate process */
         printf("[INT21/4C] program exit, code=%u\n", cpu->al);
+        if (getenv("RECOMP_EXIT_RING")) { extern void dump_fn_ring(int); extern void dump_guest_stack(CPU *, int);
+            dump_fn_ring(atoi(getenv("RECOMP_EXIT_RING")) > 1 ? atoi(getenv("RECOMP_EXIT_RING")) : 120); dump_guest_stack(cpu, 64); }
         fflush(stdout);
         exit(cpu->al);
     case 0x30:                              /* DOS version -> 5.00 */
@@ -2377,6 +2393,20 @@ void dos_int21(CPU *cpu) {
         cpu->dh = (uint8_t)st.wMonth;
         cpu->dl = (uint8_t)st.wDay;
         cpu->al = (uint8_t)st.wDayOfWeek;
+        cpu->flags &= ~FLAG_CF;
+        break;
+    }
+    case 0x19:                             /* current drive: the guest's install drive */
+        cpu->al = (uint8_t)((recomp_game.guest_dir && recomp_game.guest_dir[1] == ':'
+                             ? (recomp_game.guest_dir[0] | 0x20) - 'a' : 2));
+        break;
+    case 0x47: {                           /* current directory of drive DL -> ds:si, no "X:\" */
+        /* Outpost builds "<drive>:\<cwd>\outpost.ini" from 19h + 47h; with
+           both ignored it read the INI from whatever drive AL happened to hold. */
+        const char *d = recomp_game.guest_dir && recomp_game.guest_dir[1] == ':' ? recomp_game.guest_dir + 3 : "";
+        uint16_t i = 0;
+        for (; d[i] && i < 63; i++) mem_write8(cpu, cpu->ds, (uint16_t)(cpu->si + i), (uint8_t)d[i]);
+        mem_write8(cpu, cpu->ds, (uint16_t)(cpu->si + i), 0);
         cpu->flags &= ~FLAG_CF;
         break;
     }
@@ -2518,6 +2548,10 @@ void dos_int21(CPU *cpu) {
     }
     /* `int` is not a far call - no stack frame to clean. */
 }
+
+/* DOS3Call: KERNEL's INT 21h entry, registers in and out as INT 21h (Outpost's
+   SmartHeap and C runtime call it instead of issuing the interrupt). */
+void KERNEL_DOS3CALL(CPU *cpu) { dos_int21(cpu); ret(cpu, 0); }
 
 /* ===== KERNEL: private profile (INI) =====
  * The engine reads its per-pet configuration out of the game's INI files; with
@@ -3005,7 +3039,15 @@ void KERNEL_DEBUGBREAK(CPU *cpu)   { ret(cpu, 0); }
    nothing the recomp runs reads a variable it would miss. */
 void KERNEL_GETDOSENVIRONMENT(CPU *cpu) {
     static uint16_t env;
-    if (!env) env = galloc(cpu, 16);        /* zeroed: an empty environment */
+    /* One variable, as a real DOS box always has some: Outpost's MSVC startup
+       (_setenvp) mallocs the pointer array, and with no strings it asked
+       SmartHeap for 0 bytes, got NULL and quit "not enough space for
+       environment". */
+    static const char vars[] = "PATH=C:\\WINDOWS\0";
+    if (!env) {
+        env = galloc(cpu, 32);              /* zeroed: the list ends in "\0\0" */
+        for (unsigned i = 0; i < sizeof vars; i++) mem_write8(cpu, env, (uint16_t)i, (uint8_t)vars[i]);
+    }
     cpu->dx = env; cpu->ax = 0;
     ret(cpu, 0);
 }

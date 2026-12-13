@@ -379,6 +379,8 @@ static void selw_report(void) {
     }
 }
 
+static int g_mem_mapped;
+
 int main(int argc, char *argv[])
 {
     { const char *ws = getenv("RECOMP_WATCH_SEL");
@@ -416,6 +418,7 @@ int main(int argc, char *argv[])
     /* Unbuffered: the engine dies by crash/abort often enough that a lost
      * stdout buffer hides exactly the lines that say where it got to. */
     setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);   /* a file-redirected stderr is buffered: an exit() lost its tail */
 
     ULONG guarantee = 64 * 1024;
     SetThreadStackGuarantee(&guarantee);
@@ -437,6 +440,11 @@ int main(int argc, char *argv[])
     if (!cpu_alloc_mem(&cpu, total)) {
         fprintf(stderr, "Failed to allocate %u bytes\n", total);
         return 1;
+    }
+    {   /* Guest memory as a section, so DIB.DRV surfaces can be views of it. */
+        extern uint8_t *recomp_mem_section(uint32_t);
+        uint8_t *m = recomp_mem_section(total);
+        if (m) { free(cpu.mem); cpu.mem = m; g_mem_mapped = 1; }
     }
     if (!load_image(&cpu, img)) { cpu_free(&cpu); return 1; }
 
@@ -496,6 +504,7 @@ int main(int argc, char *argv[])
     }
     printf("%s returned (ax=%04X)\n", host->name, cpu.ax);
 
+    if (g_mem_mapped) cpu.mem = NULL;       /* a view, not a malloc */
     cpu_free(&cpu);
     return 0;
 }

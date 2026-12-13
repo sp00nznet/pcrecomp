@@ -157,6 +157,12 @@ static GuestClass *cls_find(const char *name) {
 static void hwnd_proc(HWND h, uint16_t *seg, uint16_t *off) {
     for (int i = 1; i < g_nhwnd; i++)
         if (g_hwnd[i] == h) { *seg = g_hwnd_proc_seg[i]; *off = g_hwnd_proc_off[i]; return; }
+    /* Not made by CreateWindow (a dialog template's control, say): its class's
+       proc. The last-registered proc drew Outpost's OPButtons with its
+       MciSoundWindow's code -- that is, not at all. */
+    char cn[64];
+    GuestClass *c = GetClassNameA(h, cn, sizeof cn) ? cls_find(cn) : NULL;
+    if (c) { *seg = c->seg; *off = c->off; return; }
     *seg = g_wndproc_seg; *off = g_wndproc_off;
 }
 
@@ -221,6 +227,10 @@ static int forward_to_guest(UINT msg) {
         case WM_GETMINMAXINFO: case WM_NCDESTROY: case WM_DESTROY:
         case WM_WINDOWPOSCHANGING: case WM_WINDOWPOSCHANGED:
         case WM_GETICON: case WM_NCPAINT: case WM_NCACTIVATE:
+        /* lParam is a host pointer the guest cannot follow; GetWindowText on a
+           guest-class window (Outpost's OPButton labels) came back empty.
+           (WM_SETTEXT is copied into guest memory: host_wndproc.) */
+        case WM_GETTEXT: case WM_GETTEXTLENGTH:
             return 0;
         default:
             return 1;
@@ -299,6 +309,9 @@ static LRESULT CALLBACK host_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
                     hWnd == g_main_hwnd ? "(main)" :
                     hWnd == g_screen_hwnd ? "(overlay child)" : "(other)");
     }
+    if (getenv("RECOMP_LOG_MSG")) { static int n; if (n++ < 2000)    /* every message the host window proc sees */
+        fprintf(stderr, "[msg] hwnd=%p msg=%04X wp=%llX lp=%llX\n", (void *)hWnd, msg,
+                (unsigned long long)wParam, (unsigned long long)lParam); }
     /* A dialog has no guest backdrop to show: let its class brush fill it. */
     if (msg == WM_ERASEBKGND && is_dialog(hWnd)) return DefWindowProc(hWnd, msg, wParam, lParam);
     if (msg == WM_ERASEBKGND) return 1;
@@ -350,6 +363,17 @@ static LRESULT CALLBACK host_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
            is 1, a menu's 0, a control's its notification. */
         if (msg == WM_COMMAND)
             glp = (lParam ? put_hwnd((HWND)lParam) : 0) | (uint32_t)HIWORD(wParam) << 16;
+        /* WM_SETTEXT: the text, copied where the guest can read it. Outpost's
+           OPButton keeps its label from this message. */
+        if (msg == WM_SETTEXT) {
+            extern uint16_t recomp_guest_scratch(CPU *, uint32_t);
+            const char *t = lParam ? (const char *)lParam : "";
+            size_t n = strlen(t) + 1;
+            uint16_t sg = n < 0x8000 ? recomp_guest_scratch(g_cpu, (uint32_t)n) : 0;
+            for (size_t k = 0; sg && k < n; k++) mem_write8(g_cpu, sg, (uint16_t)k, (uint8_t)t[k]);
+            glp = (uint32_t)sg << 16;
+            if (!sg) return DefWindowProc(hWnd, msg, wParam, lParam);
+        }
         if (msg == WM_INITMENU || msg == WM_INITMENUPOPUP)
             wParam = put_hmenu((HMENU)wParam);
         else if (msg == WM_MENUSELECT)
@@ -361,6 +385,10 @@ static LRESULT CALLBACK host_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
            title-bar X did nothing. Let the guest run (it saves the pet), then
            apply the default: destroy the window. */
         if (msg == WM_CLOSE) return DefWindowProc(hWnd, msg, wParam, lParam);
+        /* A dialog procedure returns FALSE for what it leaves to the dialog
+           manager. Outpost's main menu answers WM_PAINT so, and with nothing
+           validating it the dialog got WM_PAINT forever and never drew. */
+        if (!gr && is_dialog(hWnd)) return DefWindowProc(hWnd, msg, wParam, lParam);
         return gr;
     }
     return DefWindowProc(hWnd, msg, wParam, lParam);
@@ -492,7 +520,8 @@ void USER_CREATEWINDOW(CPU *cpu) {
     uint16_t gh = hw ? put_hwnd(hw) : 0;
     /* real_windows: the main frame is the first one with a caption (CivNet
        makes a hidden helper window before it). */
-    if (hw && !g_main_hwnd && (!recomp_game.real_windows || (style & WS_CAPTION) == WS_CAPTION)) {
+    if (hw && !g_main_hwnd && (!recomp_game.real_windows || (style & WS_CAPTION) == WS_CAPTION
+                               || (recomp_game.main_popup && (style & (WS_POPUP | WS_CHILD)) == WS_POPUP))) {
         g_main_hwnd = hw;
         if (!getenv("RECOMP_DESKTOP")) {      /* client area == the engine's screen */
             /* The engine renders a fixed 640x480 playpen and reports exactly that
@@ -538,6 +567,11 @@ void USER_CREATEWINDOW(CPU *cpu) {
             };
             for (int k = 0; k < 17; k++) mem_write16(cpu, sg, (uint16_t)(k * 2), cs[k]);
             uint16_t sp = cpu->sp;
+            /* WM_NCCREATE first, with the same CREATESTRUCT: Outpost's window
+               classes allocate their C++ object there (SetWindowLong(h, 0)),
+               and WM_CREATE then fills it. */
+            call_guest_wndproc(g_hwnd_proc_seg[gh], g_hwnd_proc_off[gh], gh,
+                               WM_NCCREATE, 0, (uint32_t)sg << 16);
             uint16_t r = call_guest_wndproc(g_hwnd_proc_seg[gh], g_hwnd_proc_off[gh], gh,
                                             WM_CREATE, 0, (uint32_t)sg << 16);
             cpu->sp = sp;
@@ -710,6 +744,56 @@ void GDI_CREATECOMPATIBLEDC(CPU *cpu) {        /* (hdc@0) */
     HDC mem = CreateCompatibleDC(dc);
     cpu->ax = mem ? put_hdc(mem) : 0;
     b_ret(cpu, 2);
+}
+
+/* ---- DIB.DRV: a DC drawing straight into a packed DIB in guest memory ----
+ *
+ * Windows 3.1's DIB driver: CreateDC("DIB", NULL, NULL, lpPackedDIB) gives a
+ * DC whose surface IS the guest's BITMAPINFOHEADER + colour table + bits, so
+ * the program can draw with GDI and touch the pixels itself, no copies. Outpost
+ * composes its screens that way. Here guest memory is one pagefile section
+ * (recomp_mem_section), so the host DIB section is a second view of those same
+ * bytes: GDI and the guest see each other's writes, and GdiSetBatchLimit(1)
+ * keeps GDI from holding any back. */
+static HANDLE g_mem_section;
+
+uint8_t *recomp_mem_section(uint32_t size) {
+    g_mem_section = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, size, NULL);
+    uint8_t *m = g_mem_section ? (uint8_t *)MapViewOfFile(g_mem_section, FILE_MAP_ALL_ACCESS, 0, 0, size) : NULL;
+    if (m) GdiSetBatchLimit(1);
+    return m;                               /* zero-filled, as calloc */
+}
+
+/* The DIB section over the packed DIB at guest linear address lin, or NULL. */
+static HBITMAP dib_over_guest(CPU *cpu, uint32_t lin) {
+    if (!g_mem_section || lin + 40 > cpu->mem_size) return NULL;
+    const BITMAPINFOHEADER *h = (const BITMAPINFOHEADER *)(cpu->mem + lin);
+    if (h->biSize < 12 || h->biBitCount == 0 || h->biCompression != BI_RGB) return NULL;
+    uint32_t ncol = h->biClrUsed ? h->biClrUsed : (h->biBitCount <= 8 ? 1u << h->biBitCount : 0);
+    uint32_t bits = lin + h->biSize + ncol * 4;
+    void *pv = NULL;
+    HBITMAP bm = (bits & 3) ? NULL
+        : CreateDIBSection(NULL, (const BITMAPINFO *)h, DIB_RGB_COLORS, &pv, g_mem_section, bits);
+    fprintf(stderr, "[dib] DIB.DRV surface %ldx%ld %ubpp at %06X -> %s\n", (long)h->biWidth,
+            (long)h->biHeight, h->biBitCount, bits, bm ? "ok" : "FAILED");
+    return bm;
+}
+
+/* CreateDC(lpDriverName@12, lpDeviceName@8, lpOutput@4, lpInitData@0). */
+void GDI_CREATEDC(CPU *cpu) {
+    char drv[32] = "";
+    uint32_t d = b_a32(cpu, 12), init = b_a32(cpu, 0);
+    if (d) b_asciiz(cpu, (uint16_t)(d >> 16), (uint16_t)d, drv, sizeof drv);
+    HDC dc = NULL;
+    if (!_stricmp(drv, "dib") || !_stricmp(drv, "dib.drv")) {
+        HBITMAP bm = init ? dib_over_guest(cpu, seg_off(cpu, (uint16_t)(init >> 16), (uint16_t)init)) : NULL;
+        if (bm && (dc = CreateCompatibleDC(NULL)) != NULL)
+            SelectObject(dc, bm);           /* ponytail: the section is not freed at DeleteDC; a few per game */
+    } else {
+        dc = CreateDCA("DISPLAY", NULL, NULL, NULL);
+    }
+    cpu->ax = dc ? put_hdc(dc) : 0;
+    b_ret(cpu, 16);
 }
 
 void GDI_DELETEDC(CPU *cpu) {                  /* (hdc@0) */
@@ -1182,6 +1266,10 @@ void USER_DRAWTEXT(CPU *cpu) {
             g, buf, n, (long)r.left, (long)r.top, (long)r.right, (long)r.bottom, fmt); }
     cpu->ax = (uint16_t)(dc ? DrawTextA(dc, buf, len, &r, fmt) : 0);
     if (dc && wing) wing_draw_end(cpu, g, &used);
+    if (dc && (fmt & DT_CALCRECT)) {        /* the measured rect goes back: Outpost centres its button labels by it */
+        mem_write16(cpu, rs, ro, (uint16_t)r.left);  mem_write16(cpu, rs, (uint16_t)(ro + 2), (uint16_t)r.top);
+        mem_write16(cpu, rs, (uint16_t)(ro + 4), (uint16_t)r.right); mem_write16(cpu, rs, (uint16_t)(ro + 6), (uint16_t)r.bottom);
+    }
     b_ret(cpu, 14);
 }
 
@@ -1751,6 +1839,31 @@ static int dlg_build(CPU *cpu, uint16_t hinst, uint16_t tseg, uint16_t tmpl, HWN
                                  dlg, (HMENU)(UINT_PTR)id,
                                  GetModuleHandle(NULL), NULL);
         if (c) made++;
+        /* A control of a class the guest registered (Outpost's OPButton) is
+           its own code: give it its proc and the WM_NCCREATE + WM_CREATE that
+           CreateWindow would have sent, or it never sets itself up and paints nothing. */
+        GuestClass *gc = c ? cls_find(cls) : NULL;
+        uint16_t gch = gc ? put_hwnd(c) : 0;
+        if (gch) {
+            g_hwnd_proc_seg[gch] = gc->seg; g_hwnd_proc_off[gch] = gc->off;
+            extern uint16_t recomp_guest_scratch(CPU *, uint32_t);
+            size_t tl = strlen(text) + 1, cl = strlen(cls) + 1;
+            uint16_t sg = recomp_guest_scratch(cpu, (uint32_t)(34 + tl + cl));
+            if (sg) {
+                const uint16_t cs[17] = { 0, 0, hinst, id, put_hwnd(dlg),
+                    (uint16_t)(ih * buy / 8), (uint16_t)(iw * bux / 4),
+                    (uint16_t)(iy * buy / 8), (uint16_t)(ix * bux / 4),
+                    (uint16_t)istyle, (uint16_t)(istyle >> 16),
+                    34, sg, (uint16_t)(34 + tl), sg, 0, 0 };
+                for (int k = 0; k < 17; k++) mem_write16(cpu, sg, (uint16_t)(k * 2), cs[k]);
+                for (size_t k = 0; k < tl; k++) mem_write8(cpu, sg, (uint16_t)(34 + k), (uint8_t)text[k]);
+                for (size_t k = 0; k < cl; k++) mem_write8(cpu, sg, (uint16_t)(34 + tl + k), (uint8_t)cls[k]);
+                uint16_t sp = cpu->sp;
+                call_guest_wndproc(gc->seg, gc->off, gch, WM_NCCREATE, 0, (uint32_t)sg << 16);
+                call_guest_wndproc(gc->seg, gc->off, gch, WM_CREATE, 0, (uint32_t)sg << 16);
+                cpu->sp = sp;
+            }
+        }
         /* The controls use the template font too, or their text overflows the
            rectangles it laid out. ponytail: one font per dialog, never freed;
            a handful per session. */
