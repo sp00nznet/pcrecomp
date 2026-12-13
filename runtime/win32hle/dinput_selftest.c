@@ -13,7 +13,10 @@
  *     the queue alone;
  *   - DIPROP_AXISMODE: relative (1) axes report movement, absolute (0) ones
  *     where the cursor is; GetProperty says which;
- *   - a buffered keyboard reports a key's DIK code going down and up.
+ *   - a buffered keyboard reports a key's DIK code going down and up;
+ *   - DirectInput 8 enumerates its devices with its own types (a DirectX 8
+ *     game makes no device from DIDEVTYPE_MOUSE), and makes them
+ *     IDirectInputDevice8A, which reads the same input.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -78,6 +81,20 @@ static uint32_t axis_mode(uint32_t dev, uint32_t mode) {
     ok("GetProperty(DIPROP_AXISMODE)", call("IDirectInputDeviceA::GetProperty", 3, p) == 0);
     call("IDirectInputDeviceA::Acquire", 1, &dev);
     return prop[4];
+}
+
+static void enum_cb(void) {                               /* stdcall (instance, ctx) */
+    MEM32(A32(1)) = MEM32(A32(0) + 36);                  /* dwDevType */
+    RET(1, 2);                                           /* DIENUM_CONTINUE */
+}
+uint32_t hle_selftest_enum_cb(void) {
+    static uint32_t va;
+    if (!va) {
+        static const win32hle_shim t[] = { { "dinput_selftest_enum", enum_cb }, { 0, 0 } };
+        win32hle_register(t);
+        va = hle_resolve("dinput_selftest_enum");
+    }
+    return va;
 }
 
 int main(void) {
@@ -149,6 +166,48 @@ int main(void) {
     *io = 16;
     ok("a key down and up", data(keyboard, buf, io, 0) == 0 && *io == 2 &&
        buf[0].ofs == 0x1E && (buf[0].data & 0x80) && buf[1].ofs == 0x1E && !(buf[1].data & 0x80));
+
+    /* DirectInput 8: its types, its interface, the same mouse */
+    uint32_t *iid8 = (uint32_t *)hle_alloc(16);
+    memset(iid8, 0, 16);
+    iid8[0] = 0xBF798030u;                                /* IID_IDirectInput8A */
+    uint32_t a8[5] = { 0, 0x800, A(iid8), A(out), 0 };
+    ok("DirectInput8Create", call("DirectInput8Create", 5, a8) == 0 && *out);
+    uint32_t di8 = *out;
+    uint32_t *seen = (uint32_t *)hle_alloc(8);
+    /* The callback is a host shim (enum_cb): what EnumDevices hands it is read back. */
+    uint32_t e8[5] = { di8, 2 /* DI8DEVCLASS_POINTER */, hle_selftest_enum_cb(), A(seen), 1 /* DIEDFL_ATTACHEDONLY */ };
+    ok("IDirectInput8A::EnumDevices", call("IDirectInput8A::EnumDevices", 5, e8) == 0);
+    ok("...the mouse, as DI8DEVTYPE_MOUSE", (seen[0] & 0xFF) == 0x12);
+    uint32_t e3[5] = { di, 2 /* DIDEVTYPE_MOUSE */, hle_selftest_enum_cb(), A(seen), 1 };
+    call("IDirectInputA::EnumDevices", 5, e3);
+    ok("...DirectInput 5's, as DIDEVTYPE_MOUSE", (seen[0] & 0xFF) == 0x02);
+
+    uint32_t *guid = (uint32_t *)hle_alloc(16), *dout = (uint32_t *)hle_alloc(4);
+    memset(guid, 0, 16);
+    guid[0] = 0x6F1D2B60u;                                /* GUID_SysMouse */
+    uint32_t cd[4] = { di8, A(guid), A(dout), 0 };
+    ok("IDirectInput8A::CreateDevice", call("IDirectInput8A::CreateDevice", 4, cd) == 0 && *dout);
+    uint32_t m8 = *dout;
+    uint32_t *qiid = (uint32_t *)hle_alloc(16), *qout = (uint32_t *)hle_alloc(4);
+    memset(qiid, 0, 16);
+    qiid[0] = 0x54D41080u;                                /* IID_IDirectInputDevice8A */
+    uint32_t qi[3] = { m8, A(qiid), A(qout) };
+    ok("...an IDirectInputDevice8A", call("IDirectInputDeviceA::QueryInterface", 3, qi) == 0 && *qout == m8);
+    ok("...with its five more slots (GetImageInfo is the 32nd)", MEM32(MEM32(m8) + 4 * 31) != 0 && MEM32(MEM32(m8) + 4 * 31) != MEM32(MEM32(m8) + 4 * 30));
+    uint32_t *caps = (uint32_t *)hle_alloc(24);
+    caps[0] = 24;
+    uint32_t gc[2] = { m8, A(caps) };
+    ok("...whose capabilities say DI8DEVTYPE_MOUSE", call("IDirectInputDeviceA::GetCapabilities", 2, gc) == 0 && (caps[2] & 0xFF) == 0x12);
+    uint32_t *fmt = (uint32_t *)hle_alloc(24);
+    fmt[0] = 24, fmt[1] = 16, fmt[2] = 2, fmt[3] = 16, fmt[4] = 7, fmt[5] = 0;
+    uint32_t sf[2] = { m8, A(fmt) };
+    call("IDirectInputDeviceA::SetDataFormat", 2, sf);
+    call("IDirectInputDeviceA::Acquire", 1, &m8);
+    uint32_t sa8[3] = { m8, 16, A(st) };
+    call("IDirectInputDeviceA::GetDeviceState", 3, sa8);
+    hle_input_mouse(WM_MOUSEMOVE, 37, 30);               /* from 27,24 */
+    ok("...and reads the mouse's movement", call("IDirectInputDeviceA::GetDeviceState", 3, sa8) == 0 && st[0] == 10 && st[1] == 6);
 
     if (fails) { printf("dinput_selftest: %d failed\n", fails); return 1; }
     printf("dinput_selftest: ok\n");
