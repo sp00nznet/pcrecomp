@@ -572,11 +572,16 @@ static void s_StgOpenStorage(void) {                     /* (name, priority, mod
     fseek(fp, 0, SEEK_END);
     long n = ftell(fp);
     fseek(fp, 0, SEEK_SET);
-    uint8_t *b = (uint8_t *)malloc((size_t)n + 1);
+    /* A compound file may end in a part sector: Windows writes a save only up
+     * to the end of its data. Read into whole sectors (4096 covers both
+     * sizes), the rest zeros, as Windows does; leaving the part sector out
+     * lost the last bytes of the save's biggest stream. */
+    size_t whole = ((size_t)n + 4095) & ~(size_t)4095;
+    uint8_t *b = (uint8_t *)calloc(1, whole + 1);
     size_t got = fread(b, 1, (size_t)n, fp);
     fclose(fp);
     node_t *root;
-    int ok = got == (size_t)n && read_cfb(b, (size_t)n, &root);
+    int ok = got == (size_t)n && read_cfb(b, whole, &root);
     free(b);
     if (!ok) RET(STG_E_INVALIDHEADER, 6);
     file_t *f = (file_t *)calloc(1, sizeof *f);
