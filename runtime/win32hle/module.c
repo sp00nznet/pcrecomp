@@ -229,6 +229,20 @@ static uint32_t find_resource(int m, uint32_t name, uint32_t type) {
     return root + lang;
 }
 
+/* The first resource of a type, whatever its name (an EXE's own icon). */
+uint32_t hle_first_resource(uint32_t hmod, uint32_t type) {
+    int m = find_mod(hmod);
+    ensure_rsrc(m);
+    if (m < 0 || !g_mod[m].rsrc) return 0;
+    uint32_t root = g_mod[m].base + g_mod[m].rsrc;
+    uint32_t t = dir_lookup(root, root, type, 0);
+    if (t == 0xFFFFFFFFu || !(t & 0x80000000u)) return 0;
+    uint32_t nm = dir_lookup(root, root + (t & 0x7FFFFFFFu), 0, 1);
+    if (nm == 0xFFFFFFFFu || !(nm & 0x80000000u)) return 0;
+    uint32_t lang = dir_lookup(root, root + (nm & 0x7FFFFFFFu), 0, 1);
+    if (lang == 0xFFFFFFFFu || (lang & 0x80000000u)) return 0;
+    return root + lang;
+}
 uint32_t hle_find_resource(uint32_t hmod, uint32_t name, uint32_t type) {
     return find_resource(find_mod(hmod), name, type);
 }
