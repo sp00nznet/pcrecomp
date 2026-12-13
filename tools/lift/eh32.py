@@ -42,6 +42,9 @@ FUNCLET_WINDOW = 0x800   # bytes of a catch funclet scanned for its returns
 # mov [esp+10h], ebp; lea ebp, [esp+10h] (disasm32.seh_entries looks for the same)
 SEH_PROLOG = bytes.fromhex('6800000000' '64a100000000' '50' '8b442410' '896c2410' '8d6c2410')
 STUB_WINDOW = 40         # bytes of a handler stub searched for its FuncInfo
+# VC6's _EH_prolog: push -1; push eax; mov eax, fs:[0]; push eax (then it
+# swaps its return address for the caller's ebp and points ebp at it)
+EH_PROLOG_VC6 = bytes.fromhex('6aff' '50' '64a100000000' '50')
 
 
 def funcinfo(read, handler):
@@ -156,6 +159,21 @@ def frame(md, read, insns):
                 for f in catch_funclets(read, fi):
                     out |= funclet_returns(md, read, f)
                 return out, 4
+    # VC6: `mov eax, handler; call _EH_prolog`, at entry. The helper pushes
+    # -1, the handler and the old fs:[0] below its own return address, links
+    # the record, then saves the caller's ebp where that return address was
+    # and sets ebp to it: entry esp - 4, as `push ebp; mov ebp, esp` would.
+    if len(insns) >= 2 and [i.mnemonic for i in insns[:2]] == ['mov', 'call'] \
+            and insns[0].op_str.startswith('eax, '):
+        handler, tgt = _int(insns[0].op_str[5:]), _int(insns[1].op_str)
+        if handler is not None and tgt is not None and \
+                (read(tgt, len(EH_PROLOG_VC6)) or b'') == EH_PROLOG_VC6:
+            fi = funcinfo(read, handler)
+            if fi is not None:
+                out = set()
+                for f in catch_funclets(read, fi):
+                    out |= funclet_returns(md, read, f)
+                return out, 4
     depth, imms = 0, []      # bytes pushed since entry; immediates pushed
     for ins in insns[:PROLOGUE_WINDOW]:
         m, op = ins.mnemonic, ins.op_str
@@ -243,6 +261,16 @@ def _selftest():
     put(0x1A00, bytes.fromhex('6a08' 'b800200000' 'e8f4460000'))
     p3 = list(md.disasm(read(0x1A00, 12), 0x1A00))
     assert frame(md, read, p3) == ({0x1050}, 4), frame(md, read, p3)
+    # VC6: `mov eax, handler; call _EH_prolog` (at 0x6200), as Renegade's
+    # Game.exe builds 44 functions, its STL string's copy among them.
+    put(0x6200, EH_PROLOG_VC6 + bytes.fromhex('8b44240c' '64892500000000' '896c240c' '8d6c240c' '50' 'c3'))
+    put(0x1B00, bytes.fromhex('b800200000' 'e8f6460000'))
+    p6 = list(md.disasm(read(0x1B00, 10), 0x1B00))
+    assert frame(md, read, p6) == ({0x1050}, 4), frame(md, read, p6)
+    # The same call to a function that is not _EH_prolog: no frame.
+    put(0x6300, bytes.fromhex('c3'))
+    put(0x1C00, bytes.fromhex('b800200000' 'e8f6460000'))
+    assert frame(md, read, list(md.disasm(read(0x1C00, 10), 0x1C00))) is None
     print('eh32 selftest: ok')
 
 
