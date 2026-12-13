@@ -1005,6 +1005,10 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   the last sector of the biggest stream came back short. Red Alert 2 and Yuri's Revenge saves made
   by the original game on Windows crashed on load (69 of 84 in one player's folder). The file is
   read into whole sectors, the rest zeros, as Windows reads it. `storage_selftest.c` covers it.
+- win32hle user32: `GetMessageA` and `PeekMessageA` run the pump (the host's input) once 4 ms have
+  gone by, not only when the queue is empty. A window whose timer is due again by the time its
+  WM_TIMER is handled never empties the queue, and clicks and keys never came in (Red Alert 2's Load
+  screen: Load and Back did nothing for minutes). New `pump_timers_selftest.c`.
 - win32hle ddraw: `Flip(target)` swaps the front with that target, and does nothing when the
   target is the front itself. SciTech MGL (GTA1) flips by page, the second `Flip` naming the
   primary; swapping there put the frame from two before back on screen every other frame.
