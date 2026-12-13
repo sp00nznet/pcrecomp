@@ -92,7 +92,11 @@ static int dir_find(const char *dir, const char *want, char *name, size_t n, int
             if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
             if (cnt == cap) ents = (dent_t *)realloc(ents, sizeof *ents * (size_t)(cap *= 2));
             ents[cnt].name = strdup(e->d_name);
+#ifdef _WIN32
+            int t = -1;                      /* mingw's dirent has no d_type */
+#else
             int t = e->d_type == DT_DIR ? 1 : e->d_type == DT_UNKNOWN ? -1 : 0;
+#endif
             if (t < 0) {
                 char full[1024];
                 struct stat st;
@@ -178,10 +182,14 @@ void hle_set_overlay(const char *base, const char *overlay) {
     if (!g_overlay_base || !g_overlay) free(g_overlay_base), free(g_overlay), g_overlay_base = g_overlay = NULL;
 }
 
+#ifndef HLE_HOST_ABS                 /* a host path that is absolute (win/posix.h adds G:/...) */
+#define HLE_HOST_ABS(p) ((p)[0] == '/')
+#endif
+
 /* host as an absolute path, if it is relative (to the cwd). */
 static void absolute(const char *host, char *out, size_t n) {
     char cwd[768];
-    if (host[0] == '/' || !getcwd(cwd, sizeof cwd)) snprintf(out, n, "%s", host);
+    if (HLE_HOST_ABS(host) || !getcwd(cwd, sizeof cwd)) snprintf(out, n, "%s", host);
     else snprintf(out, n, "%s/%s", cwd, strcmp(host, ".") ? host : "");
     size_t l = strlen(out);
     while (l > 1 && out[l - 1] == '/') out[--l] = 0;
@@ -324,7 +332,7 @@ static int host_path_plain(const char *guest, char *out, size_t n) {
  * drive; otherwise Z: and the whole path. Backslashes. */
 void hle_guest_path(const char *host, char *out, size_t n) {
     char abs[1024];
-    if (host[0] != '/') {
+    if (!HLE_HOST_ABS(host)) {
         char cwd[768];
         if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0;
         snprintf(abs, sizeof abs, "%s/%s", cwd, host);
