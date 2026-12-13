@@ -6,6 +6,9 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- tools/formats/hpi.py: Cavedog HPI archives (Total Annihilation) listed and extracted, written
+  from the format's description (scrambled directory, SQSH chunks, LZ77 and zlib), with a selftest
+  that builds an archive of each kind. For the CD release's `totala3.hpi` (the exe and its DLLs).
 - native32: MCI `cdaudio` from the player's BIN/CUE (`native32_cdaudio`, `runtime/native32/mcicd32.c`
   with `runtime/cdda`). `mciSendCommandA` to the cdaudio device is answered from the CUE's track table
   (TMSF, MSF and milliseconds; status, play, stop, pause, resume) and the play is mixed into a waveOut
