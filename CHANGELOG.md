@@ -1057,6 +1057,9 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   with one message naming what is missing. `HLE_PKG_CONFIG_LIBDIR` replaces the search. With
   pkgconf it reads SDL2_ttf's own flags only, so the 32-bit freetype, harfbuzz and their
   dependencies need no development packages.
+- `tools/lift/difftest.py` links its generated C with `-lm`, as its `--pe` build already did.
+  glibc keeps `sqrt`, `floor`, `nearbyint` and the rest in libm, so on Linux the default run
+  stopped at the link with undefined references and tested nothing.
 - native32: guest setjmp/longjmp imported from msvcrt. drive32 gives each call to
   `_setjmp3`/`_setjmp` (direct or through a `jmp [IAT]` thunk) a landing pad after it, and
   native32's shims save and restore the guest's registers and resume the body that owns the saved

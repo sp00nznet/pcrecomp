@@ -1078,7 +1078,7 @@ def run_lifted(cases, workdir, keep):
     # rather than the first that exists.
     err = ''
     for cc in compilers():
-        r = subprocess.run([cc, '-O0', '-g', '-w', '-I', include, src, '-o', exe],
+        r = subprocess.run([cc, '-O0', '-g', '-w', '-I', include, src, '-o', exe, '-lm'],
                            capture_output=True, text=True)
         if r.returncode == 0:
             break
