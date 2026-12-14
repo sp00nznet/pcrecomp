@@ -43,11 +43,17 @@ else
   # at depth 1 and does not ask for their 32-bit development files. The
   # older pkg-config, without the option, does the whole walk.
   export PKG_CONFIG_LIBDIR=$HLE_PKG_CONFIG_LIBDIR
-  if ! LIBS=$(pkg-config --maximum-traverse-depth=1 --cflags --libs sdl2 SDL2_ttf 2>/dev/null ||
-              pkg-config --cflags --libs sdl2 SDL2_ttf); then
-    echo "No 32-bit SDL2 and SDL2_ttf in $HLE_PKG_CONFIG_LIBDIR: install their 32-bit development packages, with those they require, or set HLE_PKG_CONFIG_LIBDIR" >&2
-    exit 1
-  fi
+  # Ubuntu 24.04's pkgconf 1.8.1 answers depth 1 with nothing and no error
+  # (it counts the query itself as a level): an answer without -lSDL2 is no
+  # answer, and the whole walk is asked for.
+  LIBS=$(pkg-config --maximum-traverse-depth=1 --cflags --libs sdl2 SDL2_ttf 2>/dev/null)
+  case $LIBS in
+    *-lSDL2*) ;;
+    *) if ! LIBS=$(pkg-config --cflags --libs sdl2 SDL2_ttf); then
+         echo "No 32-bit SDL2 and SDL2_ttf in $HLE_PKG_CONFIG_LIBDIR: install their 32-bit development packages, with those they require, or set HLE_PKG_CONFIG_LIBDIR" >&2
+         exit 1
+       fi ;;
+  esac
 fi
 CFLAGS="$ARCH -O1 -Wall -Wno-unused-function -Wno-unused-but-set-variable -I../recomp32 -I."
 # The layer is compiled once, in parallel, and each test is linked against it.
