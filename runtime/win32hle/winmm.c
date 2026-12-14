@@ -144,6 +144,7 @@ static void m_badhandle3(void)  { RET(MMSYSERR_INVALHANDLE, 3); }     /* (h, str
 
 /* --- MCI (CD audio / command strings): not available --- */
 static void m_mciSendStringA(void)     { RET(MMSYSERR_ERROR, 4); }
+static void m_mciSendCommandA(void)    { RET(MMSYSERR_ERROR, 4); }   /* (device, message, flags, params) */
 static void m_mciGetErrorStringA(void) { RET(0, 3); }          /* FALSE: no string */
 
 /* --- mmio: RIFF files (WAVs) for reading ---
@@ -324,6 +325,7 @@ const win32hle_shim win32hle_winmm[] = {
     { "waveInAddBuffer",        m_badhandle3 },
     { "waveInGetPosition",      m_badhandle3 },
     { "mciSendStringA",         m_mciSendStringA },
+    { "mciSendCommandA",        m_mciSendCommandA },
     { "mciGetErrorStringA",     m_mciGetErrorStringA },
     { 0, 0 }
 };

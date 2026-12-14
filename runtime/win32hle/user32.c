@@ -856,7 +856,10 @@ static uint32_t def_proc(uint32_t h, uint32_t m, uint32_t w, uint32_t l) {
 static void p_DefWindowProc(void) { RET(def_proc(A32(0), A32(1), A32(2), A32(3)), 4); }
 /* The MDI client: it hosts a frame's document windows. WM_MDICREATE makes a
  * child from an MDICREATESTRUCT (how an MDI app opens a view); the rest is
- * default. Enough for a CMDIFrameWnd to come up with its child view. */
+ * default. Enough for a CMDIFrameWnd to come up with its child view. The
+ * child's WM_CREATE gets the MDICREATESTRUCT itself as lpCreateParams, as on
+ * Windows: MFC's CMDIChildWnd::OnCreate reads its CCreateContext (the view to
+ * make) from that structure's lParam. */
 static void p_MDIClient(void) {
     uint32_t h = A32(0), m = A32(1), w = A32(2), l = A32(3);
     if (m == 0x0220u && l) {                             /* WM_MDICREATE: MDICREATESTRUCT* */
@@ -865,7 +868,7 @@ static void p_MDIClient(void) {
         uint32_t child = hle_create_window(0x40u /*WS_EX_MDICHILD*/, cls, title,
             0x50000000u | MEM32(cs + 28) /*WS_CHILD|WS_VISIBLE|style*/,
             (int)MEM32(cs + 12), (int)MEM32(cs + 16), (int)MEM32(cs + 20), (int)MEM32(cs + 24),
-            h, 0, MEM32(cs + 8), MEM32(cs + 32));
+            h, 0, MEM32(cs + 8), cs);
         RET(child, 4);
     }
     if (m == 0x0229u) {                                  /* WM_MDIGETACTIVE: first child */
@@ -880,6 +883,9 @@ static void u_DefWindowProcA(void) { RET(def_proc(A32(0), A32(1), A32(2), A32(3)
  * frame's own default handling is DefWindowProc. DefMDIChildProc is 4-arg. */
 static void u_DefFrameProcA(void)    { RET(def_proc(A32(0), A32(2), A32(3), A32(4)), 5); }
 static void u_DefMDIChildProcA(void) { RET(def_proc(A32(0), A32(1), A32(2), A32(3)), 4); }
+/* TranslateMDISysAccel(hwndClient, &msg): Ctrl+F4, Ctrl+F6 and Ctrl+Tab
+ * between document windows; none taken, so the message goes on. */
+static void u_TranslateMDISysAccel(void) { RET(0, 2); }
 
 /* ---- the standard controls ---- */
 static void owner_draw_as(win_t *x, uint32_t type, int item, uint32_t action, uint32_t state, int l, int t, int r, int b) {
@@ -1545,9 +1551,15 @@ static int is_dialog_message(uint32_t dlg, msg_t *m) {
             return 1;
         }
         if (m->wParam == VK_RETURN && !(code & 0x4u)) {
-            win_t *f = W(g_focus);
-            uint32_t id = f && f->kind == K_BUTTON && (f->style & 0xF) <= 1 ? f->id : IDOK;
-            hle_send(dlg, WM_COMMAND, id, f ? f->hwnd : 0);
+            /* Enter presses the focused push button, else the dialog's
+             * default one (BS_DEFPUSHBUTTON, whatever its id: Hellbender's
+             * "Begin Mission" is not IDOK), else IDOK. */
+            win_t *f = W(g_focus), *b = f && f->kind == K_BUTTON && (f->style & 0xF) <= 1 ? f : NULL;
+            for (int i = 0; !b && i < MAX_WIN; i++) {
+                win_t *c = &g_win[i];
+                if (c->used && c->parent == dlg && c->kind == K_BUTTON && (c->style & 0xF) == 1 && !(c->style & WS_DISABLED)) b = c;
+            }
+            hle_send(dlg, WM_COMMAND, b ? b->id : IDOK, b ? b->hwnd : f ? f->hwnd : 0);
             return 1;
         }
         if (m->wParam == VK_ESCAPE && !(code & 0x4u)) {
@@ -1763,9 +1775,19 @@ static void u_GetWindowContextHelpId(void) { RET(0, 1); }
 static void u_GetMenu(void) { win_t *x = W(A32(0)); RET(x ? x->menu : 0u, 1); }
 
 /* geometry */
-static void u_GetClientRect(void) { win_t *x = W(A32(0)); if (!x) RET(0, 2); put_rect(A32(1), 0, 0, x->w, x->h); RET(1, 2); }
+/* The desktop window (GetDesktopWindow's) is the screen: a program centres
+ * its windows in that rectangle (Hellbender its frame). */
+#define HWND_DESKTOP_HLE 0x0000FFF0u
+static void u_GetClientRect(void) {
+    win_t *x = W(A32(0));
+    if (!x && A32(0) == HWND_DESKTOP_HLE && A32(1)) { put_rect(A32(1), 0, 0, g_screen_w, g_screen_h); RET(1, 2); }
+    if (!x) RET(0, 2);
+    put_rect(A32(1), 0, 0, x->w, x->h);
+    RET(1, 2);
+}
 static void u_GetWindowRect(void) {
     win_t *x = W(A32(0));
+    if (!x && A32(0) == HWND_DESKTOP_HLE && A32(1)) { put_rect(A32(1), 0, 0, g_screen_w, g_screen_h); RET(1, 2); }
     if (!x) RET(0, 2);
     int ox, oy;
     origin(x, &ox, &oy);
@@ -1957,7 +1979,7 @@ static void u_GetActiveWindow(void) { RET(g_active, 0); }
 static void u_GetForegroundWindow(void) { RET(g_active, 0); }
 static void u_SetActiveWindow(void) { uint32_t old = g_active; if (W(A32(0))) g_active = A32(0); RET(old, 1); }
 static void u_SetForegroundWindow(void) { if (W(A32(0))) g_active = A32(0); RET(1, 1); }
-static void u_GetDesktopWindow(void) { RET(0x0000FFF0u, 0); }
+static void u_GetDesktopWindow(void) { RET(HWND_DESKTOP_HLE, 0); }
 
 /* timers */
 static void u_SetTimer(void) {                           /* (h, id, elapse, proc) */
@@ -2063,6 +2085,11 @@ static void u_ToAscii(void) {                            /* (vk, scan, keystate,
 }
 static void u_CharToOemBuffA(void) { if (A32(0) != A32(1)) memmove(APTR(1), APTR(0), A32(2)); RET(1, 3); }
 static void u_OemToCharBuffA(void) { if (A32(0) != A32(1)) memmove(APTR(1), APTR(0), A32(2)); RET(1, 3); }
+static void u_CharToOemA(void) { if (A32(0) != A32(1)) memmove(APTR(1), APTR(0), strlen(ASTR(0)) + 1); RET(1, 2); }
+static void u_OemToCharA(void) { if (A32(0) != A32(1)) memmove(APTR(1), APTR(0), strlen(ASTR(0)) + 1); RET(1, 2); }
+/* A single-byte code page (1252): the next character is the next byte. */
+static void u_CharNextA(void) { uint32_t s = A32(0); RET(s && MEM8(s) ? s + 1 : s, 1); }
+static void u_CharPrevA(void) { uint32_t start = A32(0), s = A32(1); RET(s > start ? s - 1 : start, 2); }
 static void u_CharUpperA(void) { uint32_t s = A32(0); if (s < 0x10000u) RET(s >= 'a' && s <= 'z' ? s - 32 : s, 1); for (char *p = ASTR(0); *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32; RET(s, 1); }
 static void u_CharLowerA(void) { uint32_t s = A32(0); if (s < 0x10000u) RET(s >= 'A' && s <= 'Z' ? s + 32 : s, 1); for (char *p = ASTR(0); *p; p++) if (*p >= 'A' && *p <= 'Z') *p += 32; RET(s, 1); }
 static void u_RegisterHotKey(void) { RET(1, 4); }
@@ -2105,6 +2132,18 @@ static void m_ret1_2(void) { RET(1, 2); }
 static void m_ret0_5(void) { RET(0, 5); }
 
 /* GetSystemMetrics: the screen is the game's display mode. */
+/* SystemParametersInfoA(action, uParam, pvParam, fWinIni): the work area is
+ * the screen (MFC's CWnd::CenterWindow centres a dialog in it); no screen
+ * saver to report or to switch off; the rest is not kept (FALSE). */
+static void u_SystemParametersInfoA(void) {
+    uint32_t pv = A32(2);
+    switch (A32(0)) {
+    case 0x30: if (!pv) RET(0, 4); put_rect(pv, 0, 0, g_screen_w, g_screen_h); RET(1, 4);   /* SPI_GETWORKAREA */
+    case 0x10: if (pv) MEM32(pv) = 0; RET(1, 4);                                           /* SPI_GETSCREENSAVEACTIVE */
+    case 0x11: RET(1, 4);                                                                  /* SPI_SETSCREENSAVEACTIVE */
+    default: RET(0, 4);
+    }
+}
 static void u_GetSystemMetrics(void) {
     switch (A32(0)) {
     case 0: case 16: case 78: RET((uint32_t)g_screen_w, 1);   /* SM_CXSCREEN, CXFULLSCREEN, CXVIRTUALSCREEN */
@@ -2547,6 +2586,7 @@ const win32hle_shim win32hle_user32[] = {
     { "GetClassInfoA", u_GetClassInfoA }, { "GetClassNameA", u_GetClassNameA },
     { "CreateWindowExA", u_CreateWindowExA }, { "DefWindowProcA", u_DefWindowProcA },
     { "DefFrameProcA", u_DefFrameProcA }, { "DefMDIChildProcA", u_DefMDIChildProcA },
+    { "TranslateMDISysAccel", u_TranslateMDISysAccel },
     { "CallWindowProcA", u_CallWindowProcA }, { "ShowWindow", u_ShowWindow },
     { "CloseWindow", u_CloseWindow }, { "DestroyWindow", u_DestroyWindow },
     { "SetWindowTextA", u_SetWindowTextA }, { "GetWindowTextA", u_GetWindowTextA },
@@ -2568,6 +2608,9 @@ const win32hle_shim win32hle_user32[] = {
     { "GetKeyboardState", u_GetKeyboardState }, { "MapVirtualKeyA", u_MapVirtualKeyA },
     { "GetKeyNameTextA", u_GetKeyNameTextA }, { "ToAscii", u_ToAscii },
     { "CharToOemBuffA", u_CharToOemBuffA }, { "OemToCharBuffA", u_OemToCharBuffA },
+    { "SystemParametersInfoA", u_SystemParametersInfoA },
+    { "CharToOemA", u_CharToOemA }, { "OemToCharA", u_OemToCharA },
+    { "CharNextA", u_CharNextA }, { "CharPrevA", u_CharPrevA },
     { "CharUpperA", u_CharUpperA }, { "CharLowerA", u_CharLowerA },
     { "RegisterHotKey", u_RegisterHotKey }, { "UnregisterHotKey", u_UnregisterHotKey },
     { "WinHelpA", u_WinHelpA }, { "WaitForInputIdle", u_WaitForInputIdle }, { "MessageBeep", u_MessageBeep },
