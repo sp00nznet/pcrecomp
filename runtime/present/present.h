@@ -12,6 +12,7 @@
  *   F9               color: natural or vivid
  *   F11, Alt+Enter   borderless fullscreen on the window's monitor
  *   F10, right-click on the bars   the settings menu, which a title extends
+ *                                  (Ctrl+Shift+F10 when F10 is the game's)
  *
  * A title uses it one of two ways:
  *   - its own window (a dos32 game): present_run() on the main thread; the
@@ -59,7 +60,8 @@ typedef struct {
 } present_frame;
 
 /* Keys of the presenter's that a title can leave to its game (game_keys). */
-enum { PRESENT_KEY_F9 = 1, PRESENT_KEY_F11 = 2, PRESENT_KEY_F12 = 4 };
+enum { PRESENT_KEY_F9 = 1, PRESENT_KEY_F11 = 2, PRESENT_KEY_F12 = 4,
+       PRESENT_KEY_F10 = 8 };   /* F10 the game's: Ctrl+Shift+F10 (or a right-click on the bars) is the menu */
 
 /* What the title tells the presenter. A hook left NULL is not called. */
 typedef struct {

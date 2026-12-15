@@ -289,9 +289,10 @@ static int pc_scancode(SDL_Scancode s) {
 
 /* A key of the presenter's that the title left to its game reads as no key of
  * ours (SDLK_UNKNOWN), so it goes to the game. */
-static SDL_Keycode game_key(SDL_Keycode k) {
+static SDL_Keycode game_key(SDL_Keycode k, int mod) {
     int gk = present_title.game_keys;
-    if ((k == SDLK_F9 && gk & PRESENT_KEY_F9) || (k == SDLK_F11 && gk & PRESENT_KEY_F11) || (k == SDLK_F12 && gk & PRESENT_KEY_F12))
+    if ((k == SDLK_F9 && gk & PRESENT_KEY_F9) || (k == SDLK_F11 && gk & PRESENT_KEY_F11) || (k == SDLK_F12 && gk & PRESENT_KEY_F12) ||
+        (k == SDLK_F10 && gk & PRESENT_KEY_F10 && !((mod & KMOD_CTRL) && (mod & KMOD_SHIFT))))   /* Ctrl+Shift+F10 stays the menu */
         return SDLK_UNKNOWN;
     return k;
 }
@@ -312,8 +313,9 @@ static void event(const SDL_Event* e) {
         if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) { capture(0); release_mouse(); present_release_held(); }
         break;
     case SDL_KEYDOWN: {
-        SDL_Keycode k = game_key(e->key.keysym.sym);
-        int mod = e->key.keysym.mod, alt_enter = k == SDLK_RETURN && (mod & KMOD_ALT);
+        int mod = e->key.keysym.mod;
+        SDL_Keycode k = game_key(e->key.keysym.sym, mod);
+        int alt_enter = k == SDLK_RETURN && (mod & KMOD_ALT);
         if (alt_enter || k == SDLK_F11) {
             if (!e->key.repeat) { present_set_fullscreen(!g_present.fullscreen); changed(); }
             s_enter_taken |= alt_enter;
@@ -329,7 +331,7 @@ static void event(const SDL_Event* e) {
         if (sc) present_key(sc, 1);   /* repeats too, as on a PC keyboard */
         break; }
     case SDL_KEYUP: {
-        SDL_Keycode k = game_key(e->key.keysym.sym);
+        SDL_Keycode k = game_key(e->key.keysym.sym, e->key.keysym.mod);
         if (k == SDLK_F9 || k == SDLK_F10 || k == SDLK_F11 || k == SDLK_F12) return;
         if (k == SDLK_RETURN && s_enter_taken) { s_enter_taken = 0; return; }
         int sc = pc_scancode(e->key.keysym.scancode);

@@ -208,6 +208,19 @@ int main(int argc, char** argv) {
         MSG f11 = { h, WM_KEYDOWN, VK_F11, 0 }, f12 = { h, WM_KEYDOWN, VK_F12, 0 }, f9 = { h, WM_KEYDOWN, VK_F9, 0 };
         check("attach: F11 is ours, F9 and F12 the game's", present_takes_message(&f11) && !present_takes_message(&f12) &&
               !present_takes_message(&f9));
+        {   /* F10 is the menu unless the title leaves it to its game; then Ctrl+Shift+F10 is */
+            MSG f10 = { h, WM_KEYDOWN, VK_F10, 0 };
+            BYTE ks[256], held[256];
+            int own = present_takes_message(&f10);
+            present_title.game_keys |= PRESENT_KEY_F10;
+            int game = !present_takes_message(&f10);
+            GetKeyboardState(ks); memcpy(held, ks, sizeof held);
+            held[VK_CONTROL] = held[VK_SHIFT] = 0x80; SetKeyboardState(held);
+            int chord = present_takes_message(&f10);
+            SetKeyboardState(ks);
+            present_title.game_keys &= ~PRESENT_KEY_F10;
+            check("attach: F10 the menu; with PRESENT_KEY_F10 the game's, Ctrl+Shift+F10 still the menu", own && game && chord);
+        }
         SendMessageA(h, WM_KEYDOWN, VK_F12, 0);
         SendMessageA(h, WM_MOUSEMOVE, 0, MAKELPARAM(600, 400));
         check("attach: F12 and the mouse reach the game's procedure, the mouse unmapped",

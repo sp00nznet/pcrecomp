@@ -348,13 +348,18 @@ static void menu_at_mouse(void) {
     menu_at(p.x, p.y);
 }
 
+/* F10 left to the game (PRESENT_KEY_F10): the menu is Ctrl+Shift+F10. */
+static int settings_chord(void) { return (GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_SHIFT) & 0x8000); }
+static const char* settings_key(void) { return present_title.game_keys & PRESENT_KEY_F10 ? "Ctrl+Shift+F10" : "F10"; }
+
 /* The presenter's keys: F9, F10, F11, F12 and Alt+Enter, less any the title
- * leaves to its game (Warcraft's F9), and the picture's (F9, F12) when the
- * game draws its window itself. */
+ * leaves to its game (Warcraft's F9; G-Nome's F9 and F10, two of its F1-F10
+ * orders), and the picture's (F9, F12) when the game draws its window itself. */
 static int is_ours(WPARAM vk, LPARAM lp) {
     int gk = present_title.game_keys | (s_attached ? PRESENT_KEY_F9 | PRESENT_KEY_F12 : 0);
-    return (vk == VK_F9 && !(gk & PRESENT_KEY_F9)) || vk == VK_F10 || (vk == VK_F11 && !(gk & PRESENT_KEY_F11)) ||
-           (vk == VK_F12 && !(gk & PRESENT_KEY_F12)) || (vk == VK_RETURN && (lp & (1 << 29)));
+    return (vk == VK_F9 && !(gk & PRESENT_KEY_F9)) || (vk == VK_F10 && (!(gk & PRESENT_KEY_F10) || settings_chord())) ||
+           (vk == VK_F11 && !(gk & PRESENT_KEY_F11)) || (vk == VK_F12 && !(gk & PRESENT_KEY_F12)) ||
+           (vk == VK_RETURN && (lp & (1 << 29)));
 }
 
 /* One of them on its first press (holding F12 no longer runs through the
@@ -559,8 +564,8 @@ static void adopt(HWND h) {
     RECT r = first_place(0, 0);
     SetWindowPos(h, HWND_NOTOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     s_game_proc = (WNDPROC)SetWindowLongPtrA(h, GWLP_WNDPROC, (LONG_PTR)adopted_proc);
-    fprintf(stderr, "[present] the game's window: scaling %s (F10 settings, F11 fullscreen, F12 scaling, F9 color)\n",
-            present_scale_name(g_present.scale));
+    fprintf(stderr, "[present] the game's window: scaling %s (%s settings, F11 fullscreen, F12 scaling, F9 color)\n",
+            present_scale_name(g_present.scale), settings_key());
     if (g_present.fullscreen) present_set_fullscreen(1);
 }
 
@@ -578,7 +583,7 @@ void present_attach(void* hwnd) {
     RECT r = first_place(cr.right, cr.bottom);   /* its last place, else its own size, centered */
     SetWindowPos(h, HWND_NOTOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
     s_game_proc = (WNDPROC)SetWindowLongPtrA(h, GWLP_WNDPROC, (LONG_PTR)adopted_proc);
-    fprintf(stderr, "[present] the game's window, drawn by the game (F10 settings, F11 fullscreen)\n");
+    fprintf(stderr, "[present] the game's window, drawn by the game (%s settings, F11 fullscreen)\n", settings_key());
     if (g_present.fullscreen) present_set_fullscreen(1);
 }
 
