@@ -2153,10 +2153,13 @@ int native32_require_color_depth(int bpp) {
 }
 static void eh32_init(void);
 
-/* PCRECOMP_MUTE=1: the process's audio session at volume 0. On Vista and
- * later the legacy wave volume is the session's, which DirectSound, waveOut
- * and every mixer DLL in the process share; set before the guest makes a
- * sound, so test runs are silent without touching the game's audio code. */
+/* PCRECOMP_MUTE=1: the process's audio session muted. On Vista and later
+ * DirectSound, waveOut and every mixer DLL in the process share that session;
+ * muted before the guest makes a sound, so test runs are silent without
+ * touching the game's audio code. The session's level is left alone: Windows
+ * keeps it per program (the program's slider in the volume mixer), so setting
+ * it to 0 here, and back to 100% for PCRECOMP_MUTE=0, lost the level the
+ * player chose. */
 #include <mmsystem.h>
 #define COBJMACROS
 #include <mmdeviceapi.h>
@@ -2179,7 +2182,14 @@ static DWORD WINAPI session_mute(LPVOID on) {
         && SUCCEEDED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, eRender, eConsole, &dev))
         && SUCCEEDED(IMMDevice_Activate(dev, &iid_sm, CLSCTX_ALL, NULL, (void**)&sm))
         && SUCCEEDED(IAudioSessionManager_GetSimpleAudioVolume(sm, NULL, FALSE, &sv)))
+    {
+        float level = 1;
         ok = SUCCEEDED(ISimpleAudioVolume_SetMute(sv, on ? TRUE : FALSE, NULL));
+        /* A level of exactly 0 was left by a muted run before the mute flag
+         * alone did it: put it back, so that program is heard again. */
+        if (ok && !on && SUCCEEDED(ISimpleAudioVolume_GetMasterVolume(sv, &level)) && level == 0)
+            ISimpleAudioVolume_SetMasterVolume(sv, 1, NULL);
+    }
     if (sv) ISimpleAudioVolume_Release(sv);
     if (sm) IAudioSessionManager_Release(sm);
     if (dev) IMMDevice_Release(dev);
@@ -2210,19 +2220,17 @@ static void native32_mute(void) {
     char v[8] = "";
     GetEnvironmentVariableA("PCRECOMP_MUTE", v, sizeof v);
     if (v[0] && v[0] != '0') {
-        int ok;
-        waveOutSetVolume(NULL, 0);
-        ok = session_mute_sync(1);
+        int ok = session_mute_sync(1);
+        if (!ok) waveOutSetVolume(NULL, 0);   /* no session mute (no audio endpoint, say): the level, this run */
         LoadLibraryA("user32.dll");
         silence_export("user32.dll", "MessageBeep", 4);
         silence_export("kernel32.dll", "Beep", 8);
         fprintf(stderr, "[native32] PCRECOMP_MUTE: audio session muted%s, MessageBeep/Beep silenced\n",
                 ok ? "" : " (volume only: session mute flag failed)");
     } else if (v[0] == '0') {
-        /* Windows remembers an app's session volume and mute, so a muted
-         * test run would leave the next real one silent: PCRECOMP_MUTE=0
-         * undoes both. */
-        waveOutSetVolume(NULL, 0xFFFFFFFFu);
+        /* Windows remembers an app's session mute, so a muted test run would
+         * leave the next real one silent: PCRECOMP_MUTE=0 clears it, and
+         * leaves the player's level as it is. */
         session_mute_sync(0);
     }
 }
