@@ -11,7 +11,8 @@
  *
  * Settings, from the environment: PCRECOMP_DPLAY_PORT (TCP and UDP, 47700),
  * PCRECOMP_DPLAY_HOST (comma-separated addresses a joiner asks besides the
- * LAN broadcast), PCRECOMP_DPLOG=1 (every call to stdout).
+ * LAN broadcast), PCRECOMP_DPLOG=1 (every call, and who searched and connected,
+ * to stderr; unset or 0: off).
  */
 #pragma once
 #include <windows.h>

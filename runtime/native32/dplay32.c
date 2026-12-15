@@ -25,7 +25,10 @@
  * Not here: host migration (the host leaving ends the session, as
  * DPSYS_SESSIONLOST), passwords, secure sessions, voice, chat messages,
  * group-in-group. A method no game has been seen to call logs itself and
- * returns DPERR_UNSUPPORTED. PCRECOMP_DPLOG=1 logs every call.
+ * returns DPERR_UNSUPPORTED. PCRECOMP_DPLOG=1 logs every call (to stderr, with
+ * the rest of native32's log), and the events a "my friend can't find my game"
+ * report needs: a search reaching the host, a connection reaching it, and
+ * where a joiner looked.
  */
 #define WIN32_LEAN_AND_MEAN
 #define _WINSOCK_DEPRECATED_NO_WARNINGS   /* inet_ntoa, in the log lines */
@@ -117,8 +120,10 @@ static const GUID kIID_DP4   = { 0x0ab1c530, 0x4745, 0x11d1, { 0xa7, 0xa1, 0x00,
 static const GUID kIID_DP1   = { 0x5454e9a0, 0xdb65, 0x11ce, { 0x92, 0x1c, 0x00, 0xaa, 0x00, 0x6c, 0x49, 0x72 } };
 
 static int g_log = -1;
-#define LOG(...) do { if (g_log < 0) g_log = getenv("PCRECOMP_DPLOG") != NULL; \
-                      if (g_log) printf("[dplay] " __VA_ARGS__); } while (0)
+/* PCRECOMP_DPLOG set, and not 0 (=0 used to turn it on too). */
+static int log_wanted(void) { const char* v = getenv("PCRECOMP_DPLOG"); return v && *v && strcmp(v, "0") != 0; }
+#define LOG(...) do { if (g_log < 0) g_log = log_wanted(); \
+                      if (g_log) fprintf(stderr, "[dplay] " __VA_ARGS__); } while (0)
 
 static int dp_port(void) {
     static int port;
@@ -450,8 +455,11 @@ static WPlayer wplayer(const Player* p) {
 static DWORD WINAPI listener(LPVOID arg) {
     SOCKET ls = (SOCKET)(uintptr_t)arg;
     for (;;) {
-        SOCKET s = accept(ls, NULL, NULL);
+        struct sockaddr_in peer;
+        int pl = sizeof peer;
+        SOCKET s = accept(ls, (struct sockaddr*)&peer, &pl);
         if (s == INVALID_SOCKET) return 0;
+        LOG("a connection from %s\n", inet_ntoa(peer.sin_addr));
         BOOL yes = TRUE;
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*)&yes, sizeof yes);
         Hdr h;
@@ -510,6 +518,17 @@ static DWORD WINAPI responder(LPVOID arg) {
         memcpy(a.name, g_session_name, NAMELEN);
         a.port = (DWORD)dp_port();
         LeaveCriticalSection(&g_lock);
+        {   /* once per address: a search that reaches the host, and whether it was answered */
+            static u_long seen[16];
+            static int n;
+            int k = 0;
+            while (k < n && seen[k] != from.sin_addr.s_addr) k++;
+            if (k == n) {
+                if (n < 16) seen[n++] = from.sin_addr.s_addr;
+                LOG("a player at %s is looking for games (%s)\n", inet_ntoa(from.sin_addr),
+                    mine ? "answered" : g_node == 1 ? "another game's: not answered" : "not hosting: not answered");
+            }
+        }
         if (mine) sendto(u, (const char*)&a, sizeof a, 0, (struct sockaddr*)&from, fl);
     }
 }
@@ -519,7 +538,21 @@ static void ask(SOCKET u, const Query* q, const char* host) {
     char port[8];
     hints.ai_family = AF_INET, hints.ai_socktype = SOCK_DGRAM;
     _snprintf(port, sizeof port, "%d", dp_port());
-    if (getaddrinfo(host, port, &hints, &ai) || !ai) return;
+    int found = !getaddrinfo(host, port, &hints, &ai) && ai;
+    {   /* once per address named (not the LAN broadcast or this machine): where a joiner looks */
+        static char said[8][64];
+        static int n;
+        int k = 0;
+        if (strcmp(host, "255.255.255.255") && strcmp(host, "127.0.0.1")) {
+            while (k < n && strcmp(said[k], host)) k++;
+            if (k == n) {
+                if (n < 8) lstrcpynA(said[n++], host, sizeof said[0]);
+                if (found) LOG("looking for games at %s, UDP port %s\n", host, port);
+                else LOG("cannot look for games at %s: no such address\n", host);
+            }
+        }
+    }
+    if (!found) return;
     sendto(u, (const char*)q, sizeof *q, 0, ai->ai_addr, (int)ai->ai_addrlen);
     freeaddrinfo(ai);
 }
@@ -687,7 +720,7 @@ static ULONG WINAPI o_addref(Obj* o) { return (ULONG)InterlockedIncrement(&o->re
 static ULONG WINAPI o_release(Obj* o) { return (ULONG)InterlockedDecrement(&o->refs); }   /* objects live for the run */
 
 /* Each unprovided method takes its own number of arguments: one stub per count. */
-static void __stdcall unsup_log(int nargs) { printf("[dplay] a method with %d arguments that is not provided\n", nargs); }
+static void __stdcall unsup_log(int nargs) { fprintf(stderr, "[dplay] a method with %d arguments that is not provided\n", nargs); }
 #define STUB(k) \
     static HRESULT __declspec(naked) unsup##k(void) { __asm push k __asm call unsup_log __asm mov eax, DPERR_UNSUPPORTED __asm ret ((k) * 4 + 4) }
 STUB(1) STUB(2) STUB(3) STUB(4) STUB(5) STUB(6)
@@ -1087,7 +1120,7 @@ static HRESULT WINAPI d_receive(Obj* o, DPID* from, DPID* to, DWORD flags, void*
             if (!(flags & DPRECEIVE_PEEK)) {
                 if (prev) prev->next = m->next; else g_head = m->next;
                 if (g_tail == m) g_tail = prev;
-                if (g_log > 0 && m->from == 0) printf("[dplay] system message %08lX\n", *(DWORD*)m->data);
+                if (g_log > 0 && m->from == 0) fprintf(stderr, "[dplay] system message %08lX\n", *(DWORD*)m->data);
                 free(m);
             }
             hr = DP_OK;
