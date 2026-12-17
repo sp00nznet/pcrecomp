@@ -194,7 +194,7 @@ class Lifter:
     """Lifts x86-16 instructions to C code."""
 
     def __init__(self, overlay_bases=None, hdr_size=0x200, known_funcs=None,
-                 reloc_words=None, load_seg=0):
+                 reloc_words=None, load_seg=0, computed_ret=False):
         self.output = []
         self.indent = 1
         self.labels_needed = set()
@@ -220,6 +220,11 @@ class Lifter:
         # INT numbers lowered to int_handler() (through the vector table)
         # instead of the direct dos_int21/bios_int10/bios_int16/mouse_int33
         self.vectored_ints = set()
+        # A near `ret` whose popped IP is not the 0xFFFF call sentinel is a
+        # computed jump (`push continuation; ...; ret`), dispatched in this
+        # function's code segment instead of returning to the C caller.
+        # Opt-in: output unchanged when off.
+        self.computed_ret = computed_ret
 
     def _emit(self, code: str, comment: str = ''):
         """Emit a line of C code with optional comment."""
@@ -1047,8 +1052,19 @@ class Lifter:
                 self._emit(f'/* UNHANDLED: {orig} */', orig)
 
         elif m == 'ret':
-            # Simulate NEAR RET: pop 2-byte return IP + optional extra bytes
-            if op1:
+            # Simulate NEAR RET: pop 2-byte return IP + optional extra bytes.
+            # With computed_ret, a popped IP other than the lifted call's
+            # sentinel (0xFFFF, or the 0 some hand-written call sites push) is
+            # a computed jump within this code segment: `push continuation;
+            # ...; ret` hands control to the pushed offset. The stack is
+            # adjusted exactly as a real RET would leave it before dispatch.
+            if self.computed_ret:
+                extra = op1.disp if op1 else 0
+                pop_extra = f' cpu->sp += 0x{extra:X};' if extra else ''
+                self._emit(f'{{ uint16_t _rt = pop16(cpu);{pop_extra} '
+                           f'if (_rt != 0xFFFF && _rt != 0) {{ recomp_dispatch(cpu, {_cseg()}, _rt); return; }} '
+                           f'return; }}', orig)
+            elif op1:
                 total = op1.disp + 2
                 self._emit(f'cpu->sp += 0x{total:X}; return;', orig)
             else:

@@ -6,6 +6,13 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `lift16`: `Lifter(computed_ret=True)`: a near `ret` whose popped IP is not the
+  lifted call's `0xFFFF` sentinel (or the `0` some hand-written call sites push)
+  is a computed jump (`push continuation; ...; ret`), dispatched in the
+  function's code segment (`SEG_xxxx` when `_CODE_SEG` is set, else `cpu->cs`);
+  `ret imm16` pops its argument bytes too. Opt-in, default off (output
+  unchanged). `tools/lift/test_lift16_computed_ret.py`. Found in SimEarth's
+  hand-written asm, which had a project-side post-pass for it.
 - win32hle dsound: `hle_audio_tap`, the mix as it goes out (16-bit stereo at the device's rate),
   whatever the driver: a test can hear what a headless run played. (#281, by [@cpressland](https://github.com/cpressland))
 - win32hle gdi: 24-bit DCs (a 24bpp DIB section) take `SetPixel`, `GetPixel` and `TextOutA`, three
