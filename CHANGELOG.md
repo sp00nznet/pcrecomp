@@ -41,6 +41,15 @@ versions follow [SemVer](https://semver.org/).
   header is `WAVERR_UNPREPARED` and `waveOutClose` on a queue not yet played `WAVERR_STILLPLAYING`
   (`waveOutReset` first), as on Windows. `waveout_selftest.c`.
   (#285, by [@CodaLilitari](https://github.com/CodaLilitari))
+- present: `PRESENT_KEY_F10` in `game_keys` leaves F10 to the game; Ctrl+Shift+F10 (and a right-click
+  on the bars) still opens the settings menu, on Windows and SDL. `menu_key` covers a game whose F10
+  is its menu, but not one that presses F10 in play: G-Nome's F1-F10 are in-combat orders (F10:
+  self-destruct / sabotage target, from its reference card). `present_selftest` checks it.
+  (#287, by [@rages4calm](https://github.com/rages4calm))
+- native32 dplay32: with `PCRECOMP_DPLOG`, three more lines for a "my friend can't find my game"
+  report: a search reaching the host (once per address, and whether it was answered), a connection
+  reaching it, and each address a joiner looks at (or cannot resolve).
+  (#287, by [@rages4calm](https://github.com/rages4calm))
 - native32: MCI `cdaudio` from the player's BIN/CUE (`native32_cdaudio`, `runtime/native32/mcicd32.c`
   with `runtime/cdda`). `mciSendCommandA` to the cdaudio device is answered from the CUE's track table
   (TMSF, MSF and milliseconds; status, play, stop, pause, resume) and the play is mixed into a waveOut
@@ -1112,6 +1121,16 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   focus is not on a push button, and IDOK only when it has none. Hellbender's New Game has the focus on
   a combo box and "Begin Mission" as the default, with an id of its own: Enter did nothing.
   (#284, by [@CodaLilitari](https://github.com/CodaLilitari))
+- native32: `PCRECOMP_MUTE` no longer changes the player's volume. `=1` set the program's session
+  level to 0 and `=0` set it to 100%, and Windows keeps that level per program (its slider in the
+  volume mixer), so a slider at 40% read 0% after a muted run and 100% after `=0`. Now `=1` sets only
+  the session's mute flag (the level as well only when the flag cannot be set) and `=0` clears it,
+  leaving the level as it is; a level of exactly 0 left by an older muted run goes back to 100%.
+  (#287, by [@rages4calm](https://github.com/rages4calm))
+- native32 dplay32: `PCRECOMP_DPLOG=0` turned the log on (any value did); now unset, empty or `0` is
+  off. The log goes to stderr, with the rest of native32's, instead of stdout: a host that collects
+  stderr into its log file got none of it, and stdout to a file is fully buffered, so a crash lost
+  the last lines. (#287, by [@rages4calm](https://github.com/rages4calm))
 - disasm32: a function's span for finding holes starts at its entry, not at a block below it that a
   tail jump reaches. Enemy Territory's `0x00405280` jumps back to `0x00403720`, and a handler it stores
   (`mov ecx, 0x403C00`) was dropped as a table inside the "body", leaving an unresolved indirect call. (#274)

@@ -69,7 +69,9 @@ int main(int argc, char** argv) {
 | Alt+F4 | close |
 
 They act on the first press, not on auto-repeat, and their releases are not passed on. A title can
-leave F9, F11 or F12 to its game (`game_keys`: Warcraft's F9). A game whose own menu key is F10
+leave F9, F10, F11 or F12 to its game (`game_keys`: Warcraft's F9; G-Nome's F9 and F10, which are two
+of its in-combat F1-F10 orders). With F10 the game's, Ctrl+Shift+F10 and a right-click on the bars open
+the settings menu. A game whose own menu key is F10
 (Warcraft II) names it in `menu_key`, and the settings menu offers it first. A title whose game has
 no use for the right button (GTA) sets `menu_anywhere`, so a right-click anywhere opens the menu.
 
