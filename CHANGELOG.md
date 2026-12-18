@@ -6,6 +6,8 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- win32hle dsound: `hle_audio_tap`, the mix as it goes out (16-bit stereo at the device's rate),
+  whatever the driver: a test can hear what a headless run played. (#281, by [@cpressland](https://github.com/cpressland))
 - win32hle gdi: 24-bit DCs (a 24bpp DIB section) take `SetPixel`, `GetPixel` and `TextOutA`, three
   bytes a pixel, blue first: W3D renders its fonts a glyph at a time that way. (#280, by [@cpressland](https://github.com/cpressland))
 - win32hle: `d3d8`, `d3d9` and `dinput8` are system modules, so a game that loads them by name

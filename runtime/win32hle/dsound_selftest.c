@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "win32hle.h"
+#include <SDL.h>
 #include "host.h"
 
 static int fails;
@@ -62,6 +63,14 @@ static void pos3d(const char *method, uint32_t obj, float x, float y, float z) {
 }
 static void set1(const char *method, uint32_t obj, uint32_t v) { uint32_t a[3] = { obj, v, 0 }; call(method, 3, a); }
 static uint32_t release(const char *method, uint32_t obj) { return call(method, 1, &obj); }
+/* hle_audio_tap: what the mixer sent out */
+static volatile long g_tapped, g_tapped_loud;
+static void tap(const int16_t *stereo, int frames, int rate) {
+    (void)rate;
+    g_tapped += frames;
+    for (int i = 0; i < 2 * frames; i++) if (stereo[i] > 1000 || stereo[i] < -1000) { g_tapped_loud++; break; }
+}
+
 static void gains(uint32_t obj, float *l, float *r) { *l = *r = -1.0f; ok("gains", hle_dsound_buffer_gains(obj, l, r)); }
 
 int main(void) {
@@ -144,6 +153,25 @@ int main(void) {
     gains(tc, &l, &r);
     ok("...and not the next one", near(l, 1) && near(r, 1));
     ok("3D interface Release frees both", release("IDirectSound3DBuffer::Release", t) == 0);
+
+    /* the tap hears a buffer play: a constant half-scale signal, looping */
+    {
+        hle_audio_tap = tap;
+        uint32_t pb = buffer(ds, 0);
+        uint32_t *p1 = (uint32_t *)hle_alloc(4), *n1 = (uint32_t *)hle_alloc(4);
+        uint32_t la[8] = { pb, 0, 4096, A(p1), A(n1), 0, 0, 0 };
+        ok("Lock", call("IDirectSoundBuffer::Lock", 8, la) == 0 && *p1 && *n1 == 4096);
+        int16_t *pcm = (int16_t *)hle_ptr(*p1);
+        for (int i = 0; i < 2048; i++) pcm[i] = 16000;
+        uint32_t ua[5] = { pb, *p1, *n1, 0, 0 };
+        call("IDirectSoundBuffer::Unlock", 5, ua);
+        uint32_t pa[4] = { pb, 0, 0, 1 };                   /* DSBPLAY_LOOPING */
+        ok("Play", call("IDirectSoundBuffer::Play", 4, pa) == 0);
+        for (int i = 0; i < 60 && !g_tapped_loud; i++) SDL_Delay(10);
+        ok("hle_audio_tap sees the mix", g_tapped > 0);
+        ok("...and the buffer in it", g_tapped_loud > 0);
+        hle_audio_tap = NULL;
+    }
 
     printf(fails ? "dsound_selftest: %d failed\n" : "dsound_selftest: ok\n", fails);
     return fails != 0;
