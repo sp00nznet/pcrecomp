@@ -1,10 +1,10 @@
 /*
  * winmm.c - win32hle WINMM: multimedia timers, joystick, waveOut audio, MCI;
  * no mixer and no recording device.
- * On libc for timing; audio is "accept and retire" (a silent device that
- * completes every buffer immediately, so a game's double-buffered mixer thread
- * keeps cycling without a real sound card); no joystick; MCI stubbed. Real SDL
- * audio can replace the waveOut path later without touching callers.
+ * On libc for timing; waveOut plays through dsound.c's host streams, each
+ * buffer given back as it has been played (by the clock with no audio at
+ * all, so a game's mixer thread keeps its pace without a sound card); no
+ * joystick; MCI stubbed.
  */
 #define _GNU_SOURCE
 #include <stdint.h>
@@ -102,31 +102,226 @@ static void m_joyGetDevCapsA(void)  { RET(JOYERR_UNPLUGGED, 3); }
 static void m_joyGetPos(void)       { RET(JOYERR_UNPLUGGED, 2); }
 static void m_joyGetPosEx(void)     { RET(JOYERR_UNPLUGGED, 2); }
 
-/* --- waveOut: a silent device that retires every buffer at once ---
- * waveOutOpen succeeds with a fake handle; waveOutWrite marks the WAVEHDR done
- * and not-in-queue, so a mixer that waits for buffers to drain keeps going. */
-static void m_waveOutOpen(void) {              /* (&hwo, devID, &fmt, cb, inst, flags) */
-    uint32_t ph = A32(0);
-    if (ph) MEM32(ph) = 0x5A5E0001u;           /* a nonzero HWAVEOUT */
-    RET(MMSYSERR_NOERROR, 6);
+/* --- waveOut: the wave device, on dsound.c's host streams ---
+ * A game that mixes its own sound streams it here: waveOutOpen takes its
+ * format, waveOutWrite a buffer of it at a time, and each buffer's header is
+ * given back (WHDR_DONE, and the WOM_DONE the open asked for: a function, a
+ * window's message or an event) once the device has played it. So the
+ * game's mixer is paced by the sound as it plays, as by a sound card: the
+ * buffers go to a host stream (hle_audio_stream_*: mixed with DirectSound's
+ * buffers, at the master level), and a thread per device retires each
+ * header when the stream has played past its end. With no audio at all the
+ * headers are retired by the clock, at the format's rate. */
+#define MAX_WAVEOUT   4
+#define MAX_WAVEHDR   64
+#define HWAVEOUT_BASE 0x5A5E0001u
+#define MMSYSERR_BADDEVICEID  2u
+#define MMSYSERR_ALLOCATED    4u
+#define MMSYSERR_INVALHANDLE  5u
+#define MMSYSERR_INVALPARAM   11u
+#define WAVERR_BADFORMAT      32u
+#define WAVERR_STILLPLAYING   33u
+#define WAVERR_UNPREPARED     34u
+#define WHDR_PREPARED         0x00000002u
+#define WOM_OPEN  0x3BBu
+#define WOM_CLOSE 0x3BCu
+#define WOM_DONE  0x3BDu
+typedef struct {
+    volatile int used, closing;
+    int stream;                                      /* dsound.c's, or -1: the clock */
+    uint32_t rate, channels, bits, block;            /* the format; block: a frame's bytes */
+    uint32_t cb, inst, cbtype;                       /* dwCallback, dwInstance and the CALLBACK_ kind */
+    uint32_t hdr[MAX_WAVEHDR], frames[MAX_WAVEHDR];  /* the WAVEHDRs not yet played, oldest first */
+    int n;
+    uint64_t pending, played;                        /* frames in those headers; frames given back so far */
+    double clock_frames;                             /* with no stream: what would still be playing, */
+    uint32_t clock_at;                               /* and as of when */
+    uint32_t volume;                                 /* waveOutSetVolume's: left low, right high */
+    pthread_t thread;
+} wout_t;
+static wout_t g_wout[MAX_WAVEOUT];
+static uint32_t g_wave_volume = 0xFFFFFFFFu;         /* the device's, for a handle not open */
+
+static wout_t *WOUT(uint32_t h) {
+    uint32_t i = h - HWAVEOUT_BASE;
+    return i < MAX_WAVEOUT && g_wout[i].used ? &g_wout[i] : NULL;
 }
-static void m_waveOutWrite(void) {             /* (hwo, lpWaveHdr, cbwh) */
+static uint32_t wout_handle(const wout_t *w) { return HWAVEOUT_BASE + (uint32_t)(w - g_wout); }
+static void wout_gain(wout_t *w) {
+    if (w->stream >= 0) hle_audio_stream_gain(w->stream, (float)((w->volume & 0xFFFFu) + (w->volume >> 16)) / 131070.0f);
+}
+/* Frames written and not yet played. */
+static uint64_t wout_queued(wout_t *w) {
+    if (w->stream >= 0) return (uint64_t)hle_audio_stream_queued(w->stream);
+    uint32_t now = hle_ticks_ms();
+    w->clock_frames -= (double)(now - w->clock_at) * w->rate / 1000.0;
+    if (w->clock_frames < 0) w->clock_frames = 0;
+    w->clock_at = now;
+    return (uint64_t)w->clock_frames;
+}
+static void wout_notify(wout_t *w, uint32_t msg, uint32_t hdr) {
+    switch (w->cbtype) {
+    case 0x00030000u: {                              /* CALLBACK_FUNCTION: (hwo, msg, instance, header, 0) */
+        uint32_t a[5] = { wout_handle(w), msg, w->inst, hdr, 0 };
+        hle_call_guest(w->cb, 5, a);
+        break;
+    }
+    case 0x00010000u: hle_post_message(w->cb, msg, wout_handle(w), hdr); break;   /* CALLBACK_WINDOW: MM_WOM_* */
+    case 0x00050000u: hle_set_event(w->cb); break;                                 /* CALLBACK_EVENT */
+    }
+}
+/* Give back the headers the device has played through, or all of them (a
+ * reset). The caller has the machine. */
+static void wout_retire(wout_t *w, int all) {
+    uint64_t q = all ? 0 : wout_queued(w);
+    while (w->n && (all || q + w->frames[0] <= w->pending)) {
+        uint32_t hdr = w->hdr[0];
+        w->pending -= w->frames[0], w->played += w->frames[0];
+        w->n--;
+        memmove(w->hdr, w->hdr + 1, (size_t)w->n * sizeof w->hdr[0]);
+        memmove(w->frames, w->frames + 1, (size_t)w->n * sizeof w->frames[0]);
+        MEM32(hdr + 16) = (MEM32(hdr + 16) | WHDR_DONE) & ~WHDR_INQUEUE;
+        wout_notify(w, WOM_DONE, hdr);               /* may write the next buffer */
+    }
+}
+static void *wout_pump(void *arg) {
+    wout_t *w = (wout_t *)arg;
+    while (!w->closing) {
+        usleep(4000);
+        mach_enter();
+        if (!w->closing) wout_retire(w, 0);
+        mach_leave();
+    }
+    return NULL;
+}
+static void m_waveOutOpen(void) {              /* (&hwo, devID, &WAVEFORMATEX, callback, instance, flags) */
+    uint32_t ph = A32(0), f = A32(2), cb = A32(3), inst = A32(4), fl = A32(5);
+    if (!f) RET(MMSYSERR_INVALPARAM, 6);
+    uint32_t tag = MEM16(f), ch = MEM16(f + 2), rate = MEM32(f + 4), bits = MEM16(f + 14);
+    if (tag != 1 || (ch != 1 && ch != 2) || (bits != 8 && bits != 16) || !rate) RET(WAVERR_BADFORMAT, 6);   /* PCM only */
+    if (fl & 1u) RET(MMSYSERR_NOERROR, 6);     /* WAVE_FORMAT_QUERY: it could be opened */
+    for (int i = 0; i < MAX_WAVEOUT; i++) {
+        wout_t *w = &g_wout[i];
+        if (w->used) continue;
+        memset(w, 0, sizeof *w);
+        w->rate = rate, w->channels = ch, w->bits = bits, w->block = ch * bits / 8;
+        w->cb = cb, w->inst = inst, w->cbtype = fl & 0x00070000u;
+        w->volume = g_wave_volume, w->clock_at = hle_ticks_ms();
+        w->stream = hle_audio_stream_open((int)rate, (int)ch);
+        wout_gain(w);
+        w->used = 1;
+        if (pthread_create(&w->thread, NULL, wout_pump, w) != 0) {
+            if (w->stream >= 0) hle_audio_stream_close(w->stream);
+            w->used = 0;
+            RET(MMSYSERR_ERROR, 6);
+        }
+        if (ph) MEM32(ph) = wout_handle(w);
+        wout_notify(w, WOM_OPEN, 0);
+        RET(MMSYSERR_NOERROR, 6);
+    }
+    RET(MMSYSERR_ALLOCATED, 6);
+}
+static void m_waveOutWrite(void) {             /* (hwo, &WAVEHDR, size) */
+    wout_t *w = WOUT(A32(0));
     uint32_t wh = A32(1);
-    if (wh) { MEM32(wh + 16) = (MEM32(wh + 16) | WHDR_DONE) & ~WHDR_INQUEUE; }
+    if (!w) RET(MMSYSERR_INVALHANDLE, 3);
+    if (!wh) RET(MMSYSERR_INVALPARAM, 3);
+    if (!(MEM32(wh + 16) & WHDR_PREPARED)) RET(WAVERR_UNPREPARED, 3);
+    uint32_t data = MEM32(wh), frames = data ? MEM32(wh + 4) / w->block : 0;
+    if (w->n == MAX_WAVEHDR) wout_retire(w, 1);          /* more than a device queues: the ones before are done */
+    MEM32(wh + 16) = (MEM32(wh + 16) | WHDR_INQUEUE) & ~WHDR_DONE;
+    for (uint32_t at = 0; w->stream >= 0 && at < frames; ) {
+        int16_t pcm[2 * 1024];
+        uint32_t n = frames - at < 1024 ? frames - at : 1024;
+        for (uint32_t k = 0; k < n * w->channels; k++)
+            pcm[k] = w->bits == 16 ? (int16_t)MEM16(data + 2 * (at * w->channels + k))
+                                   : (int16_t)(((int)MEM8(data + at * w->channels + k) - 128) << 8);
+        hle_audio_stream_push(w->stream, pcm, (int)n);
+        at += n;
+    }
+    if (w->stream < 0) (void)wout_queued(w), w->clock_frames += frames;
+    w->hdr[w->n] = wh, w->frames[w->n] = frames, w->n++, w->pending += frames;
     RET(MMSYSERR_NOERROR, 3);
 }
-static void m_waveOutPrepareHeader(void)   { uint32_t wh=A32(1); if(wh) MEM32(wh+16)|=0x00000002u/*WHDR_PREPARED*/; RET(MMSYSERR_NOERROR, 3); }
-static void m_waveOutUnprepareHeader(void) { uint32_t wh=A32(1); if(wh) MEM32(wh+16)&=~0x00000002u; RET(MMSYSERR_NOERROR, 3); }
-static void m_waveOutReset(void)       { RET(MMSYSERR_NOERROR, 1); }
-static void m_waveOutClose(void)       { RET(MMSYSERR_NOERROR, 1); }
-static void m_waveOutGetNumDevs(void)  { RET(1, 0); }          /* one (silent) device */
-static void m_waveOutGetDevCapsA(void) { RET(MMSYSERR_NOERROR, 3); }
+static void m_waveOutPrepareHeader(void)   { uint32_t wh = A32(1); if (wh) MEM32(wh + 16) |= WHDR_PREPARED; RET(MMSYSERR_NOERROR, 3); }
+static void m_waveOutUnprepareHeader(void) {
+    uint32_t wh = A32(1);
+    if (wh && (MEM32(wh + 16) & WHDR_INQUEUE)) RET(WAVERR_STILLPLAYING, 3);
+    if (wh) MEM32(wh + 16) &= ~WHDR_PREPARED;
+    RET(MMSYSERR_NOERROR, 3);
+}
+/* waveOutReset: what is playing stops, and every header comes back at once. */
+static void m_waveOutReset(void) {
+    wout_t *w = WOUT(A32(0));
+    if (!w) RET(MMSYSERR_INVALHANDLE, 1);
+    if (w->stream >= 0) {                                /* a stream is emptied by opening it again */
+        hle_audio_stream_close(w->stream);
+        w->stream = hle_audio_stream_open((int)w->rate, (int)w->channels);
+        wout_gain(w);
+    }
+    w->clock_frames = 0;
+    wout_retire(w, 1);
+    RET(MMSYSERR_NOERROR, 1);
+}
+static void m_waveOutClose(void) {
+    wout_t *w = WOUT(A32(0));
+    if (!w) RET(MMSYSERR_INVALHANDLE, 1);
+    if (w->n) RET(WAVERR_STILLPLAYING, 1);               /* as Windows: waveOutReset first */
+    w->closing = 1;
+    hle_block_begin();                                   /* its thread may be waiting for the machine */
+    pthread_join(w->thread, NULL);
+    hle_block_end();
+    if (w->stream >= 0) hle_audio_stream_close(w->stream);
+    wout_notify(w, WOM_CLOSE, 0);
+    w->used = 0;
+    RET(MMSYSERR_NOERROR, 1);
+}
+/* waveOutGetPosition(hwo, &MMTIME, size): how much has been played, in the
+ * unit asked for (TIME_MS 1, TIME_SAMPLES 2, TIME_BYTES 4; else bytes). */
+static void m_waveOutGetPosition(void) {
+    wout_t *w = WOUT(A32(0));
+    uint32_t mt = A32(1);
+    if (!w) RET(MMSYSERR_INVALHANDLE, 3);
+    if (!mt || A32(2) < 8) RET(MMSYSERR_INVALPARAM, 3);
+    uint64_t q = wout_queued(w), at = w->played + (w->pending > q ? w->pending - q : 0);
+    switch (MEM32(mt)) {
+    case 1: MEM32(mt + 4) = (uint32_t)(at * 1000u / w->rate); break;
+    case 2: MEM32(mt + 4) = (uint32_t)at; break;
+    default: MEM32(mt) = 4, MEM32(mt + 4) = (uint32_t)(at * w->block); break;
+    }
+    RET(MMSYSERR_NOERROR, 3);
+}
+static void m_waveOutGetNumDevs(void)  { RET(1, 0); }
+/* waveOutGetDevCapsA(id, &WAVEOUTCAPSA, size): the one device, or the wave
+ * mapper: every PCM format, stereo, a volume for each side. */
+static void m_waveOutGetDevCapsA(void) {
+    uint32_t id = A32(0), size = A32(2);
+    uint8_t caps[52];
+    if (id != 0 && id != 0xFFFFFFFFu && !WOUT(id)) RET(MMSYSERR_BADDEVICEID, 3);
+    if (!A32(1)) RET(MMSYSERR_INVALPARAM, 3);
+    memset(caps, 0, sizeof caps);
+    caps[0] = 1;                                         /* wMid: MM_MICROSOFT */
+    caps[5] = 4;                                         /* vDriverVersion 4.0 */
+    strcpy((char *)caps + 8, "win32hle wave out");       /* szPname[32] */
+    caps[40] = 0xFF, caps[41] = 0x0F;                    /* dwFormats: 11, 22 and 44 kHz, 8 and 16 bit, mono and stereo */
+    caps[44] = 2;                                        /* wChannels */
+    caps[48] = 0x0C;                                     /* dwSupport: WAVECAPS_VOLUME | WAVECAPS_LRVOLUME */
+    memcpy(APTR(1), caps, size < sizeof caps ? size : sizeof caps);
+    RET(MMSYSERR_NOERROR, 3);
+}
 
-/* The device's own volume, the id behind a handle: the one device, at full
- * volume (a caller's level is its own business: dsound.c mixes at the level
- * a buffer asks for). */
-static void m_waveOutSetVolume(void)  { RET(MMSYSERR_NOERROR, 2); }
-static void m_waveOutGetVolume(void)  { if (A32(1)) MEM32(A32(1)) = 0xFFFFFFFFu; RET(MMSYSERR_NOERROR, 2); }
+/* The volume: a device's own while it is open (the stream's gain, the two
+ * sides' mean), else the next one's. The id behind a handle: the one device. */
+static void m_waveOutSetVolume(void) {
+    wout_t *w = WOUT(A32(0));
+    if (w) w->volume = A32(1), wout_gain(w); else g_wave_volume = A32(1);
+    RET(MMSYSERR_NOERROR, 2);
+}
+static void m_waveOutGetVolume(void) {
+    wout_t *w = WOUT(A32(0));
+    if (A32(1)) MEM32(A32(1)) = w ? w->volume : g_wave_volume;
+    RET(MMSYSERR_NOERROR, 2);
+}
 static void m_waveOutGetID(void)      { if (A32(1)) MEM32(A32(1)) = 0; RET(MMSYSERR_NOERROR, 2); }
 
 /* --- no mixer, no recording device ---
@@ -134,8 +329,6 @@ static void m_waveOutGetID(void)      { if (A32(1)) MEM32(A32(1)) = 0; RET(MMSYS
  * 0 refused as a bad id, and anything given a handle told it is not one. A
  * program that sets its card's levels through the mixer, or enumerates
  * inputs for a record page, carries on without them. */
-#define MMSYSERR_BADDEVICEID  2u
-#define MMSYSERR_INVALHANDLE  5u
 static void m_none0(void)       { RET(0, 0); }                        /* mixerGetNumDevs, waveInGetNumDevs */
 static void m_mixerOpen(void)   { if (A32(0)) MEM32(A32(0)) = 0; RET(MMSYSERR_BADDEVICEID, 5); }
 static void m_waveInOpen(void)  { if (A32(0)) MEM32(A32(0)) = 0; RET(MMSYSERR_BADDEVICEID, 6); }
@@ -307,6 +500,7 @@ const win32hle_shim win32hle_winmm[] = {
     { "waveOutSetVolume",       m_waveOutSetVolume },
     { "waveOutGetVolume",       m_waveOutGetVolume },
     { "waveOutGetID",           m_waveOutGetID },
+    { "waveOutGetPosition",     m_waveOutGetPosition },
     { "mixerGetNumDevs",        m_none0 },
     { "mixerOpen",              m_mixerOpen },
     { "mixerClose",             m_badhandle1 },
