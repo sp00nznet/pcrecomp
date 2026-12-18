@@ -252,6 +252,12 @@ int  hle_host_path(const char *guest, char *out, size_t n);
 /* A mod's folder over the game's: reads look in overlay first, writes go
  * there, directory listings show both (hle_path.c). NULL turns it off. */
 void hle_set_overlay(const char *base, const char *overlay);
+/* The executable's static TLS (IMAGE_TLS_DIRECTORY: AddressOfIndex,
+ * StartAddressOfRawData, EndAddressOfRawData, SizeOfZeroFill): from then on
+ * every thread's TIB has fs:[0x2C] pointing at its own copy, in slot 0.
+ * Call it once, after mapping the module and before starting threads. TLS
+ * callbacks are the caller's to run. */
+void hle_set_static_tls(uint32_t index_va, uint32_t start, uint32_t end, uint32_t zero_fill);
 int  hle_overlay_of(const char *host, char *out, size_t n);       /* -1: not under base; else whether it exists there */
 int  hle_host_path_for_write(const char *guest, char *out, size_t n, int keep);
 int  hle_host_path_base(const char *guest, char *out, size_t n);  /* ignoring the overlay */

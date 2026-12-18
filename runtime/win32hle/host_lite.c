@@ -172,6 +172,23 @@ static void regs_load(const regs_t *r) {
  * never lands on a chain the host walks. */
 #define GUEST_STACK (4u << 20)
 
+/* Static TLS (__declspec(thread)): a module's IMAGE_TLS_DIRECTORY, as the
+ * host gives it with hle_set_static_tls. Each thread's TIB gets an array at
+ * fs:[0x2C] whose one slot (index 0) is that thread's own copy of the
+ * template, as Windows' loader builds it for the executable. */
+static uint32_t g_tls_index, g_tls_start, g_tls_len, g_tls_zero;
+
+static void tls_attach(uint32_t tib) {
+    if (!g_tls_index) return;
+    uint32_t size = g_tls_len + g_tls_zero;
+    uint8_t *block = (uint8_t *)hle_alloc(size ? size : 4);
+    uint32_t *slots = (uint32_t *)hle_alloc(16);
+    if (!block || !slots) hle_fatal("no guest memory for a thread's static TLS");
+    if (g_tls_len) memcpy(block, hle_ptr(g_tls_start), g_tls_len);
+    slots[0] = hle_va(block);
+    MEM32(tib + 0x2C) = hle_va(slots);       /* ThreadLocalStoragePointer */
+}
+
 static uint32_t make_tib(uint32_t lo, uint32_t hi) {
     uint32_t *t = (uint32_t *)hle_alloc(0x1000);
     if (!t) hle_fatal("no guest memory for a thread block");
@@ -179,11 +196,21 @@ static uint32_t make_tib(uint32_t lo, uint32_t hi) {
     t[1]        = hi;                          /* StackBase                   */
     t[2]        = lo;                          /* StackLimit                  */
     t[0x18/4]   = hle_va(t);                   /* Self (fs:[0x18])            */
+    tls_attach(hle_va(t));
     return hle_va(t);
 }
 
 typedef struct { regs_t r; int depth, inited; } mstate;
 static __thread mstate g_ms;
+
+void hle_set_static_tls(uint32_t index_va, uint32_t start, uint32_t end, uint32_t zero_fill) {
+    g_tls_index = index_va, g_tls_start = start, g_tls_len = end > start ? end - start : 0, g_tls_zero = zero_fill;
+    MEM32(index_va) = 0;                       /* the executable's slot */
+    if (g_ms.inited) {                         /* this thread already has its TIB */
+        uint32_t tib = g_ms.depth ? g_fs_base : g_ms.r.fs;
+        tls_attach(tib);
+    }
+}
 
 void mach_enter(void) {
     if (g_ms.depth++ == 0) {
@@ -197,6 +224,8 @@ void mach_enter(void) {
         }
         mach_take();
         regs_load(&g_ms.r);
+        if (g_tls_index && !MEM32(g_fs_base + 0x2C))   /* a thread made before TLS was set */
+            tls_attach(g_fs_base);
     }
 }
 void mach_leave(void) {

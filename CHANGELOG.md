@@ -6,6 +6,10 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- win32hle: static TLS. `hle_set_static_tls` takes the executable's `IMAGE_TLS_DIRECTORY`, and every
+  thread's TIB gets `fs:[0x2C]` pointing at its own copy of the template, in slot 0, as Windows' loader
+  builds it; a thread made before TLS was set gets its copy when it next enters. `tls_selftest.c`.
+  (#275, by [@cpressland](https://github.com/cpressland))
 - native32: MCI `cdaudio` from the player's BIN/CUE (`native32_cdaudio`, `runtime/native32/mcicd32.c`
   with `runtime/cdda`). `mciSendCommandA` to the cdaudio device is answered from the CUE's track table
   (TMSF, MSF and milliseconds; status, play, stop, pause, resume) and the play is mixed into a waveOut
