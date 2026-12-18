@@ -79,6 +79,16 @@ own types and are `IDirectInputDevice8A`, so Jurassic Park: Operation Genesis's
 pointer moves again. And lift/eh32 knows MSVC 6's `_EH_prolog` frames, found in
 C&C Renegade's `Game.exe`, where a catching frame had no landing pad.
 
+**What Star Trek: Legacy and C&C Renegade need of win32hle** (#275-#282): static
+TLS in every thread's TIB; guest C++ exceptions (`eh32.c`, native32's scheme on
+guest memory), caught by type through the guest's own frames and landed in the
+catching function; `hle_screen_flip`, so a host's own Direct3D renderer is paced
+as a flip instead of drawing 400 frames a second; `d3d8`, `d3d9` and `dinput8`
+as system modules for a game that loads them by name; `SetThreadName`'s
+exception let through; 24-bit DCs that draw and take text; `hle_audio_tap`,
+to hear what a headless run played; and a saves folder only the mod overlay
+has, listed. Found and proved with stl-recomp and cncr-recomp on macOS and Linux.
+
 ### Haukur Rósinkranz ([@hauxir](https://github.com/hauxir))
 **win32hle in the browser** (#148): an Emscripten/WebAssembly host for the
 win32hle layer, so a lifted game runs in a web page. The guest image sits in
@@ -196,3 +206,21 @@ G-Nome asks for it before it builds the address it connects with, and without
 an answer hosting and joining never got past the provider list; with it, copies
 of the game host, join and play a match, weapon fire and all. Found and proved
 with g-nome-recomp.
+
+**Shipping G-Nome** (#287): `PCRECOMP_MUTE` sets the session's mute flag and no
+longer the player's volume level, which Windows keeps per program (a muted test
+run left the game at 0%, and `=0` at 100%); `PRESENT_KEY_F10` leaves F10 to a
+game that uses it in play, with Ctrl+Shift+F10 the settings menu; and
+`PCRECOMP_DPLOG` off at `0`, logging to stderr, with who searched and connected
+for a "my friend can't find my game" report.
+
+### CodaLilitari ([@CodaLilitari](https://github.com/CodaLilitari))
+**Hellbender off Windows** (#283, #284, #285): win32hle's waveOut plays, on
+dsound.c's host streams, each buffer given back as it has been played, so a
+game that mixes its own sound (Hellbender, Fury3) is heard and paced off
+Windows, with `waveout_selftest.c`; MFC's MDI child gets its
+`MDICREATESTRUCT` and so its view, the desktop window has the screen's
+rectangle, and Enter presses a dialog's default button, with the calls
+Hellbender's start makes; and `build_selftests.sh` on Ubuntu 24.04's pkgconf,
+which answers depth 1 with nothing. Found and proved with Hellbender on Linux,
+from the title through 22 missions.
