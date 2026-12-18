@@ -82,6 +82,36 @@ static void guest(void) {
     eax = 0;
 }
 
+/* FindFirstFileA / FindNextFileA over a pattern: how many names, and the first. */
+static uint32_t V_FindFirst, V_FindNext, V_FindClose, g_pattern, g_find;
+static int g_found;
+static char g_first[260];
+static void find_guest(void) {
+    GUEST_PROLOGUE(ENTRY_VA);
+    g_found = 0, g_first[0] = 0;
+    PUSH32(esp, g_find); PUSH32(esp, g_pattern);
+    RECOMP_ICALL(V_FindFirst);
+    uint32_t h = eax;
+    if (h != 0xFFFFFFFFu) {
+        snprintf(g_first, sizeof g_first, "%s", (const char *)hle_ptr(g_find + 44));
+        for (;;) {
+            g_found++;
+            PUSH32(esp, g_find); PUSH32(esp, h);
+            RECOMP_ICALL(V_FindNext);
+            if (!eax) break;
+        }
+        PUSH32(esp, h); RECOMP_ICALL(V_FindClose);
+    }
+    eax = 0;
+}
+static int find_count(const char *pattern) {
+    strcpy((char *)hle_ptr(g_pattern), pattern);
+    mach_enter();
+    find_guest();
+    mach_leave();
+    return g_found;
+}
+
 const recomp_dispatch_entry_t recomp_dispatch_table[] = { { ENTRY_VA, guest } };
 const uint32_t recomp_dispatch_count = 1;
 
@@ -103,6 +133,8 @@ int main(void) {
     V_GFree    = hle_resolve("GlobalFree");
     V_WriteIni = hle_resolve("WritePrivateProfileStringA");
     V_GetIni   = hle_resolve("GetPrivateProfileStringA");
+    V_FindFirst = hle_resolve("FindFirstFileA"), V_FindNext = hle_resolve("FindNextFileA"), V_FindClose = hle_resolve("FindClose");
+    g_pattern = hle_va(hle_alloc(260)), g_find = hle_va(hle_alloc(320));
     ok("all kernel32_ext shims resolve",
        V_Create && V_Read && V_Write && V_Close && V_GAlloc && V_GLock && V_GFree && V_WriteIni && V_GetIni);
 
@@ -142,6 +174,12 @@ int main(void) {
            strstr(p, "/mod/maps/a.map"));
         if (f) fclose(f);
         ok("overlay: the game's files untouched", access("/tmp/hleov/game/saves", F_OK) != 0);
+        /* A folder only the overlay has (saves the game wrote) is listed,
+         * and one both have lists a name in each once. */
+        f = fopen("/tmp/hleov/mod/saves/one.sav", "w"); fputs("sav", f); fclose(f);
+        ok("overlay: a folder only the mod has is listed",
+           find_count("C:\\saves\\*.sav") == 1 && !strcmp(g_first, "one.sav"));
+        ok("overlay: a name in both folders listed once", find_count("C:\\maps\\*.map") == 1);
         snprintf(want, sizeof want, "%s/game", root);
         ok("overlay: a directory stays the game's (the cwd)", hle_host_path("C:\\", p, sizeof p) && !strcmp(p, want));
         chdir("/tmp/hleov/game");

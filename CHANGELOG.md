@@ -1076,6 +1076,8 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- win32hle kernel32: `FindFirstFileA` lists a folder only the overlay has (a saves folder the mod
+  wrote), and a name in both folders once. (#282, by [@cpressland](https://github.com/cpressland))
 - win32hle kernel32: `RaiseException(0x406D1388)`, MSVC's SetThreadName for a debugger, returns
   instead of ending the run. (#279, by [@cpressland](https://github.com/cpressland))
 - disasm32: a function's span for finding holes starts at its entry, not at a block below it that a
