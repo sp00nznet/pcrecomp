@@ -1100,6 +1100,14 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- disasm32: the data scan skips the PE's own tables (the resource directory, the base relocations, the
+  imports' descriptors, lookup and address tables and names), which hold RVAs that read as code
+  addresses in a large image; and where the image keeps relocations, and they name at least 80% of
+  what the scan found, it keeps only the targets a relocated dword names, dropping floats and fragments
+  that read as pointers. Hellbender's retail exe: 9,368 -> 9,042 functions, none of those gone named by
+  a relocated dword outside dead code, and the live `0x00403EF0` whole (1,159 bytes, not cut at 383 by a
+  fake start at `0x0040406F`). `test_loader_tables.py`.
+  (#286, reported by [@CodaLilitari](https://github.com/CodaLilitari))
 - native32: the in-place call (a `std::function` passed by value) is taken only for a word pointing
   exactly 0x24 back at a non-pointer, as a `std::function` does (`inplace32.c`, with a selftest), and
   never past the guest stack's end. Any word in the 24 slots pointing into them used to count, and a

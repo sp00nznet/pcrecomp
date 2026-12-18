@@ -746,6 +746,79 @@ class Disassembler:
 
         return targets
 
+    def _data_dir(self, i: int):
+        """(rva, size) of PE data directory i, or (0, 0): none, or no PE32 header."""
+        d = self.pe_data
+        opt = int.from_bytes(d[0x3C:0x40], 'little') + 24
+        if len(d) < opt + 96 or d[opt:opt + 2] != b'\x0b\x01' or i >= int.from_bytes(d[opt + 92:opt + 96], 'little'):
+            return 0, 0
+        e = opt + 96 + 8 * i
+        return int.from_bytes(d[e:e + 4], 'little'), int.from_bytes(d[e + 4:e + 8], 'little')
+
+    def relocated_values(self) -> set:
+        """The value of every dword the base relocations name (HIGHLOW): every
+        absolute address the linker wrote into the image, so every real
+        pointer in its data. Empty with no relocation directory."""
+        rva, size = self._data_dir(5)
+        vals, at, end = set(), self.image_base + rva, self.image_base + rva + size
+        while rva and at + 8 <= end:
+            hdr = self.read_bytes(at, 8)
+            if not hdr or len(hdr) < 8:
+                break
+            page, n = int.from_bytes(hdr[:4], 'little'), int.from_bytes(hdr[4:], 'little')
+            if n < 8:
+                break
+            ents = self.read_bytes(at + 8, n - 8) or b''
+            for k in range(0, len(ents) - 1, 2):
+                e = int.from_bytes(ents[k:k + 2], 'little')
+                if e >> 12 == 3:
+                    v = self.read_bytes(self.image_base + page + (e & 0xFFF), 4)
+                    if v and len(v) == 4:
+                        vals.add(int.from_bytes(v, 'little'))
+            at += n
+        return vals
+
+    def loader_tables(self) -> list:
+        """(va, end) of the PE's own tables, which hold RVAs and names, never a
+        code pointer: the resource directory, the base relocations, and the
+        imports (descriptors, lookup and address tables, hint/names, DLL names).
+        An RVA read as a VA lands in the code range of any image based at
+        0x400000 with a large .text: Hellbender's USER32 lookup entry for
+        OemToCharA (0x0087961C) and a dialog's OffsetToData, 242 invented
+        function starts between them (#286)."""
+        out, dir_, ib = [], self._data_dir, self.image_base
+        try:
+            for i in (2, 5):                                   # resources, relocations
+                rva, size = dir_(i)
+                if rva and size:
+                    out.append((ib + rva, ib + rva + size))
+            rva, size = dir_(1)
+            def u32(va):
+                b = self.read_bytes(va, 4)
+                return int.from_bytes(b, 'little') if b and len(b) == 4 else 0
+            def cstr_end(va):
+                b = self.read_bytes(va, 512) or b''
+                n = b.find(b'\0')
+                return va + (n + 1 if n >= 0 else len(b))
+            at = ib + rva if rva else 0
+            while at and u32(at + 12):
+                out.append((at, at + 20))
+                name = ib + u32(at + 12)
+                out.append((name, cstr_end(name)))
+                for thunks in {u32(at), u32(at + 16)} - {0}:
+                    t = ib + thunks
+                    while (v := u32(t)) != 0:
+                        if not v & 0x80000000:
+                            out.append((ib + v, cstr_end(ib + v + 2)))
+                        t += 4
+                    out.append((ib + thunks, t + 4))
+                at += 20
+            if at:
+                out.append((at, at + 20))                      # the terminator
+        except (IndexError, ValueError):
+            pass
+        return out
+
     def find_data_code_pointers(self, code_start: int, code_end: int,
                                 covered: set, queued: set,
                                 interior: bytearray = None) -> set:
@@ -796,12 +869,20 @@ class Disassembler:
                     o = m.end()
                     if o + 4 <= len(cd):
                         loads.add(int.from_bytes(cd[o:o + 4], 'little'))
+        tables = self.loader_tables()
         for s in self.sections:
             base = self.image_base + s.virtual_address
             data = self.read_bytes(base, s.raw_size)
             if not data:
                 continue
+            skip = bytearray(len(data))
+            for lo, hi in tables:
+                lo, hi = max(lo - base, 0), min(hi - base, len(data))
+                if lo < hi:
+                    skip[lo:hi] = b'\1' * (hi - lo)
             for off in range(len(data) - 3):
+                if skip[off]:
+                    continue
                 va = int.from_bytes(data[off:off + 4], 'little')
                 if not (code_start <= va < code_end):
                     continue
@@ -905,6 +986,23 @@ class Disassembler:
             print(f"[*] Data scan: probed {probed} pointer targets, "
                   f"rejected {rejected} that do not decode as code "
                   f"and {mid} that land inside an instruction")
+        # Where the image keeps its relocations, a real pointer is a relocated
+        # dword: the rest are floats and fragments that read as code
+        # addresses (Hellbender: the end of 4294967296.0 and the start of
+        # 1179.648 make 0x0040926E; two unrelocated dwords in .data cut the
+        # live 0x00403EF0 short at 0x0040406F, #286). Only when the
+        # relocations name most of what the scan found: a packer's stub may
+        # keep a directory of its own few, and trusting that would drop every
+        # real pointer.
+        rel = self.relocated_values() if found else set()
+        kept = found & rel
+        if rel and len(kept) >= 0.8 * len(found):
+            if len(kept) < len(found):
+                print(f"[*] Data scan: dropped {len(found) - len(kept)} that no relocated dword names")
+            self.table_targets &= rel | (self.table_targets - found)
+            found = kept
+        elif rel:
+            print(f"[*] Data scan: the relocations name only {len(kept)} of {len(found)}: not used")
         return found
 
     def find_functions(self, code_start: int, code_end: int, iat_map: dict = None,
