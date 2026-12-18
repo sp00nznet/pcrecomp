@@ -1080,6 +1080,10 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   wrote), and a name in both folders once. (#282, by [@cpressland](https://github.com/cpressland))
 - win32hle kernel32: `RaiseException(0x406D1388)`, MSVC's SetThreadName for a debugger, returns
   instead of ending the run. (#279, by [@cpressland](https://github.com/cpressland))
+- win32hle: `build_selftests.sh` on Ubuntu 24.04. Its pkgconf 1.8.1 answers
+  `--maximum-traverse-depth=1` with nothing and no error, so the tests were linked without SDL2; an
+  answer without `-lSDL2` now falls back to the whole walk.
+  (#283, by [@CodaLilitari](https://github.com/CodaLilitari))
 - disasm32: a function's span for finding holes starts at its entry, not at a block below it that a
   tail jump reaches. Enemy Territory's `0x00405280` jumps back to `0x00403720`, and a handler it stores
   (`mov ecx, 0x403C00`) was dropped as a table inside the "body", leaving an unresolved indirect call. (#274)
