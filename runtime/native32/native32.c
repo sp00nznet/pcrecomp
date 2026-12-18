@@ -13,6 +13,7 @@
 #include "ntguest.h"
 #include "image_loader.h"
 #include "recomp_trace.h"
+#include "inplace32.c"   /* native_bridge's in-place call (#288) */
 
 static const char* export_name(HMODULE h, unsigned ord);
 
@@ -685,11 +686,19 @@ static void native_bridge(void) {
     }
     g_cur_import = native32_name(fn);
     if (!g_cur_import) g_cur_import = "(native)";
-    /* Told by its mark: an argument word pointing back into the argument
-     * block (see the in-place call below). */
-    int in_place_call = 0;
-    for (int k = 0; k < BRIDGE_SLOTS && !in_place_call; k++)
-        in_place_call = src[k] - (uint32_t)(uintptr_t)src < BRIDGE_SLOTS * 4u;
+    /* Told by its mark: a std::function among the arguments (inplace32.c,
+     * and the in-place call below), with IN_PLACE_ROOM of the guest stack
+     * free below it (#288: never past the stack's end). */
+    int in_place_call = native32_in_place_args(src, BRIDGE_SLOTS);
+    if (in_place_call) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery(src, &mbi, sizeof mbi) ||
+            g_esp - (uint32_t)(uintptr_t)mbi.AllocationBase < IN_PLACE_ROOM + 0x10000u) {
+            static int said;
+            if (!said++) fprintf(stderr, "[native32] no room on the guest stack for an in-place call from sub_%08X: copied\n", g_cur_func);
+            in_place_call = 0;
+        }
+    }
     if (in_place_call) g_esp -= IN_PLACE_ROOM;
     mach_leave();
     SetLastError(guest_error);
@@ -730,6 +739,7 @@ static void native_bridge(void) {
         tib->StackLimit = mbi.AllocationBase;
         tib->StackBase = (char*)mbi.BaseAddress + mbi.RegionSize;
         __asm {
+            fnstcw cw0           ; as below: the host's control word comes back
             fnstsw ax
             mov  sw0, ax
             mov  edx, src
@@ -752,6 +762,7 @@ static void native_bridge(void) {
             mov  r_eax, eax
             mov  r_edx, edx
             mov  after, ecx
+            fldcw cw0
             fxam
             fnstsw ax
             mov  sw1, ax

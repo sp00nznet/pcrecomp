@@ -1100,6 +1100,13 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- native32: the in-place call (a `std::function` passed by value) is taken only for a word pointing
+  exactly 0x24 back at a non-pointer, as a `std::function` does (`inplace32.c`, with a selftest), and
+  never past the guest stack's end. Any word in the 24 slots pointing into them used to count, and a
+  short call's spare slots are its caller's frame: nearly every call from a lifted window procedure
+  moved the guest stack 1 MB down, and four nested in a dialog's callbacks ran off it (Hellbender on
+  Windows 11: a fault, or silent writes below the stack). The in-place call also puts the host's x87
+  control word back, as the copied call does. (#288, reported by [@CodaLilitari](https://github.com/CodaLilitari))
 - win32hle kernel32: `FindFirstFileA` lists a folder only the overlay has (a saves folder the mod
   wrote), and a name in both folders once. (#282, by [@cpressland](https://github.com/cpressland))
 - win32hle kernel32: `RaiseException(0x406D1388)`, MSVC's SetThreadName for a debugger, returns
