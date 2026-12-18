@@ -26,6 +26,11 @@ versions follow [SemVer](https://semver.org/).
   thread's TIB gets `fs:[0x2C]` pointing at its own copy of the template, in slot 0, as Windows' loader
   builds it; a thread made before TLS was set gets its copy when it next enters. `tls_selftest.c`.
   (#275, by [@cpressland](https://github.com/cpressland))
+- win32hle, what Hellbender (MFC 4, MDI) asks on its way to a mission off Windows:
+  `SystemParametersInfoA` (`SPI_GETWORKAREA`: MFC's `CenterWindow` asks before every dialog),
+  `TranslateMDISysAccel` (nothing taken), `CharNextA`, `CharPrevA`, `CharToOemA`, `OemToCharA`,
+  `GetDIBColorTable` (the colours `SetDIBColorTable` keeps) and `mciSendCommandA` (no device, as
+  `mciSendStringA`). (#284, by [@CodaLilitari](https://github.com/CodaLilitari))
 - native32: MCI `cdaudio` from the player's BIN/CUE (`native32_cdaudio`, `runtime/native32/mcicd32.c`
   with `runtime/cdda`). `mciSendCommandA` to the cdaudio device is answered from the CUE's track table
   (TMSF, MSF and milliseconds; status, play, stop, pause, resume) and the play is mixed into a waveOut
@@ -1084,6 +1089,19 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   `--maximum-traverse-depth=1` with nothing and no error, so the tests were linked without SDL2; an
   answer without `-lSDL2` now falls back to the whole walk.
   (#283, by [@CodaLilitari](https://github.com/CodaLilitari))
+- win32hle user32: the MDI client hands the child it makes for `WM_MDICREATE` the `MDICREATESTRUCT`
+  itself as `lpCreateParams`, as Windows does, not that structure's `lParam`. MFC's
+  `CMDIChildWnd::OnCreate` reads its `CCreateContext` from the structure: Hellbender came up with a
+  frame and an MDI child and no view, and drew nothing.
+  (#284, by [@CodaLilitari](https://github.com/CodaLilitari))
+- win32hle user32: the desktop window (`GetDesktopWindow`) has a rectangle, the screen's, for
+  `GetWindowRect` and `GetClientRect`. They failed without writing one, and Hellbender, which centres
+  its frame in it, moved the frame to wherever the stack's old contents said.
+  (#284, by [@CodaLilitari](https://github.com/CodaLilitari))
+- win32hle user32: Enter in a dialog presses its default push button (`BS_DEFPUSHBUTTON`) when the
+  focus is not on a push button, and IDOK only when it has none. Hellbender's New Game has the focus on
+  a combo box and "Begin Mission" as the default, with an id of its own: Enter did nothing.
+  (#284, by [@CodaLilitari](https://github.com/CodaLilitari))
 - disasm32: a function's span for finding holes starts at its entry, not at a block below it that a
   tail jump reaches. Enemy Territory's `0x00405280` jumps back to `0x00403720`, and a handler it stores
   (`mov ecx, 0x403C00`) was dropped as a table inside the "body", leaving an unresolved indirect call. (#274)

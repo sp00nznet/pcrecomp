@@ -550,6 +550,16 @@ static void g_SetDIBColorTable(void) {
     for (uint32_t i = 0; i < n; i++) g->pal[start + i] = MEM32(q + 4 * i) & 0xFFFFFFu;
     RET(n, 4);
 }
+/* GetDIBColorTable(hdc, start, n, RGBQUAD[]): the same colours, read back. */
+static void g_GetDIBColorTable(void) {
+    dc_t *d = DC(A32(0));
+    gobj_t *g = d ? GOBJ(d->bmp) : NULL;
+    uint32_t start = A32(1), n = A32(2), q = A32(3);
+    if (!g || !g->pal || !q || start >= 256) RET(0, 4);
+    if (start + n > 256) n = 256 - start;
+    for (uint32_t i = 0; i < n; i++) MEM32(q + 4 * i) = g->pal[start + i] & 0xFFFFFFu;
+    RET(n, 4);
+}
 static void g_CreateCompatibleBitmap(void) {             /* (hdc, w, h) -> 32bpp bitmap */
     int w = (int)A32(1), h = (int)A32(2); if (w < 1) w = 1; if (h < 1) h = 1;
     RET(hle_gdi_make_bitmap(w, h, 32, (uint8_t *)calloc((size_t)w * h, 4), 1), 3);
@@ -898,7 +908,7 @@ const win32hle_shim win32hle_gdidc[] = {
     { "MoveToEx", g_MoveToEx }, { "LineTo", g_LineTo }, { "BitBlt", g_BitBlt }, { "StretchBlt", g_StretchBlt },
     { "CreateFontA", g_CreateFontA }, { "CreateFontIndirectA", g_CreateFontIndirectA },
     { "DeleteObject", g_DeleteObject }, { "GetStockObject", g_GetStockObject }, { "SelectObject", g_SelectObject },
-    { "SetDIBColorTable", g_SetDIBColorTable },
+    { "SetDIBColorTable", g_SetDIBColorTable }, { "GetDIBColorTable", g_GetDIBColorTable },
     { "CreateScalableFontResourceA", g_CreateScalableFontResourceA }, { "AddFontResourceA", g_AddFontResourceA },
     { "RemoveFontResourceA", g_RemoveFontResourceA },
     { "CreateRectRgn", g_CreateRectRgn }, { "CreateRectRgnIndirect", g_CreateRectRgnIndirect },
