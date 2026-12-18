@@ -267,6 +267,27 @@ def v3_header_size(entry_bytes):
     return size
 
 
+def v3_code_section(sections, base, f, encrypted):
+    """The section the header names as code, checked against the OEP. A header
+    whose code step is off may leave the code fields zero (Outcast 1.1, flags
+    0x26): then the code section is the one holding the OEP."""
+    if encrypted or f['code_va'] != base:
+        code = next((s for s in sections if base + s.VirtualAddress == f['code_va']), None)
+        if code is None:
+            raise StubError('code VA 0x%08X is not the start of a section' % f['code_va'])
+    else:
+        code = next((s for s in sections
+                     if base + s.VirtualAddress <= f['oep'] < base + s.VirtualAddress + s.Misc_VirtualSize), None)
+        if code is None:
+            raise StubError('OEP 0x%08X is in no section' % f['oep'])
+        return code
+    if not f['code_va'] <= f['oep'] < f['code_va'] + code.Misc_VirtualSize:
+        raise StubError('OEP 0x%08X is outside the code section' % f['oep'])
+    if f['code_size'] > code.SizeOfRawData:
+        raise StubError('code size 0x%X is larger than the section on disk' % f['code_size'])
+    return code
+
+
 def unwrap_v3(raw, pe, entry_bytes):
     """(unwrapped file bytes, info dict) for the 3.x stub, or None if it is not one."""
     if not entry_bytes.startswith(V3_PROLOGUE):
@@ -288,17 +309,11 @@ def unwrap_v3(raw, pe, entry_bytes):
         raise StubError('3.x header image base 0x%08X is not the PE\'s' % word(lay['image_base']))
     f = {k: word(lay[k]) for k in ('flags', 'appid', 'code_size')}
     f['oep'], f['code_va'] = base + word(lay['oep']), base + word(lay['code_va'])
-    code = next((s for s in pe.sections if s.VirtualAddress == word(lay['code_va'])), None)
-    if code is None:
-        raise StubError('code VA 0x%08X is not the start of a section' % f['code_va'])
-    if not f['code_va'] <= f['oep'] < f['code_va'] + code.Misc_VirtualSize:
-        raise StubError('OEP 0x%08X is outside the code section' % f['oep'])
-    if f['code_size'] > code.SizeOfRawData:
-        raise StubError('code size 0x%X is larger than the section on disk' % f['code_size'])
     # ponytail: the 0xF0 layout's flags are not decoded (no unencrypted file has
     # turned up; the padding check refuses one). The 0xD0 layout's code-step flag
     # was read from its steamdrm.dll.
     encrypted = not (lay['plain_flag'] and f['flags'] & lay['plain_flag'])
+    code = v3_code_section(pe.sections, base, f, encrypted)
     lo = code.PointerToRawData
     out = bytearray(raw)
     if encrypted:
@@ -484,6 +499,17 @@ def selftest():
         hdr[lay['aes_key']:lay['aes_key'] + 32], hdr[lay['aes_iv']:lay['aes_iv'] + 16] = key, enc_iv
         hdr[lay['first_block']:lay['first_block'] + 16] = ct[:16]
         assert v3_decrypt_code(bytes(hdr), ct[16:], len(code), lay) == code, hex(sig)
+    # A plain 0xD0 header with zeroed code fields (Outcast 1.1): the OEP's section.
+    from types import SimpleNamespace as NS
+    secs = [NS(VirtualAddress=0x1000, Misc_VirtualSize=0x97DB74, SizeOfRawData=0x97DC00),
+            NS(VirtualAddress=0x97F000, Misc_VirtualSize=0x197C58, SizeOfRawData=0x197E00)]
+    plain_f = dict(code_va=0x400000, code_size=0, oep=0x990E3F)
+    assert v3_code_section(secs, 0x400000, plain_f, False) is secs[0]
+    try:
+        v3_code_section(secs, 0x400000, plain_f, True)
+        raise AssertionError('accepted zero code fields for an encrypted header')
+    except StubError:
+        pass
     print('steamstub selftest: ok')
 
 
