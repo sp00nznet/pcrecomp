@@ -6,6 +6,12 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- win32hle: guest C++ exceptions (`eh32.c`, `win32hle_eh32`). `_CxxThrowException` (`hle_eh_throw`)
+  is dispatched from the guest's own `fs:[0]` chain and FuncInfo as `__CxxFrameHandler` would: catches
+  matched by decorated type name, unwind funclets run, the catch object bound, the catch funclet run
+  with the frame's `ebp`, then into the catching function's landing pad (`tools/lift/eh32.py`).
+  native32's scheme on guest memory (`hle_vm_readable`). Star Trek: Legacy and C&C Renegade throw.
+  `eh32_selftest.c`. (#276, by [@cpressland](https://github.com/cpressland))
 - win32hle: static TLS. `hle_set_static_tls` takes the executable's `IMAGE_TLS_DIRECTORY`, and every
   thread's TIB gets `fs:[0x2C]` pointing at its own copy of the template, in slot 0, as Windows' loader
   builds it; a thread made before TLS was set gets its copy when it next enters. `tls_selftest.c`.
