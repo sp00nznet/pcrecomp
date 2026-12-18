@@ -6,6 +6,10 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- win32hle: `hle_screen_flip`, for a host whose own renderer draws the game's frames into the window
+  surface (`hle_gdi_window_changed`, then flip): shown and paced as a DirectDraw flip, near the
+  display's refresh, where `hle_gdi_window_touched` let Star Trek: Legacy draw 380-490 frames a second.
+  (#277, by [@cpressland](https://github.com/cpressland))
 - win32hle: guest C++ exceptions (`eh32.c`, `win32hle_eh32`). `_CxxThrowException` (`hle_eh_throw`)
   is dispatched from the guest's own `fs:[0]` chain and FuncInfo as `__CxxFrameHandler` would: catches
   matched by decorated type name, unwind funclets run, the catch object bound, the catch funclet run
