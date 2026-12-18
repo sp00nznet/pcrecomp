@@ -6,6 +6,8 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- win32hle: `d3d8`, `d3d9` and `dinput8` are system modules, so a game that loads them by name
+  (C&C Renegade's WW3D: `LoadLibraryA` and `GetProcAddress`) gets the host's shims. (#278, by [@cpressland](https://github.com/cpressland))
 - win32hle: `hle_screen_flip`, for a host whose own renderer draws the game's frames into the window
   surface (`hle_gdi_window_changed`, then flip): shown and paced as a DirectDraw flip, near the
   display's refresh, where `hle_gdi_window_touched` let Star Trek: Legacy draw 380-490 frames a second.
