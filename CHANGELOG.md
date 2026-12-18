@@ -6,6 +6,8 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- win32hle gdi: 24-bit DCs (a 24bpp DIB section) take `SetPixel`, `GetPixel` and `TextOutA`, three
+  bytes a pixel, blue first: W3D renders its fonts a glyph at a time that way. (#280, by [@cpressland](https://github.com/cpressland))
 - win32hle: `d3d8`, `d3d9` and `dinput8` are system modules, so a game that loads them by name
   (C&C Renegade's WW3D: `LoadLibraryA` and `GetProcAddress`) gets the host's shims. (#278, by [@cpressland](https://github.com/cpressland))
 - win32hle: `hle_screen_flip`, for a host whose own renderer draws the game's frames into the window
