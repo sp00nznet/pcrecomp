@@ -2299,7 +2299,8 @@ class Lifter:
             lines.append(f"RECOMP_TRAP({code}, 0x{insn.address:08X}u); {comment}")
 
         elif m == 'cdq':
-            lines.append(f"edx = ((int32_t)eax < 0) ? 0xFFFFFFFFu : 0; {comment}")
+            # TEST_S, not (int32_t)eax < 0, which MSVC 19.51 can get wrong (recomp_types.h)
+            lines.append(f"edx = TEST_S(eax, eax) ? 0xFFFFFFFFu : 0; {comment}")
 
         elif m == 'cwde':
             lines.append(f"eax = (uint32_t)(int32_t)(int16_t)LO16(eax); {comment}")
