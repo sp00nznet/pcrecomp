@@ -198,19 +198,21 @@ int (*dos32_port_out)(uint32_t port, uint8_t v);
 #define CONV_LO      0x00001000u
 #define CONV_HI      0x0009F000u
 #define VRAM_SIZE    0x00400000u   /* 4 MB, 1024x768x8 with room */
+/* The default interrupt handlers' addresses, one per vector: nothing is stored there. Below 64K as
+ * DOS/4GW's are: a program that saves a vector with int 21h 35h and puts it back while it keeps only
+ * DX expects EDX's high half to stay 0 (Jagged Alliance's keyboard, in its atexit list). */
+#define HOSTVEC_VA   0x00000E00u
 #ifdef DOS32_SMALL_HOST
 #ifndef DOS32_MEM
 #define DOS32_MEM    0x04000000u   /* 64 MB in all */
 #endif
-#define HOSTVEC_VA   (DOS32_MEM - 0x10000u)
-#define LFB_VA       (HOSTVEC_VA - VRAM_SIZE)
+#define LFB_VA       (DOS32_MEM - 0x10000u - VRAM_SIZE)
 #define HEAP_HI      LFB_VA
 #define COMMIT_SIZE  DOS32_MEM
 #else
 #define COMMIT_SIZE  0x10000000u   /* 256 MB, demand-zero */
 #define HEAP_HI      0x05000000u   /* 64 MB: more than any DOS game expects */
 #define LFB_VA       0xE0000000u
-#define HOSTVEC_VA   0xFFF00000u   /* default interrupt handlers live here */
 #endif
 
 #define SEL_CODE 0x0170
@@ -329,7 +331,7 @@ static void hostvec_default(void);
 static void int_stub(void) { recomp_int(stub_n); g_esp += 4; }
 
 recomp_func_t recomp_lookup_manual(uint32_t va) {
-    if (va - HOSTVEC_VA < 256 * 16) { hostvec_n = (va - HOSTVEC_VA) / 16; return hostvec_default; }
+    if (!g_cs_base && va - HOSTVEC_VA < 256) { hostvec_n = va - HOSTVEC_VA; return hostvec_default; }
     if (va - 0x1000u < COMMIT_SIZE - 0x1000u && R8(va) == 0xCD && R8(va + 2) == 0xC3) { stub_n = R8(va + 1); return int_stub; }
     return module_lookup(va);
 }
@@ -409,7 +411,7 @@ static uint8_t pic_mask[2];
  * checks for a spurious IRQ 7 reads it (Miles' AIL/32 Sound Blaster driver). */
 static uint8_t pic_isr[2], pic_read_isr[2];
 
-static int vec_hooked(int v) { return pmvec[v].off - HOSTVEC_VA >= 256 * 16; }
+static int vec_hooked(int v) { return pmvec[v].off - HOSTVEC_VA >= 256; }
 
 typedef struct {
     uint32_t eax, ebx, ecx, edx, esi, edi, ebp, esp;
@@ -1923,16 +1925,14 @@ int dos32_run(const dos32_config* cfg) {
 #elif defined(_WIN32)
     M = VirtualAlloc(NULL, 0x100000000ull, MEM_RESERVE, PAGE_NOACCESS);
     if (!M || !VirtualAlloc(M, COMMIT_SIZE, MEM_COMMIT, PAGE_READWRITE) ||
-        !VirtualAlloc(M + LFB_VA, VRAM_SIZE, MEM_COMMIT, PAGE_READWRITE) ||
-        !VirtualAlloc(M + HOSTVEC_VA, 0x10000, MEM_COMMIT, PAGE_READWRITE)) {
+        !VirtualAlloc(M + LFB_VA, VRAM_SIZE, MEM_COMMIT, PAGE_READWRITE)) {
         fprintf(stderr, "dos32: cannot reserve guest memory (%lu)\n", GetLastError());
         return 255;
     }
 #else
     M = mmap(NULL, 0x100000000ull, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (M == MAP_FAILED || mprotect(M, COMMIT_SIZE, PROT_READ | PROT_WRITE) ||
-        mprotect(M + LFB_VA, VRAM_SIZE, PROT_READ | PROT_WRITE) ||
-        mprotect(M + HOSTVEC_VA, 0x10000, PROT_READ | PROT_WRITE)) {
+        mprotect(M + LFB_VA, VRAM_SIZE, PROT_READ | PROT_WRITE)) {
         fprintf(stderr, "dos32: cannot reserve guest memory (%s)\n", strerror(errno));
         return 255;
     }
@@ -1955,7 +1955,7 @@ int dos32_run(const dos32_config* cfg) {
     sel_set(SEL_PSP, 0x100, 0xFF);
     sel_set(SEL_ENV, 0, 0x7F);
     sel_set(SEL_BIOS, 0x400, 0xFFFF);
-    for (int i = 0; i < 256; i++) { pmvec[i].sel = SEL_CODE; pmvec[i].off = HOSTVEC_VA + i * 16; }
+    for (int i = 0; i < 256; i++) { pmvec[i].sel = SEL_CODE; pmvec[i].off = HOSTVEC_VA + i; }
 
     /* Low memory (see the top of this file). */
     uint32_t e = 0;
