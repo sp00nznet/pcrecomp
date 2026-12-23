@@ -1123,6 +1123,8 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- gpu3d d3d6: `IDirectDraw::GetCaps` reports 3D and video memory where the display driver has none (a
+  `native32_headless` desktop), since gpu3d draws: Episode I Racer lists only cards with `DDCAPS_3D`. (#301)
 - dos32: a run-time module loaded over another replaces it; the first in the list kept winning. (#298)
 - dos32: the default interrupt vectors' offsets are below 64K, as DOS/4GW's are. Jagged Alliance's exit
   puts int 9 back and keeps only DX; the high half of EDX then ran its atexit list for ever. (#295)

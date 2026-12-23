@@ -79,7 +79,7 @@ static void lg(const char* what) {
  * calls on to us would then call us again from inside ourselves: one level
  * down, a hook calls `first`, so the chain ends. */
 enum { K_SQI, K_BLT, K_FAST, K_GETDC, K_LOCK, K_SETENT, K_DDQI1, K_DDQI4, K_CS4, K_EDM,
-       K_FLIP, K_GAS, K_SCL, K_SDM1, K_SDM4, K_GDM, K_RDM, K_TCL, K_UNLOCK, K_TGH, K_TLOAD, NK };
+       K_FLIP, K_GAS, K_SCL, K_SDM1, K_SDM4, K_GDM, K_RDM, K_CAPS, K_TCL, K_UNLOCK, K_TGH, K_TLOAD, NK };
 static struct { void** vt; void* real; void* first; } g_hooked[NK][16];
 static __declspec(thread) int t_depth[NK];
 static void hook(int k, void* obj, int idx, void* mine) {
@@ -1344,7 +1344,25 @@ static HRESULT WINAPI h_tcl(void* dd) {   /* in front or not, the window is the 
     if (hr < 0) lg("TestCooperativeLevel failed: answered DD_OK");
     return DD_OK;
 }
+/* GetCaps: the 3D here is gpu3d's whatever the display driver has. A desktop
+ * with none behind it (native32_headless) reports no DDCAPS_3D and no video
+ * memory, and Episode I Racer lists only cards with it ("No 3D Hardware
+ * Found"). */
+typedef HRESULT (WINAPI *gcaps_t)(void*, LPDDCAPS, LPDDCAPS);
+static HRESULT WINAPI h_caps(void* dd, LPDDCAPS hal, LPDDCAPS hel) {
+    HRESULT hr = CALL(K_CAPS, gcaps_t, dd, hal, hel);
+    if (hr >= 0 && hal && !(hal->dwCaps & DDCAPS_3D)) {
+        hal->dwCaps |= DDCAPS_3D | DDCAPS_BLT | DDCAPS_BLTSTRETCH | DDCAPS_BLTCOLORFILL;
+        hal->dwCaps2 |= DDCAPS2_CANRENDERWINDOWED;
+        /* DirectX 5's DDCAPS and older end before ddsCaps; ddsOldCaps is where theirs is. */
+        hal->ddsOldCaps.dwCaps |= DDSCAPS_3DDEVICE | DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER;
+        if (hal->dwSize >= sizeof *hal) hal->ddsCaps.dwCaps |= DDSCAPS_3DDEVICE | DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER;
+        if (!hal->dwVidMemTotal) hal->dwVidMemTotal = hal->dwVidMemFree = 64u << 20;
+    }
+    return hr;
+}
 static void hook_dd(void* dd, int v) {   /* IDirectDraw v: 1, 2 or 4 */
+    hook(K_CAPS, dd, 11, (void*)h_caps);
     hook(K_SCL, dd, 20, (void*)h_scl);
     hook(K_GDM, dd, 12, (void*)h_gdm);
     hook(K_RDM, dd, 19, (void*)h_rdm);
