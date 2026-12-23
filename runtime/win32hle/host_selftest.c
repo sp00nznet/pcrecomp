@@ -218,6 +218,11 @@ int main(void) {
         if (fb[y * FB_W + x] != src_pixel(x / 2, y / 2)) painted = 0;
     ok("WM_PAINT blitted the DIB into the framebuffer", painted);
 
+    static char names[4000][12];             /* a large import list still gets its stubs */
+    uint32_t last = 0;
+    for (int i = 0; i < 4000; i++) snprintf(names[i], sizeof names[i], "stub%d", i), last = hle_resolve_or_stub(names[i]);
+    ok("4000 stubs, each found again", last == hle_resolve("stub3999") && last != hle_resolve("stub0"));
+
     pthread_t a, b;
     pthread_create(&a, NULL, switcher, (void *)1), pthread_create(&b, NULL, switcher, (void *)2);
     pthread_join(a, NULL), pthread_join(b, NULL);

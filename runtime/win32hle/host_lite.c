@@ -294,7 +294,7 @@ recomp_func_t recomp_lookup_manual(uint32_t va) { (void)va; return NULL; }
  * Each shim gets a synthetic VA in a reserved range that no real image uses. */
 #define SHIM_BASE  0x7F000000u
 #define SHIM_STEP  16u
-#define MAX_SHIMS  2048
+#define MAX_SHIMS  8192   /* a big title's own shims and stubs passed 2048 */
 static struct { const char *name; recomp_func_t fn; uint32_t va; } g_shim[MAX_SHIMS];
 static int g_shim_n;
 
