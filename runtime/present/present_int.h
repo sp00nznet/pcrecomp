@@ -51,4 +51,6 @@ int present_pad_line(char* line, int lineno);
 int present_pad_key_vk(const char* name);   /* -1: no such key */
 int present_pad_mapped(const char* input);  /* the vk it presses; -1: no such input */
 int present_pad_press(int vk, int down);    /* 1 if the key changes (counted) */
+int present_pad_period(int ms);             /* present_pad_ms, 1 to 100 */
+float present_pad_step(double took, int ms);
 #endif

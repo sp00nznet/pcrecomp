@@ -90,6 +90,7 @@ enum { VK_JOY = 0x100, NJOY = 16 };  /* JOY1..JOY16: past the keys */
 static unsigned s_joy;              /* the JOYn buttons down */
 void (*present_pad_joystick)(const present_pad* p, unsigned buttons);
 int present_pad_sendinput;
+int present_pad_ms = 8;
 
 /* A key's name in controller.ini: a letter or digit, F1-F12, or one of these. */
 int present_pad_key_vk(const char* v) {
@@ -212,14 +213,33 @@ static float axis(float v) {        /* past the deadzone, rescaled to 0..1 beyon
     return (v > 0 ? 1 : -1) * fminf(1.0f, (m - s_dead) / (1 - s_dead));
 }
 
+/* present_pad_ms as slept: 0 would spin a core, and -1 is INFINITE to Sleep. */
+int present_pad_period(int ms) { return ms < 1 ? 1 : ms > 100 ? 100 : ms; }
+
+/* The pointer's step after a tick that took `took` ms, in ticks of the 8 ms
+ * its speed was tuned at. Sleep(8) takes 9 ms and Sleep(2) 3, or 15.6 each on
+ * a timer nobody has raised, so it goes by the time taken; one late tick is no
+ * leap. */
+float present_pad_step(double took, int ms) {
+    double most = ms > 8 ? ms / 8.0 : 1;
+    return (float)(took / 9 < most ? took / 9 : most);
+}
+
 static DWORD WINAPI keys_thread(LPVOID desk) {
     int was[IN_COUNT] = { 0 };
     /* The caller's desktop: a new thread starts on the process's, and the
      * window in front is looked for on the thread's (Road Rash's game runs on
      * a private desktop, its presenter's window on the player's). */
     SetThreadDesktop((HDESK)desk);
+    LARGE_INTEGER freq, last, now;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&last);
     for (;;) {
-        Sleep(8);
+        int ms = present_pad_period(present_pad_ms);
+        Sleep(ms);
+        QueryPerformanceCounter(&now);
+        float step = present_pad_step((now.QuadPart - last.QuadPart) * 1000.0 / freq.QuadPart, ms);
+        last = now;
         present_pad g;
         int in[IN_COUNT] = { 0 };
         if (present_pad_read(&g) && present_pad_on) {
@@ -235,7 +255,7 @@ static DWORD WINAPI keys_thread(LPVOID desk) {
                 float px = present_pad_pointer == 1 ? mx : axis(g.rx), py = present_pad_pointer == 1 ? my : axis(g.ry);
                 float m = sqrtf(px * px + py * py);
                 if (m > 0 && present_window()) {
-                    float v = (0.5f + 4.5f * m * m) * s_pointer_speed / m;   /* pixels of a 320-wide picture a tick */
+                    float v = (0.5f + 4.5f * m * m) * s_pointer_speed / m * step;   /* pixels of a 320-wide picture */
                     PostMessageA((HWND)present_window(), PRESENT_WM_PAD_POINTER, (WPARAM)(INT_PTR)(int)(px * v * 1000),
                                  (LPARAM)(int)(py * v * 1000));
                 }
