@@ -49,6 +49,7 @@ static int keys_down, mute_calls;
 static void key(int sc, int down) { (void)sc; keys_down += down ? 1 : -1; }
 static void mute(int on) { (void)on; mute_calls++; }
 #ifdef _WIN32
+static int game_down, menus;        /* keys down, less those let go; settings menus opened */
 static int game_keys;               /* what reached a present_attach'd window's own procedure */
 static LPARAM game_mouse;
 static char game_said[64];          /* its mouse messages: m, D or U, and the last one's flags in game_mk */
@@ -56,6 +57,9 @@ static WPARAM game_mk;
 static int game_held;               /* it still had the mouse when the button came up */
 static LRESULT CALLBACK game_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_KEYDOWN) game_keys++;
+    if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) game_down++;
+    if (m == WM_KEYUP) game_down--;
+    if (m == WM_INITMENUPOPUP) EndMenu(), menus++;   /* the settings menu, gone before it is seen */
     if (m >= WM_MOUSEMOVE && m <= WM_LBUTTONUP) {
         game_mouse = lp, game_mk = wp;
         if (m == WM_LBUTTONUP) game_held = GetCapture() == h;
@@ -86,6 +90,33 @@ static uint32_t bmp_px(const char* path, int x, int y, int* w, int* h) {
     fclose(f);
     return v;
 }
+
+#ifndef _WIN32
+/* present_run with SDL's dummy driver, whose dialogs return at once */
+static int run_tick, run_buttons, run_held, run_up = -1;
+static void run_mouse(int x, int y, int b) { (void)x; (void)y; run_buttons = b; }
+static void run_push(int type, SDL_Scancode sc, SDL_Keycode k) {
+    SDL_Event e;
+    memset(&e, 0, sizeof e);
+    e.type = (Uint32)type;
+    if (type == SDL_MOUSEBUTTONDOWN) e.button.button = SDL_BUTTON_LEFT, e.button.x = 400, e.button.y = 300;
+    else e.key.keysym.scancode = sc, e.key.keysym.sym = k;
+    SDL_PushEvent(&e);
+}
+static void run_ticked(void) {
+    if (++run_tick == 3) {
+        run_push(SDL_KEYDOWN, SDL_SCANCODE_LCTRL, SDLK_LCTRL);
+        run_push(SDL_KEYDOWN, SDL_SCANCODE_UP, SDLK_UP);
+        run_push(SDL_MOUSEBUTTONDOWN, 0, 0);
+    } else if (run_tick == 5) {
+        run_held = keys_down == 2 && run_buttons == 1;
+        run_push(SDL_KEYDOWN, SDL_SCANCODE_F10, SDLK_F10);
+    } else if (run_tick == 7) {
+        run_up = keys_down == 0 && run_buttons == 0;
+        present_close();
+    }
+}
+#endif
 
 int main(int argc, char** argv) {
     present_rect r;
@@ -310,6 +341,13 @@ int main(int argc, char** argv) {
         SendMessageA(h, WM_MOUSEMOVE, 0, MAKELPARAM(600, 400));
         check("attach: F12 and the mouse reach the game's procedure, the mouse unmapped",
               game_keys == 1 && game_mouse == MAKELPARAM(600, 400));
+        SendMessageA(h, WM_KEYUP, VK_F12, 0);
+        game_down = menus = 0, game_said[0] = 0;
+        SendMessageA(h, WM_KEYDOWN, VK_CONTROL, 0x001D0001);
+        SendMessageA(h, WM_SYSKEYDOWN, VK_MENU, 0x20380001);
+        SendMessageA(h, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(5, 5));
+        SendMessageA(h, WM_KEYDOWN, VK_F10, 0);
+        check("attach: keys and a button held when the menu opens are let go", menus && !game_down && !strcmp(game_said, "DU"));
         SetWindowLongA(h, GWL_STYLE, WS_POPUP);   /* as a game's own fullscreen toggle (the SDK's) makes it */
         present_set_fullscreen(1);
         present_set_fullscreen(0);
@@ -339,6 +377,13 @@ int main(int argc, char** argv) {
     }
 #ifndef _WIN32
     SDL_Init(0);
+    setenv("SDL_VIDEODRIVER", "dummy", 1);
+    setenv("SDL_RENDER_DRIVER", "software", 1);
+    keys_down = 0;
+    present_title.key = key, present_title.mouse = run_mouse, present_title.frame = frame, present_title.tick = run_ticked;
+    present_run();
+    check("run: keys and a button held when the menu opens are let go", run_held && run_up == 1);
+    present_title.mouse = NULL, present_title.tick = NULL;
 #endif
     int bad = present_test(dir);
     check("present_test drew all five", bad == 0);

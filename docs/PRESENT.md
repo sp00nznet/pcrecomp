@@ -164,6 +164,9 @@ mapper's keys with SendInput, for a game that reads the keyboard through DirectI
 a posted one. `present_pad_ms` is how often the pad is read (8 ms, 1 to
 100): Full Tilt! reads it every 2. Windows' timer must be raised for less than 16 (`timeBeginPeriod(1)`).
 
+Opening the settings menu lets go every key and mouse button the game holds, as losing the focus does:
+the menu takes their releases.
+
 ## Checking it with no screen
 
 `present_test(dir)` draws the title's picture through every scaling at 1440x1080, offscreen, into
