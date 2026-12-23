@@ -161,7 +161,8 @@ sticks and triggers as they are and the inputs `controller.ini` gives `JOY1` to 
 title passes them to `native32_input_joy`, a DirectInput joystick of the host's
 (`native32_input_joystick`; Episode I Racer steers with it). `present_pad_sendinput = 1` sends the
 mapper's keys with SendInput, for a game that reads the keyboard through DirectInput and never sees
-a posted one.
+a posted one. `present_pad_ms` is how often the pad is read (8 ms, 1 to
+100): Full Tilt! reads it every 2. Windows' timer must be raised for less than 16 (`timeBeginPeriod(1)`).
 
 ## Checking it with no screen
 

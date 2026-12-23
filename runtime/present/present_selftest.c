@@ -197,6 +197,14 @@ int main(int argc, char** argv) {
         check("two inputs on one key: down with the first, up with the last", a && !b && !c && d);
         char l3[] = "pointer = left_stick", l4[] = "a = MOUSE1", l5[] = "pointer = middle";
         char l6[] = "y = JOY16", l7[] = "y = JOY17";
+        check("present_pad_ms: 0 and -1 neither spin nor stall", present_pad_period(0) == 1 && present_pad_period(-1) == 1 &&
+              present_pad_period(2) == 2 && present_pad_period(1 << 30) == 100);
+        {   /* a second of pointer at 2, 8 and 16 ms: Sleep(n) takes n + 1, or 15.6 a tick on a coarse timer */
+            float f2 = present_pad_step(3, 2) / 3, f8 = present_pad_step(9, 8) / 9, f16 = present_pad_step(17, 16) / 17;
+            float c2 = present_pad_step(15.6, 2), c8 = present_pad_step(15.6, 8), c16 = present_pad_step(31.2, 16) / 2;
+            check("present_pad_ms: the pointer's speed is the same at 2, 8 and 16", f2 > f8 * 0.99f && f2 < f8 * 1.01f &&
+                  f16 > f8 * 0.99f && f16 < f8 * 1.01f && c2 == c8 && c16 == c8);
+        }
         check("a joystick button, and one past the last", present_pad_line(l6, 6) && present_pad_mapped("y") == 0x100 + 15 && !present_pad_line(l7, 7));
         check("the pointer: a stick, the mouse's buttons", present_pad_line(l3, 3) && present_pad_pointer == 1 &&
               present_pad_line(l4, 4) && present_pad_mapped("a") == VK_LBUTTON && !present_pad_line(l5, 5));

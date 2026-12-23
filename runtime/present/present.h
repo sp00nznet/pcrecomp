@@ -213,6 +213,10 @@ extern void (*present_pad_joystick)(const present_pad* p, unsigned buttons);
 /* 1: the mapper's keys go in by SendInput, for a game that reads the keyboard
  * through DirectInput and would miss a posted one. */
 extern int present_pad_sendinput;
+/* How often the mapper reads the pad, in ms (8). A game where a press must
+ * count at once (pinball) sets less, and timeBeginPeriod(1), or Windows makes
+ * it 16; the pointer keeps its speed. 1 to 100: anything else is the nearest. */
+extern int present_pad_ms;
 
 #ifdef __cplusplus
 }
