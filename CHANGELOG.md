@@ -1151,6 +1151,9 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- present: the mouse is on the frame pixel drawn under it, the one at the middle of the window's pixel. At a scale
+  that is not whole it could be the one before, off by one along every texel's near edge. (SimTunes, whose
+  painting is dots) (#323)
 - present: the thread that turns the pad into keys runs on its caller's desktop. A presenter on another
   desktop than its process's own had no pad (Road Rash). (#314)
 - native32: in the private registry a REG_SZ whose size stops one or two bytes short of its end is stored
