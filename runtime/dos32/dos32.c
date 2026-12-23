@@ -631,6 +631,12 @@ static uint8_t* vram;                 /* host copy of video memory past the wind
 static uint8_t dac[256][3];
 static int dac_w, dac_r, dac_c, dac_rc;
 static uint8_t seq_idx, seq[8], crtc_idx, crtc[32], gc_idx, gc[16];
+static double frame_hz = 70.0;       /* the retrace rate */
+static uint8_t misc_out = 0x63;      /* port 3C2h: bits 2-3 pick the dot clock */
+/* The attribute controller, of which only the pel panning is kept. Not in a save state: a program
+ * that pans writes it every frame. */
+static uint8_t attr_idx, attr_pan;
+static int attr_data;                 /* port 3C0h's flip-flop: the next write is data */
 static CRITICAL_SECTION video_lock;
 
 int dos32_video_mode(void) { return vmode; }
@@ -643,14 +649,42 @@ static struct { uint16_t mode; uint16_t w, h; } vesa_modes[] = {
 
 void dos32_vesa_custom(int w, int h) { vesa_modes[4].w = (uint16_t)w; vesa_modes[4].h = (uint16_t)h; }
 
+/* Mode 13h's CRTC as the BIOS sets it: what a mode X program reads and changes. */
+static const uint8_t crtc13[25] = { 0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F, 0, 0x41, 0, 0, 0, 0, 0, 0,
+                                    0x9C, 0x8E, 0x8F, 0x28, 0x40, 0x96, 0xB9, 0xA3, 0xFF };
+
+/* The picture a mode X program has made of the CRTC (320x240, 256x224...): its size, and how often
+ * the retrace comes. Mode X only: a chained mode 13h program keeps 320x200 at 70 Hz. */
+static void crtc_geometry(void) {
+    if (vmode != 0x13 || !crtc[0]) return;   /* no CRTC: a state saved before mode 13h set it */
+    EnterCriticalSection(&video_lock);
+    int w = 320, h = 200;
+    double hz = 70.0;
+    if (!(seq[4] & 8)) {
+        int ov = crtc[7];
+        int lines = (crtc[0x12] | (ov & 2) << 7 | (ov & 0x40) << 3) + 1;
+        int total = (crtc[6] | (ov & 1) << 8 | (ov & 0x20) << 4) + 2;
+        w = (crtc[1] + 1) * 4;
+        h = lines / ((crtc[9] & 31) + 1) / (crtc[9] & 0x80 ? 2 : 1);
+        double f = ((misc_out & 0x0C) == 4 ? 28322000.0 : 25175000.0) / ((crtc[0] + 5) * 8) / total;
+        if (f > 40 && f < 130 && !(f > 69.5 && f < 70.5)) hz = f;
+        if (w > 400) w = 400;
+        if (h < 1) h = 1; else if (h > 600) h = 600;
+    }
+    vw = w; vh = h; frame_hz = hz;
+    LeaveCriticalSection(&video_lock);
+}
+
 static void set_mode(int mode, int clear) {
     EnterCriticalSection(&video_lock);
     vmode = mode; vbank = 0; vesa_lfb = 0;
+    frame_hz = 70.0; misc_out = 0x63; attr_pan = 0; attr_data = 0;
+    if (mode == 0x13) memcpy(crtc, crtc13, sizeof crtc13);
     if (mode == 0x12) {   /* 640x480, 16 colours: four planes, as mode X (Syndicate's missions) */
         vw = 640; vh = 480; vpitch = 80; seq[2] = 15; gc[5] = 0; crtc[0x0C] = crtc[0x0D] = 0; xw = 0;
         memset(vram, 0, 0x40000);
     }
-    else if (mode == 0x13) { vw = 320; vh = 200; vpitch = 320; seq[2] = 15; seq[4] = 0x0E; crtc[0x0C] = crtc[0x0D] = 0; crtc[0x13] = 40; gc[5] = 0x40; }
+    else if (mode == 0x13) { vw = 320; vh = 200; vpitch = 320; seq[2] = 15; seq[4] = 0x0E; gc[5] = 0x40; }
     else if (mode < 0x100) { vw = 80; vh = 25; vpitch = 80; }
     else {
         for (int i = 0; i < NVESA; i++)
@@ -735,9 +769,11 @@ int dos32_frame(uint32_t* out, int maxw, int maxh, int* w, int* h) {
     EnterCriticalSection(&video_lock);
     int modex = MODEX;
     uint32_t start = (uint32_t)crtc[0x0C] << 8 | crtc[0x0D], xpitch = crtc[0x13] * 2u;
+    int pan = modex && vmode == 0x13 ? attr_pan >> 1 & 3 : 0;   /* two steps a pixel in 256 colours */
     for (int y = 0; y < fh; y++) {
         uint32_t off = (uint32_t)y * vpitch;
-        for (int x = 0; x < fw; x++, off++) {
+        for (int sx = 0; sx < fw; sx++, off++) {
+            int x = sx + pan;
             uint8_t p;
             if (vmode == 0x12) {
                 uint32_t a = (start + (uint32_t)y * 80u + (x >> 3)) & 0xFFFF;
@@ -760,7 +796,7 @@ int dos32_frame(uint32_t* out, int maxw, int maxh, int* w, int* h) {
             else if (vmode == 0x13) p = R8(0xA0000 + off);
             else if (vesa_lfb) p = R8(LFB_VA + off);
             else p = (off >> 16) == vbank ? R8(0xA0000 + (off & 0xFFFF)) : vram[off];
-            out[y * fw + x] = pal[p];
+            out[y * fw + sx] = pal[p];
         }
     }
     LeaveCriticalSection(&video_lock);
@@ -768,14 +804,14 @@ int dos32_frame(uint32_t* out, int maxw, int maxh, int* w, int* h) {
     return 1;
 }
 
-/* Retrace: 70 Hz in guest time, in retrace for the first ~5% of each frame. */
+/* Retrace: 70 Hz in guest time, or what a mode X program set, in retrace for the first ~5% of each frame. */
 static int spin;
 static long long last_frame;
 
-/* The 70 Hz frame clock: dos32_on_retrace runs once per frame of guest time,
+/* The frame clock, 70 Hz unless a mode X program set another: dos32_on_retrace runs once per frame of guest time,
  * from the poll, whether or not the program ever looks at port 3DAh. */
 static void frame_clock(double t) {
-    long long f = (long long)(t * 70.0);
+    long long f = (long long)(t * frame_hz);
     if (f != last_frame) {
         last_frame = f;
         if (dos32_on_retrace) dos32_on_retrace();
@@ -785,7 +821,7 @@ static void frame_clock(double t) {
 static int retrace(void) {
     double t = gtime();
     frame_clock(t);
-    t *= 70.0;
+    t *= frame_hz;
     return t - (double)(long long)t < 0.05;
 }
 
@@ -1602,6 +1638,7 @@ static uint8_t in8(uint32_t port) {
     case 0x3D5: return crtc[crtc_idx & 31];
     case 0x3DA: case 0x3BA: {
         int v = retrace();
+        attr_data = 0;
         if (++spin > 200) { spin = 0; dos32_poll(); SwitchToThread(); }
         return v ? 0x09 : 0x00; }
     }
@@ -1652,14 +1689,23 @@ static void out8(uint32_t port, uint8_t v) {
             LOG("dos32: VGA %s\n", v & 8 ? "chained" : "unchained (mode X)");
         }
         seq[seq_idx & 7] = v;
+        if ((seq_idx & 7) == 4) crtc_geometry();
         return;
     case 0x3CE: gc_idx = v; return;
     case 0x3CF:
         if ((gc_idx & 15) == 4 && MODEX && (v & 3) != xw) { gc[4] = v; modex_show(v & 3); return; }
         gc[gc_idx & 15] = v; return;
     case 0x3D4: crtc_idx = v; return;
-    case 0x3D5: crtc[crtc_idx & 31] = v; return;
-    case 0x3C0: case 0x3C2: case 0x3B4: case 0x3B5: return;
+    case 0x3D5:
+        crtc[crtc_idx & 31] = v;
+        if ((crtc_idx & 31) < 0x13 && (crtc_idx & 31) != 0x0C && (crtc_idx & 31) != 0x0D) crtc_geometry();
+        return;
+    case 0x3C0:
+        if (!attr_data) attr_idx = v & 31; else if (attr_idx == 0x13) attr_pan = v & 15;
+        attr_data ^= 1;
+        return;
+    case 0x3C2: misc_out = v; crtc_geometry(); return;
+    case 0x3B4: case 0x3B5: return;
     }
     if (dos32_port_out && dos32_port_out(port, v)) return;
     if ((port >= 0x220 && port <= 0x22F) || (port >= 0x330 && port <= 0x331) || (port >= 0x388 && port <= 0x38B))
@@ -1888,6 +1934,7 @@ int dos32_state_load(const char* path, uint32_t where) {
     ok = ok && pages_in(f, M, HEAP_HI) && pages_in(f, LIN(LFB_VA), VRAM_SIZE) && pages_in(f, vram, VRAM_SIZE);
     scq_r = scq_w = 0; kb_r = kb_w = 0;
     mouse.pending = 0; mouse.rdx = mouse.rdy = 0;
+    crtc_geometry();                 /* the retrace rate is not in the state */
     LeaveCriticalSection(&video_lock);
     LeaveCriticalSection(&input_lock);
     fclose(f);
@@ -1921,7 +1968,7 @@ static void reset_machine(void) {
     vram = NULL;
     g_if = 1; in_irq = 0;
     scq_r = scq_w = 0; kb_r = kb_w = 0; port60 = 0; kbc_full = 0;
-    spin = 0; exit_code = 0;
+    spin = 0; exit_code = 0; frame_hz = 70.0; misc_out = 0x63; attr_pan = 0; attr_data = 0;
     memset(port_reads, 0, sizeof port_reads);
     LeaveCriticalSection(&video_lock);
     LeaveCriticalSection(&input_lock);
