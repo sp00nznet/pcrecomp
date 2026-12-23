@@ -2279,6 +2279,8 @@ static int session_mute_sync(int on) {
     if (t) { WaitForSingleObject(t, 5000); GetExitCodeThread(t, &ok); CloseHandle(t); }
     return ok == 1;
 }
+/* The same for a title's own Mute (the presenter's mute hook). */
+int native32_session_mute(int on) { return session_mute_sync(on); }
 static void native32_mute(void) {
     char v[8] = "";
     GetEnvironmentVariableA("PCRECOMP_MUTE", v, sizeof v);
