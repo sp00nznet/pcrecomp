@@ -14,7 +14,7 @@
  *              with .AD, else .OPL
  *   sequences  handles; init (an XMIDI image's sequence n: its EVNT chunk, copied), start,
  *              stop, resume, end, status, volume (with Miles' fade over ms), loop count,
- *              the XMIDI master volume
+ *              the XMIDI master volume, position (beat and measure)
  *   the music  XMIDI's 120 ticks a second: note durations, FOR/NEXT loops (controllers 116
  *              and 117), patch banks (114); MIDI on 18 two-operator OPL3 voices with the
  *              library's timbres (bank 127 is the drums, on channel 10, each at its own key)
@@ -122,6 +122,7 @@ typedef struct {
     double vol, vol_to, vol_step;   /* 0..127, and a fade's target and step per tick */
     uint8_t prog[16], bank[16], next_bank[16], chv[16], expr[16], pan[16], sus[16], rpn[16][2], range[16];
     int bend[16];                /* -8192..8191 */
+    int beat, measure, beats, denom, quarter_us, us;   /* the position, from the tempo and time signature metas */
 } seq_t;
 
 static seq_t seqs[NSEQ];
@@ -278,7 +279,10 @@ static void controller(seq_t* s, int ch, int c, int v) {
     }
 }
 
-static void restart(seq_t* s) { s->pos = 0; s->wait = 0; s->nfor = 0; }
+static void restart(seq_t* s) {
+    s->pos = 0; s->wait = 0; s->nfor = 0;
+    s->beat = s->measure = s->us = 0; s->beats = s->denom = 4; s->quarter_us = 500000;
+}
 
 /* The end of the events: another play when the loop count says so, else done. */
 static void sequence_end(seq_t* s) {
@@ -306,6 +310,9 @@ static void event(seq_t* s, uint8_t st) {
             int type = rd(s);
             uint32_t n = vlq(s);
             if (type == 0x2F) { s->pos = s->len; break; }
+            const uint8_t* d = s->evnt + s->pos;
+            if (type == 0x51 && n >= 3 && s->pos + 3 <= s->len) s->quarter_us = d[0] << 16 | d[1] << 8 | d[2];
+            if (type == 0x58 && n >= 2 && s->pos + 2 <= s->len) { s->beats = d[0] ? d[0] : 4; s->denom = 1 << (d[1] & 7); }
             s->pos = s->pos + n < s->len ? s->pos + n : s->len;
         } else if (st == 0xF0 || st == 0xF7) { uint32_t n = vlq(s); s->pos = s->pos + n < s->len ? s->pos + n : s->len; }
         break;
@@ -321,6 +328,9 @@ static void sequence_tick(seq_t* s) {
         channel_levels(s, -1);
     }
     if (s->wait > 0) s->wait--;
+    int beat_us = s->quarter_us / s->denom * 4;
+    for (s->us += 1000000 / TICKS; beat_us > 0 && s->us >= beat_us; s->us -= beat_us)
+        if (++s->beat >= s->beats) { s->beat = 0; s->measure++; }
     for (int guard = 0; s->wait <= 0 && s->status == SEQ_PLAYING && guard < 4096; guard++) {
         if (s->pos >= s->len) { sequence_end(s); if (s->status != SEQ_PLAYING || s->len == 0) break; continue; }
         uint8_t b = s->evnt[s->pos];
@@ -578,6 +588,19 @@ void mss_set_sequence_volume(void (*lifted)(void)) {
 }
 
 void mss_sequence_volume(void (*lifted)(void)) { (void)lifted; seq_t* s = S_of(ARG(0)); ret(s ? (uint32_t)(s->vol + 0.5) : 0); }
+
+/* AIL_sequence_position(S, *beat, *measure): how far it has played, both from 0. */
+void mss_sequence_position(void (*lifted)(void)) {
+    (void)lifted;
+    seq_t* s = S_of(ARG(0));
+    if (s) {
+        EnterCriticalSection(&lock);
+        if (ARG(1)) M32(ARG(1)) = (uint32_t)s->beat;
+        if (ARG(2)) M32(ARG(2)) = (uint32_t)s->measure;
+        LeaveCriticalSection(&lock);
+    }
+    ret(0);
+}
 
 /* AIL_set_sequence_loop_count(S, n): 0 for ever, n plays in all. */
 void mss_set_sequence_loop_count(void (*lifted)(void)) {
