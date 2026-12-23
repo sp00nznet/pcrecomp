@@ -89,6 +89,17 @@ exception let through; 24-bit DCs that draw and take text; `hle_audio_tap`,
 to hear what a headless run played; and a saves folder only the mod overlay
 has, listed. Found and proved with stl-recomp and cncr-recomp on macOS and Linux.
 
+**A game controller, imported exception frames, and a faster disassembler**
+(#329-#333, #338): win32hle's DirectInput shows a game the host's controller as
+Windows shows an Xbox 360 one, in whatever data format the game declares, and can
+give a non-exclusive mouse its relative movement; `SetCursorPos` places the
+pointer by the picture shown, which a Direct3D game needs; XInput loads by name;
+lift/eh32 finds the frames installed through another DLL's `_EH_prolog` (209
+functions with a catch in MFC42.dll had no landing pad); and disasm32 decodes each
+address once, which takes D3DX 9 from 23 minutes to 3 (his measurement) and a
+fifth to a half off the time of our larger titles, with the same catalog byte for
+byte. Found and proved with Star Trek: Legacy.
+
 ### Haukur Rósinkranz ([@hauxir](https://github.com/hauxir))
 **win32hle in the browser** (#148): an Emscripten/WebAssembly host for the
 win32hle layer, so a lifted game runs in a web page. The guest image sits in
