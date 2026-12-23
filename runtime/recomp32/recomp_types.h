@@ -1528,11 +1528,17 @@ static __attribute__((noinline, cold, unused)) void recomp_itail_miss(uint32_t v
 #endif
     fprintf(stderr, "ITAIL: unresolved VA 0x%08X from 0x%08X\n", va, g_cur_func);
 }
+/* It counts as a back-edge too (RECOMP_BACKEDGE): a loop whose body the catalog cut into several
+ * entries goes round by tail calls alone, and never let the host in (Jagged Alliance's main menu:
+ * no timer, no keyboard, no mouse). The registers are in the globals already; the flags go out after
+ * the hook, which may run another guest thread, for the entry jumped to may read them. */
 #define RECOMP_ITAIL(target_va) do { \
     uint32_t _va = (uint32_t)(target_va); \
     RECOMP_ICALL_TRACE(_va); \
     recomp_func_t _fn = RECOMP_RESOLVE_SITE(_va); \
-    if (_fn) { RECOMP_FLAGS_OUT(); RECOMP_REGS_OUT(); RECOMP_TAIL_CALL(_fn); } \
+    if (_fn) { RECOMP_REGS_OUT(); \
+        if (++g_backedges >= RECOMP_YIELD_EVERY && recomp_yield_hook) { g_backedges = 0; recomp_yield_hook(); } \
+        RECOMP_FLAGS_OUT(); RECOMP_TAIL_CALL(_fn); } \
     else if (_va == RECOMP_RETADDR) { /* setjmp and friends return by jumping \
         to the saved return address; that is a return, not a missing target. */ } \
     else if (!RECOMP_EH_MISS(_va)) recomp_itail_miss(_va); \
