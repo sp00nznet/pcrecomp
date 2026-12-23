@@ -76,7 +76,12 @@ records where it was loaded. From then on, a call to an address in that
 buffer goes to the lifted copy (`base + address - buffer`), and so does a call
 to a small offset while `CS_BASE` is the buffer, which is how such a driver
 calls through its own `cs:` dispatch table. If the program loads the module
-again elsewhere, the newest load wins.
+again elsewhere, or another module over it, the newest load wins.
+
+A file the program's C library reads in pieces, or whose loader strips a header, never makes that one
+read: its module has no `bytes`, and an override of the loader calls `dos32_module_at(m, address)`
+(Jagged Alliance's tile sets, `DAT\TILES0.DAT` to `TILES9.DAT`: ten files of compiled tile blitters,
+loaded one over another).
 
 A driver the program's own loader lays out, rather than reading it straight
 into a buffer, is lifted at the address it will run at instead. Miles' AIL/32

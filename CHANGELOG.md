@@ -6,6 +6,8 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- dos32: `dos32_module_at`, for code loaded at run time that no single read brings in: an override of
+  the program's loader says which module is where. (Jagged Alliance's compiled tile blitters) (#298)
 - dos32: `mss_sequence_position` (`AIL_sequence_position`): the beat and the measure of an XMIDI
   sequence, by its tempo and time signature. Jagged Alliance waits for a measure to end its music on. (#297)
 - dos32: `cfg.cd`, a host folder that is the CD drive (D:), read-only and beside the game's own folder,
@@ -1113,6 +1115,7 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- dos32: a run-time module loaded over another replaces it; the first in the list kept winning. (#298)
 - dos32: the default interrupt vectors' offsets are below 64K, as DOS/4GW's are. Jagged Alliance's exit
   puts int 9 back and keeps only DX; the high half of EDX then ran its atexit list for ever. (#295)
 - disasm32: nothing starts inside the jump table of a switch that recursive descent followed. In
