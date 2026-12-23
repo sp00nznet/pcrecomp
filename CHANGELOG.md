@@ -1156,6 +1156,10 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- native32, eh32: `__try`/`__except` in a program with a VC8 or later static C runtime. The `VirtualQuery` shim that
+  shows such a runtime its scope tables in an image had dropped out of the shim table in a merge, so every `__except`
+  was passed over; and a scope table's padding could be read as one more level, whose "`__except` block" was another
+  function's filter. Found by `tools/lift/msvceh_probe`, 5/5 again. (#334)
 - win32hle, native32: a guest thread keeps its own SSE state when the machine changes hands. win32hle did not save
   `xmm0`-`xmm7` and MXCSR, so with a turn taken inside a loop another thread's values took their place; neither saved
   the exact 64 bits `fild` leaves for `fistp`. Reported by @ostoich in #290. (#328)
