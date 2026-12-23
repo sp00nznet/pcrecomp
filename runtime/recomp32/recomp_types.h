@@ -450,10 +450,21 @@ static inline uint16_t _pop16_ss(uint32_t *sp) { uint16_t v = MEM16(SS_BASE + *s
 #define CMP_BE(a, b)   ((uint32_t)(a) <= (uint32_t)(b))     /* unsigned <= */
 #define CMP_A(a, b)    ((uint32_t)(a) > (uint32_t)(b))      /* unsigned > */
 #define CMP_AE(a, b)   ((uint32_t)(a) >= (uint32_t)(b))     /* unsigned >= */
-#define CMP_L(a, b)    ((int32_t)(a) < (int32_t)(b))        /* signed < */
-#define CMP_LE(a, b)   ((int32_t)(a) <= (int32_t)(b))       /* signed <= */
-#define CMP_G(a, b)    ((int32_t)(a) > (int32_t)(b))        /* signed > */
-#define CMP_GE(a, b)   ((int32_t)(a) >= (int32_t)(b))       /* signed >= */
+/* Signed compares. MSVC 19.51 (Visual Studio 2026 18.6) at /O1 and /O2 takes
+ * (int32_t)((uint32_t)word << 16), how a cmp of words or bytes is lifted, for
+ * non-negative, and so gets its compare with a constant from 0 up wrong for
+ * every negative value: `cmp ax, 0; jl` never jumped, and Star Wars: Galactic
+ * Battlegrounds read entry -1 of a list as a map loaded. There the sign bits
+ * are flipped and the compare is unsigned. 19.50 and older are right. */
+#if defined(_MSC_VER) && _MSC_VER >= 1951
+#define RECOMP_SCMP(v) ((uint32_t)(v) ^ 0x80000000u)
+#else
+#define RECOMP_SCMP(v) ((int32_t)(v))
+#endif
+#define CMP_L(a, b)    (RECOMP_SCMP(a) <  RECOMP_SCMP(b))   /* signed < */
+#define CMP_LE(a, b)   (RECOMP_SCMP(a) <= RECOMP_SCMP(b))   /* signed <= */
+#define CMP_G(a, b)    (RECOMP_SCMP(a) >  RECOMP_SCMP(b))   /* signed > */
+#define CMP_GE(a, b)   (RECOMP_SCMP(a) >= RECOMP_SCMP(b))   /* signed >= */
 #define CMP_S(a, b)    ((((uint32_t)(a) - (uint32_t)(b)) >> 31) != 0)  /* sign flag */
 #define CMP_NS(a, b)   ((((uint32_t)(a) - (uint32_t)(b)) >> 31) == 0)
 #define CMP_O(a, b)    0  /* TODO: overflow detection */

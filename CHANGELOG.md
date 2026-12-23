@@ -1100,6 +1100,13 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- lift32: signed compares of a byte or word are right with MSVC 19.51 (Visual Studio 2026 18.6) at
+  `/O1` and `/O2`. Cast to `int32_t`, a narrow value shifted up to bit 31 is taken for non-negative
+  there, so `CMP_L`, `CMP_LE`, `CMP_G` and `CMP_GE` against a constant from 0 up were wrong for every
+  negative value: `cmp ax, 0; jl` never jumped. From 19.51 on they flip both sign bits and compare
+  unsigned; other compilers keep the casts. `cdq` takes the sign through `TEST_S`, which already
+  avoided this. Star Wars: Galactic Battlegrounds read entry -1 of a list and crashed as a map loaded.
+  `test_signed_cmp.py`.
 - disasm32: the data scan skips the PE's own tables (the resource directory, the base relocations, the
   imports' descriptors, lookup and address tables and names), which hold RVAs that read as code
   addresses in a large image; and where the image keeps relocations, and they name at least 80% of
