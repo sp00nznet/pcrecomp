@@ -45,8 +45,39 @@
 #define EH_MAGIC_VC8   0x19930522u
 
 static _Thread_local recomp_ehframe_t *t_frames;    /* newest first */
-/* The exception a running catch funclet holds, for a bare `throw;`. */
-static _Thread_local uint32_t t_cur_obj, t_cur_info;
+/* The catch blocks running on this thread, newest first: what `throw;` throws
+ * again, and what ends with the block, as in the C runtime's _CallCatchBlock.
+ * A `try` inside a catch block saves its esp over the frame's own at
+ * [ebp-10h], so that is put back; and the exception object is destroyed when
+ * the last catch that holds it is left, by its end or by another throw. */
+typedef struct active_catch {
+    struct active_catch *prev;
+    uint32_t obj, info, rec, saved_esp;
+    int hi, catch_hi, owned;       /* the states inside it: hi < s <= catch_hi */
+} active_catch_t;
+static _Thread_local active_catch_t *t_catch;
+
+static uint32_t call_funclet(uint32_t va, uint32_t frame_ebp);
+
+/* Leave the newest catch; `thrown` is the object now in flight, or 0. */
+static void leave_catch(uint32_t thrown) {
+    active_catch_t *c = t_catch;
+    t_catch = c->prev;
+    MEM32(c->rec + 12 - 0x10) = c->saved_esp;
+    uint32_t dtor = c->owned && c->info ? MEM32(c->info + 4) : 0;
+    if (!dtor || c->obj == thrown) return;
+    for (active_catch_t *p = t_catch; p; p = p->prev)
+        if (p->obj == c->obj) return;                      /* `throw;` caught inside the catch that holds it */
+    uint32_t ecx = g_ecx;
+    g_ecx = c->obj;                                         /* thiscall, no arguments */
+    call_funclet(dtor, g_ebp);
+    g_ecx = ecx;
+}
+
+/* A longjmp to host stack address `to` ends the catches that ran below it. */
+static void drop_catches(const void *to) {
+    while (t_catch && (uintptr_t)t_catch < (uintptr_t)to) t_catch = t_catch->prev;
+}
 
 void recomp_eh_push(recomp_ehframe_t *f) { f->prev = t_frames; t_frames = f; }
 
@@ -66,9 +97,24 @@ recomp_ehframe_t *recomp_eh_owner(uint32_t esp) {
 
 void recomp_eh_resume(recomp_ehframe_t *f, uint32_t resume) {
     t_frames = f;
+    drop_catches(f);
     f->resume = resume;
     g_cur_func = f->func;
     longjmp(f->jb, 1);
+}
+
+/* The body that owns the frame at `ebp` and continues at `va`: the newest that
+ * lists it (a catch block with a `try` of its own is a body too), else the
+ * newest at that ebp (RECOMP_EH_ENTER lists nothing). */
+static recomp_ehframe_t *eh_frame_at(uint32_t ebp, uint32_t va) {
+    recomp_ehframe_t *any = NULL;
+    for (recomp_ehframe_t *f = t_frames; f; f = f->prev) {
+        if (f->entry_esp != ebp + f->off) continue;
+        if (!any) any = f;
+        for (const uint32_t *r = f->resume_at; r && *r; r++)
+            if (*r == va) return f;
+    }
+    return any;
 }
 
 /* The FuncInfo a C++ frame's handler stub names, or 0 if it is not one. */
@@ -154,7 +200,8 @@ static const char *throw_type(uint32_t info) {
     return arr && MEM32(arr) ? type_name(MEM32(MEM32(arr + 4) + 4)) : "?";
 }
 
-static void dispatch(uint32_t obj, uint32_t info) {
+/* `owned`: the object is ours to destroy (one an exception_ptr holds is not). */
+static void dispatch(uint32_t obj, uint32_t info, int owned) {
     uint32_t top = MEM32(g_fs_base);
     for (uint32_t rec = top; rec && rec != 0xFFFFFFFFu && hle_vm_readable(rec, 16); rec = MEM32(rec)) {
         uint32_t fi = funcinfo(MEM32(rec + 4));
@@ -180,25 +227,26 @@ static void dispatch(uint32_t obj, uint32_t info) {
                     if (f) unwind_to(r, f, -1);
                 }
                 unwind_to(rec, fi, lo);
+                /* The catches this leaves: in the frames above, and this frame's own unless the try is inside. */
+                while (t_catch && (t_catch->rec < rec || (t_catch->rec == rec &&
+                                                          !(lo > t_catch->hi && hi <= t_catch->catch_hi))))
+                    leave_catch(obj);
                 MEM32(g_fs_base) = rec;
                 MEM32(rec + 8) = (uint32_t)(hi + 1);
                 uint32_t ebp = rec + 12;
                 bind_catch_object(h, ct, obj, ebp);
-                uint32_t prev_obj = t_cur_obj, prev_info = t_cur_info;
-                t_cur_obj = obj, t_cur_info = info;
+                active_catch_t me = { t_catch, obj, info, rec, MEM32(ebp - 0x10), hi, (int)MEM32(tb + 8), owned };
+                t_catch = &me;
                 uint32_t resume = call_funclet(MEM32(h + 12), ebp);
-                t_cur_obj = prev_obj, t_cur_info = prev_info;
+                leave_catch(0);
                 /* The catch returned: continue in the frame's own function,
                  * on its stack as its prologue left it ([ebp-0x10]). */
-                for (recomp_ehframe_t *f = t_frames; f; f = f->prev) {
-                    if (f->entry_esp != ebp + 4) continue;
-                    t_frames = f;
+                recomp_ehframe_t *f = eh_frame_at(ebp, resume);
+                if (f) {
                     g_ebp = ebp;
                     g_esp = MEM32(ebp - 0x10);
                     g_eax = resume;
-                    f->resume = resume;
-                    g_cur_func = f->func;
-                    longjmp(f->jb, 1);
+                    recomp_eh_resume(f, resume);
                 }
                 hle_fatal("[eh32] %s caught by the frame at 0x%08X, but no lifted body owns it "
                           "(resume 0x%08X): its function has no landing pad", throw_type(info), ebp, resume);
@@ -213,10 +261,11 @@ void hle_eh_throw(void) {
     if (eh_trace < 0) eh_trace = getenv("HLE_TRACE_EH") != NULL;
     if (eh_trace)
         fprintf(stderr, "[eh32] %s 0x%08X from sub_%08X%s\n", info ? "throw" : "rethrow",
-                info ? obj : t_cur_obj, g_cur_func, !info && !t_cur_info ? " with no exception active" : "");
-    if (!info) obj = t_cur_obj, info = t_cur_info;          /* `throw;` */
+                info ? obj : t_catch ? t_catch->obj : 0, g_cur_func, !info && !t_catch ? " with no exception active" : "");
+    int owned = 1;
+    if (!info && t_catch) obj = t_catch->obj, info = t_catch->info, owned = t_catch->owned;   /* `throw;` */
     g_esp += 4;                                             /* the call's return address */
-    if (info) dispatch(obj, info);
+    if (info) dispatch(obj, info, owned);
     hle_fatal("[eh32] an uncaught C++ exception (%s) from sub_%08X", info ? throw_type(info) : "none active",
               g_cur_func);
 }

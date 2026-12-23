@@ -266,3 +266,9 @@ out. Also worked out that on FFmpeg 7.1 a corrupt file's errors come back from
 port of Caesar IV (2006), [caesar4-mac](https://github.com/ostoich/caesar4-mac),
 with its first mission played through and saving and loading working, and told us
 about it.
+Then read what the port had cost him back into 18 findings, each with the file and
+the effect. Fixed from his descriptions so far: a `try` inside a catch block, thrown
+objects never destroyed, SSE state lost on a thread switch, `fistp` of values that do
+not fit, exception frames the lifter missed, throws from a C runtime in the exe, jump
+tables past 256 entries, the ring options in difftest, and missing SSE/MMX packs and
+min/max.

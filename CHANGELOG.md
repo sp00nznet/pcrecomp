@@ -1156,6 +1156,12 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- eh32 (native32 and win32hle): a `try` inside a catch block no longer breaks the function around it. The inner `try`
+  writes its own esp over the frame's at `[ebp-10h]`, which is now put back when the catch ends, as the C runtime does.
+  A thrown object is destroyed when the last catch holding it ends; it never was. A throw caught inside a catch block
+  goes on in that block (drive32, `eh32.frame`'s `inner`), where it returned from the function. win32hle finds a
+  frame by the offset it was lifted with, not always ebp + 4. The first two and the last reported by @ostoich in
+  #290. (#335)
 - native32, eh32: `__try`/`__except` in a program with a VC8 or later static C runtime. The `VirtualQuery` shim that
   shows such a runtime its scope tables in an image had dropped out of the shim table in a merge, so every `__except`
   was passed over; and a scope table's padding could be read as one more level, whose "`__except` block" was another
