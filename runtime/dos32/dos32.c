@@ -1616,16 +1616,23 @@ void recomp_int(int n) {
 
 /* ---- ports -------------------------------------------------------------- */
 static uint32_t port_reads[0x400];
+/* Counter 0 now: it counts down to the next tick from when the program set it. */
+static uint16_t pit_count(void) {
+    double c = (pit_next - gtime()) * 1193182.0, div = pit_div ? pit_div : 65536;   /* 0: half written */
+    if (c < 0) c += div * (1 + (uint32_t)(-c / div));      /* the tick is due and not yet delivered */
+    return (uint16_t)c;
+}
+
 static uint8_t in8(uint32_t port) {
     port_reads[port & 0x3FF]++;
     switch (port) {
     case 0x20: case 0xA0: return pic_read_isr[port >> 7 & 1] ? pic_isr[port >> 7 & 1] : 0;
     case 0x21: return pic_mask[0];
     case 0xA1: return pic_mask[1];
-    case 0x40: {
-        uint32_t c = (uint32_t)(pit_div - (uint32_t)(gtime() * 1193182.0) % pit_div);
-        if (pit_latch) { pit_latch = 0; return (uint8_t)c; }
-        pit_latch = 1; return (uint8_t)(c >> 8); }
+    case 0x40:                 /* counter 0, low byte then high, from the latch or as it runs */
+        if (!pit_latch) pit_latch = 0x10000 | pit_count();
+        if (pit_latch & 0x10000) { pit_latch ^= 0x30000; return (uint8_t)pit_latch; }
+        { uint8_t v = (uint8_t)(pit_latch >> 8); pit_latch = 0; return v; }
     case 0x60: kbc_full = 0; return port60;
     case 0x61: return 0x20;
     case 0x64: return kbc_full ? 0x1D : 0x1C;
@@ -1658,7 +1665,7 @@ static void out8(uint32_t port, uint8_t v) {
     case 0x21: pic_mask[0] = v; return;
     case 0xA1: pic_mask[1] = v; return;
     case 0x43: pit_mode_byte = v; pit_lohi = 0;
-        if ((v & 0x30) == 0) pit_latch = 0;
+        if (!(v & 0xC0)) pit_latch = (v & 0x30) ? 0 : 0x10000 | pit_count();   /* counter 0: a mode, or a latch */
         return;
     case 0x40:
         if (!pit_lohi) { pit_div = (pit_div & 0xFF00) | v; pit_lohi = 1; }
