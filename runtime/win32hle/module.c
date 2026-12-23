@@ -40,6 +40,7 @@ static const char *const g_system[] = {
     "wsock32", "ws2_32", "ddraw", "dsound", "dinput", "version", "comctl32", "comdlg32",
     "ntdll", "msvcrt", "imm32", "mpr", "rpcrt4", "uuid", "dplayx", "d3dim", "dmusic", "dsound3d",
     "d3d8", "d3d9", "dinput8",      /* a host's own Direct3D or DirectInput, loaded by name */
+    "xinput1_3", "xinput9_1_0",     /* a host's own XInput, the same */
 };
 
 static void base_of(const char *path, char *out, size_t n) {
