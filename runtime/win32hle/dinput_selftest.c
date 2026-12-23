@@ -13,6 +13,8 @@
  *     the queue alone;
  *   - DIPROP_AXISMODE: relative (1) axes report movement, absolute (0) ones
  *     where the cursor is; GetProperty says which;
+ *   - a relative mouse held non-exclusively gets movement alone only when the
+ *     host asks for it (hle_dinput_relative_shared);
  *   - a buffered keyboard reports a key's DIK code going down and up;
  *   - DirectInput 8 enumerates its devices with its own types (a DirectX 8
  *     game makes no device from DIDEVTYPE_MOUSE), and makes them
@@ -97,6 +99,9 @@ uint32_t hle_selftest_enum_cb(void) {
     return va;
 }
 
+static int g_relative = -1;
+static void relative_hook(int on) { g_relative = on; }
+
 int main(void) {
     recomp_host_init();
     uint32_t *out = (uint32_t *)hle_alloc(4);
@@ -158,6 +163,20 @@ int main(void) {
     ok("absolute axes say so", axis_mode(mouse, 0) == 0);
     ok("...and report the place", call("IDirectInputDeviceA::GetDeviceState", 3, sa) == 0 && st[0] == 27 && st[1] == 24);
     ok("...again", call("IDirectInputDeviceA::GetDeviceState", 3, sa) == 0 && st[0] == 27 && st[1] == 24);
+
+    /* a relative mouse held non-exclusively: the host gives movement alone
+     * only once it has asked to (hle_dinput_relative_shared) */
+    hle_input_relative_hook = relative_hook;
+    axis_mode(mouse, 1);
+    ok("an exclusive relative mouse: movement alone", g_relative == 1);
+    uint32_t sc[3] = { mouse, 0, 0xA /* DISCL_NONEXCLUSIVE | DISCL_BACKGROUND */ };
+    call("IDirectInputDeviceA::SetCooperativeLevel", 3, sc);
+    ok("...a non-exclusive one: the pointer too", g_relative == 0);
+    hle_dinput_relative_shared(1);
+    ok("...unless the host shares it", g_relative == 1);
+    hle_dinput_relative_shared(0);
+    ok("...and not after", g_relative == 0);
+    axis_mode(mouse, 0);
 
     /* the keyboard: a key down and up, by its DIK code */
     uint32_t keyboard = device(di, 0x6F1D2B61u, 256, 256);
