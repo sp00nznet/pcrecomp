@@ -682,6 +682,13 @@ CASES = [
     # sahf; setp cl -- stored first so TOP (which fnstsw does not model) is 0
     Case('fsin.c2', bytes.fromhex('dd06' 'd9e5' 'd9fe' 'dd1f' 'dfe0' '9e' '0f9ac1'),
          mem={SCRATCH: struct.pack('<d', 0.5) + bytes(24)}, undef=('OF',)),
+    # MSVC's fprem helper: fnstenv; set a condition bit in the stored status;
+    # fldenv; fnstsw ax. fld [esi]; fld [esi+4]; fcompp; fnstenv [edi];
+    # or byte [edi+5], 1; fldenv [edi]; fnstsw ax; then the image is cleared
+    # (mov [edi+n], ecx): its reserved halves, tags and pointers differ.
+    Case('fnstenv.fldenv', bytes.fromhex('d906' 'd94604' 'ded9' 'd937' '804f0501' 'd927' 'dfe0' '890f'
+                                         '894f04' '894f08' '894f0c' '894f10' '894f14' '894f18'),
+         regs={'ecx': 0}, mem={SCRATCH: struct.pack('<ff', 1.0, 1.0) + bytes(24)}, undef=('AF',)),
     # fsincos leaves ST(0)=cos, ST(1)=sin: fld qword [esi]; fsincos;
     # fstp qword [edi]; fstp qword [edi+8] (MechCommander 2's camera)
     Case('fsincos', bytes.fromhex('dd06' 'd9fb' 'dd1f' 'dd5f08'),

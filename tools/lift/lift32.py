@@ -269,6 +269,12 @@ DOS_OPS = {'int', 'iretd', 'in', 'out', 'insb', 'insw', 'insd', 'outsb', 'outsw'
 # host keeps g_seg_* and the matching *_BASE in step (recomp_set_seg).
 DOS_SEG_IDX = {X86_REG_ES: 0, X86_REG_FS: 4, X86_REG_GS: 5}
 
+# The x87 status word's C0-C3, from the last compare or fxam (see fnstsw).
+FPU_STATUS = ("((_fpu_cmp >= 0x10000) ? (uint32_t)(_fpu_cmp & 0x4700) : "
+              "_fpu_cmp == 2 ? 0x4500u : _fpu_cmp < 0 ? 0x0100u : "
+              "_fpu_cmp == 0 ? 0x4000u : 0x0000u)")
+
+
 class Lifter:
     """Lifts x86 instructions to C code using a global register model."""
 
@@ -2061,9 +2067,7 @@ class Lifter:
             # An fxam result is carried as 0x10000 | its C3..C0 bits (tested as
             # >= 0x10000: the fcom "less" state is -1, which has bit 16 set) and
             # reported verbatim.
-            sw = ("((_fpu_cmp >= 0x10000) ? (uint32_t)(_fpu_cmp & 0x4700) : "
-                  "_fpu_cmp == 2 ? 0x4500u : _fpu_cmp < 0 ? 0x0100u : "
-                  "_fpu_cmp == 0 ? 0x4000u : 0x0000u)")
+            sw = FPU_STATUS
             if ops and ops[0].type == X86_OP_REG:
                 lines.append(f"eax = (eax & 0xFFFF0000u) | {sw}; {comment}")
             elif ops and ops[0].type == X86_OP_MEM:
@@ -2217,6 +2221,22 @@ class Lifter:
             # pair round-trips through memory we never interpret, so as long as
             # both sides are no-ops the stack is exactly where it was.
             lines.append(f"/* {m}: FPU state is not a memory image here */ {comment}")
+
+        elif m in ('fnstenv', 'fstenv', 'fldenv') and ops and ops[0].type == X86_OP_MEM:
+            # The 28-byte environment, as far as it is modelled: the control
+            # word and C0-C3. MSVC's fprem helpers (the FDIV-bug workaround)
+            # store it, put the first fprem's condition bits in the status
+            # word and load it back. TOP, the tags (written as empty) and the
+            # pointers are not modelled, and a load ignores them.
+            addr = self._fmt_mem_addr(ops[0].mem)
+            if m == 'fldenv':
+                lines.append(f"{{ uint32_t _e = {addr}; _fpu_cw = MEM16(_e); "
+                             f"_fpu_cmp = (int)(0x10000u | (MEM16(_e + 4) & 0x4700u)); }} {comment}")
+            else:
+                lines.append(f"{{ uint32_t _e = {addr}; MEM32(_e) = 0xFFFF0000u | _fpu_cw; "
+                             f"MEM32(_e + 4) = 0xFFFF0000u | {FPU_STATUS}; MEM32(_e + 8) = 0xFFFFFFFFu; "
+                             f"MEM32(_e + 12) = MEM32(_e + 16) = MEM32(_e + 20) = 0; MEM32(_e + 24) = 0xFFFF0000u; "
+                             f"_fpu_cw |= 0x3F; }} {comment}")
 
         elif m == 'fbld':
             addr = self._fmt_mem_addr(ops[0].mem)
