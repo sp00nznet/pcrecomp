@@ -51,9 +51,16 @@ static void mute(int on) { (void)on; mute_calls++; }
 #ifdef _WIN32
 static int game_keys;               /* what reached a present_attach'd window's own procedure */
 static LPARAM game_mouse;
+static char game_said[64];          /* its mouse messages: m, D or U, and the last one's flags in game_mk */
+static WPARAM game_mk;
+static int game_held;               /* it still had the mouse when the button came up */
 static LRESULT CALLBACK game_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_KEYDOWN) game_keys++;
-    if (m == WM_MOUSEMOVE) game_mouse = lp;
+    if (m >= WM_MOUSEMOVE && m <= WM_LBUTTONUP) {
+        game_mouse = lp, game_mk = wp;
+        if (m == WM_LBUTTONUP) game_held = GetCapture() == h;
+        if (strlen(game_said) < sizeof game_said - 1) strcat(game_said, m == WM_MOUSEMOVE ? "m" : m == WM_LBUTTONDOWN ? "D" : "U");
+    }
     return DefWindowProcA(h, m, wp, lp);
 }
 #endif
@@ -195,13 +202,81 @@ int main(int argc, char** argv) {
               present_pad_line(l4, 4) && present_pad_mapped("a") == VK_LBUTTON && !present_pad_line(l5, 5));
         remove(ini);
     }
-    /* present_attach: a window the game draws itself (hidden, as a --headless run's is) */
+    /* present_show: the game's window, its mouse in frame pixels: every pixel of
+     * the picture is reached, and is the one drawn under the pointer */
     {
+        static uint8_t big[640 * 480];
+        present_frame g = { big, 640, 480, 8, 640, pal, 0, 0 };
+        static const int sizes[][2] = { { 640, 480 }, { 853, 640 }, { 1000, 517 }, { 1440, 1080 }, { 1921, 1003 } };
         WNDCLASSA wc = { 0 };
         wc.lpfnWndProc = game_proc;
         wc.lpszClassName = "present_selftest_game";
         RegisterClassA(&wc);
         HWND h = CreateWindowExA(0, wc.lpszClassName, "game", WS_POPUP, 0, 0, 640, 480, NULL, NULL, NULL, NULL);
+        int bad = 0, i, scale;
+        g_present.fullscreen = 0, g_present.gdi = 1;
+        present_show(h, &g);
+        ShowWindow(h, SW_HIDE);
+        for (scale = 0; scale < PRESENT_SCALES; scale++)
+            for (i = 0; i < (int)(sizeof sizes / sizeof sizes[0]); i++) {
+                RECT c;
+                present_rect d;
+                g_present.scale = scale;
+                SetWindowLongA(h, GWL_STYLE, WS_POPUP);
+                SetWindowPos(h, NULL, 0, 0, sizes[i][0], sizes[i][1], SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                GetClientRect(h, &c);
+                present_show(h, &g);
+                present_fit(c.right, c.bottom, &g, scale, &d);
+                int dw = d.right - d.left, was = -1;
+                for (int x = d.left; x < d.right; x++) {
+                    int want = (int)((x - d.left + 0.5) * 640 / dw);
+                    SendMessageA(h, WM_MOUSEMOVE, 0, MAKELPARAM(x, d.top));
+                    if (LOWORD(game_mouse) != want || (dw >= 640 && want > was + 1)) bad++;
+                    was = want;
+                }
+                if (was != 639) bad++;
+            }
+        check("show: at every scaling and size the mouse is on the pixel drawn there, first to last", !bad);
+        RECT c;
+        present_rect d;
+        g_present.scale = PRESENT_INTEGER;
+        SetWindowPos(h, NULL, 0, 0, 1000, 600, SWP_NOZORDER | SWP_NOACTIVATE);
+        present_show(h, &g);
+        GetClientRect(h, &c);
+        present_fit(c.right, c.bottom, &g, PRESENT_INTEGER, &d);
+        game_said[0] = 0;
+        SendMessageA(h, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(2, 2));
+        SendMessageA(h, WM_LBUTTONUP, 0, MAKELPARAM(2, 2));
+        check("show: a press on the bars is not the game's", !game_said[0]);
+        SendMessageA(h, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(d.left + 10, d.top + 20));
+        int held = GetCapture() == h;
+        SendMessageA(h, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(-50, d.top + 30));
+        int edge = game_mouse == MAKELPARAM(0, 30);
+        SendMessageA(h, WM_LBUTTONUP, 0, MAKELPARAM(-60, d.top + 30));
+        check("show: a drag that leaves the picture is held to it and ends", held && edge && game_held && !strcmp(game_said, "DmU") && GetCapture() != h);
+        /* the pad's pointer (pad.c posts these): 1/1000 pixels of a 320-wide picture */
+        SendMessageA(h, WM_MOUSEMOVE, 0, MAKELPARAM(d.left + 100, d.top + 100));
+        game_said[0] = 0;
+        SendMessageA(h, PRESENT_WM_PAD_POINTER, 5000, (LPARAM)-10000);
+        int moved = game_mouse == MAKELPARAM(110, 80);
+        SendMessageA(h, WM_MOUSEMOVE, 0, MAKELPARAM(d.left + 100, d.top + 100));   /* Windows', with no motion */
+        SendMessageA(h, PRESENT_WM_PAD_BUTTON, 1, 1);
+        int down = game_mouse == MAKELPARAM(110, 80) && game_mk == MK_LBUTTON;
+        SendMessageA(h, PRESENT_WM_PAD_POINTER, 1000, 0);
+        int drag = game_mk == MK_LBUTTON;
+        SendMessageA(h, PRESENT_WM_PAD_BUTTON, 1, 0);
+        check("show: the pad's pointer and button reach the game's procedure as the mouse's", moved && down && drag &&
+              !strcmp(game_said, "mDmU") && game_mk == 0);
+        SendMessageA(h, PRESENT_WM_PAD_BUTTON, 1, 1);
+        SendMessageA(h, WM_ACTIVATE, WA_INACTIVE, 0);
+        check("show: a button held when the window loses the focus is let go", !strcmp(game_said, "mDmUDU"));
+        present_release();
+        g_present.gdi = 0;
+        DestroyWindow(h);
+    }
+    /* present_attach: a window the game draws itself (hidden, as a --headless run's is) */
+    {
+        HWND h = CreateWindowExA(0, "present_selftest_game", "game", WS_POPUP, 0, 0, 640, 480, NULL, NULL, NULL, NULL);
         g_present.fullscreen = 0;
         present_attach(h);
         check("attach: the presenter's window, its style a window's, still hidden",

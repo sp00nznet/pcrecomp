@@ -6,6 +6,11 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- present: `controller.ini`'s pointer and mouse buttons (`pointer = left_stick`, `a = MOUSE1`) work in the game's own
+  window (`present_show`) too: its procedure gets them as mouse messages. That window's mouse now behaves as the
+  presenter's own: a held button keeps the mouse, so a drag that leaves the window ends; a press on the bars is not
+  the game's; losing the focus lets the buttons go. `present_selftest` checks every pixel's mapping at five sizes and
+  the five scalings. (SimTunes) (#324)
 - native32: `native32_session_mute(on)`: this process's sound session muted or not, its level left alone, for
   a title's own Mute (the presenter's `mute` hook). (SimTunes) (#322)
 - dos32: reading the timer's counter 0 gives the low byte first, honours a latch, and counts from when
