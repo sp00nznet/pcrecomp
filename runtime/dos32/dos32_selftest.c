@@ -1,5 +1,5 @@
 /*
- * dos32_selftest.c - the keyboard controller (ports 60h and 64h), with no game.
+ * dos32_selftest.c - the keyboard controller (ports 60h and 64h) and mode X's CRTC, with no game.
  *
  *   clang-cl /I. /I..\recomp32 dos32_selftest.c user32.lib winmm.lib
  *
@@ -28,6 +28,7 @@ int main(void) {
     M = calloc(1, 0x10000);
     g_mem_base = (uintptr_t)M;
     InitializeCriticalSection(&input_lock);
+    InitializeCriticalSection(&video_lock);
     g_esp = 0x8000; g_if = 1;
     pmvec[9].off = HOSTVEC_VA + 9;
 
@@ -50,6 +51,16 @@ int main(void) {
     out8(0x60, 0xFF);
     poll_input();
     CHECK(runs == 4 && in8(0x60) == 0xAA);
+
+    /* Mode X: the BIOS's CRTC is 320x200 at 70 Hz; the usual 320x240 is at 60. Chained, neither counts. */
+    static const uint8_t x240[][2] = { { 6, 0x0D }, { 7, 0x3E }, { 0x12, 0xDF } };
+    vmode = 0x13; memcpy(crtc, crtc13, sizeof crtc13);
+    seq[4] = 6; crtc_geometry();
+    CHECK(vw == 320 && vh == 200 && frame_hz == 70.0);
+    for (int i = 0; i < 3; i++) { out8(0x3D4, x240[i][0]); out8(0x3D5, x240[i][1]); }
+    CHECK(vw == 320 && vh == 240 && frame_hz > 59.6 && frame_hz < 59.8);
+    seq[4] = 14; crtc_geometry();
+    CHECK(vw == 320 && vh == 200 && frame_hz == 70.0);
 
     printf("dos32 selftest: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;

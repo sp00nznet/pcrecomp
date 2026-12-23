@@ -184,6 +184,11 @@ Mode 13h reads the window at `0xA0000`. VESA 640x400 to 1024x768 at 8 bpp,
 banked (the 64 KB window swaps with a host copy on a bank switch) or linear.
 `dos32_frame` renders the current screen through the DAC for the host.
 
+A mode 13h program that turns chain-4 off (mode X) gets the picture it sets in the
+CRTC: its size (320x240, 256x224...), start address and pitch, its retrace rate from the
+CRTC totals and the dot clock, and pel panning. Take the picture from `dos32_on_retrace`,
+on the guest's thread: from another one it can catch a frame with some planes drawn.
+
 ## Time
 
 Guest time drives the PIT, the BIOS tick, the 70 Hz frame clock and the DOS
@@ -277,8 +282,7 @@ Deliberate shortcuts, each with what would lift it:
   save time. That is fine for a game that keeps no files open between frames;
   otherwise record each handle's path and position and reopen them.
 - Implicit es (`stos`, `movs` destination) is flat; only explicit `es:` has a base.
-- No unchained VGA (mode X) and no planar EGA: reported once if a program
-  turns chain-4 off.
+- No planar EGA, no split screen (line compare) in mode X.
 - Sound hardware on the bus only with `sb.c` (a Sound Blaster Pro and its FM
   chip); otherwise the Sound Blaster, MPU-401 and AdLib ports read 0xFF. No
   MPU-401, Gravis or 16-bit DMA. A program that calls a sound library is

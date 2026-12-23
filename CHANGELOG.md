@@ -6,6 +6,8 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- dos32: mode X: the picture's size and the retrace rate follow the CRTC and the dot clock, and pel
+  panning works. Chained mode 13h is as before. (Micro Machines 2) (#320)
 - dos32 `sb.c`: auto-init blocks shorter than the mixer's pull are played on the guest's clock, each
   refilled before it is read again; they buzzed. (Micro Machines 2's 14 ms blocks) (#316)
 - dos32: `cfg.env`, one more environment string for the program (`BLASTER=...`). (#317)
