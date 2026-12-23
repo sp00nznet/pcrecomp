@@ -202,6 +202,14 @@ int present_pad_read(present_pad* p);
  * The F10 menu gains "Xbox controller" (on/off, [section] controller) and
  * "Edit controller.ini". Starts a thread; call once. */
 void present_pad_keys(const char* defaults);
+/* For a game that reads a joystick (native32_input_joy): the sticks and
+ * triggers as they are and the inputs controller.ini gives JOY1..JOY16, 125
+ * times a second on the mapper's thread; all zero while there is no pad, it is
+ * switched off or the window is not in front. Set before present_pad_keys. */
+extern void (*present_pad_joystick)(const present_pad* p, unsigned buttons);
+/* 1: the mapper's keys go in by SendInput, for a game that reads the keyboard
+ * through DirectInput and would miss a posted one. */
+extern int present_pad_sendinput;
 
 #ifdef __cplusplus
 }

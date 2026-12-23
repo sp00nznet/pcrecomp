@@ -153,6 +153,13 @@ left it and is held to the picture; a title with an absolute `mouse` gets it the
 mouse move where nothing moved (a window above it changed, the focus came back): those are
 ignored, or they took the pad's pointer back to where the mouse was.
 
+A game with joystick code of its own gets the stick itself: `present_pad_joystick` is handed the
+sticks and triggers as they are and the inputs `controller.ini` gives `JOY1` to `JOY16`, and the
+title passes them to `native32_input_joy`, a DirectInput joystick of the host's
+(`native32_input_joystick`; Episode I Racer steers with it). `present_pad_sendinput = 1` sends the
+mapper's keys with SendInput, for a game that reads the keyboard through DirectInput and never sees
+a posted one.
+
 ## Checking it with no screen
 
 `present_test(dir)` draws the title's picture through every scaling at 1440x1080, offscreen, into
