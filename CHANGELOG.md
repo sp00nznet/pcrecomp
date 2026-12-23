@@ -6,6 +6,8 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- native32: `native32_input_cursor(x, y)` puts the virtual cursor (`GetCursorPos` under synthetic input)
+  at a place on the screen, so a scripted click lands where it points. (#303)
 - drive32, native32: setjmp/longjmp of a CRT linked into the image. drive32 knows MSVC's `_setjmp3` and
   `longjmp` by their code: each setjmp call gets a landing pad and notes its address in the jmp_buf, and
   longjmp's body is the runtime's `recomp_eh_longjmp` (native32's `eh32.c`, and `ntposix.c` off Windows).

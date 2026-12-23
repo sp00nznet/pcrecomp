@@ -306,6 +306,7 @@ void native32_input_synthetic(int on);
 void native32_input_mouse(int dx, int dy, int dz);
 void native32_input_button(int b, int down);
 void native32_input_key(int dik, int down);
+void native32_input_cursor(int x, int y);   /* the virtual cursor, screen coordinates */
 
 /* A look at every Windows -> guest call (a window procedure, a hook, ...):
  * in, at the guest stack's copy of its arguments before it runs; out, at
