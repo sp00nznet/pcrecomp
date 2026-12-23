@@ -102,8 +102,11 @@ def scope_table(read, table, levels):
         if not raw or len(raw) < 12:
             break
         enclosing, flt, handler = struct.unpack('<3I', raw)
-        if not (enclosing == 0xFFFFFFFF or enclosing < k) or not handler:
-            break                       # past the table (disasm32.seh_entries' rule)
+        # Past the table (disasm32.seh_entries' rule), or in the 4 bytes of padding
+        # before the next one, whose -1 then reads as a filter and its filter as
+        # this function's __except block.
+        if not (enclosing == 0xFFFFFFFF or enclosing < k) or not handler or flt == 0xFFFFFFFF:
+            break
         out.append((flt, handler))
     return out
 
@@ -248,6 +251,9 @@ def _selftest():
     put(0x5000, bytes.fromhex('558bec'))       # _except_handler3: not a FuncInfo stub
     seh = list(md.disasm(read(0x1600, 40), 0x1600))
     assert frame(md, read, seh) == ({0x1710}, 4), frame(md, read, seh)
+    # A one-level table (a __finally), then padding and the next function's.
+    put(0x4100, struct.pack('<7I', 0xFFFFFFFF, 0, 0x1720, 0, 0xFFFFFFFF, 0x1700, 0x1710))
+    assert scope_table(read, 0x4100, 64) == [(0, 0x1720)], scope_table(read, 0x4100, 64)
     # The same table through XP's __SEH_prolog at 0x6000: push 0x20; push 0x4000; call 0x6000.
     put(0x6000, bytes.fromhex('6800500000') + SEH_PROLOG[5:])
     put(0x1800, bytes.fromhex('6a20' '6800400000' 'e8f4470000'))

@@ -1707,6 +1707,7 @@ static native32_shim_t g_builtin[] = {
     { "TerminateThread", shim_TerminateThread },
     { "VirtualProtect", shim_VirtualProtect },
     { "VirtualAlloc", shim_VirtualAlloc },
+    { "VirtualQuery", shim_VirtualQuery },
     { "DirectInputCreateA", shim_DirectInputCreateA }, { "DirectInputCreateW", shim_DirectInputCreateW },
     { "DirectInputCreateEx", shim_DirectInputCreateEx }, { "DirectInput8Create", shim_DirectInput8Create },
     { "GetCursorPos", shim_GetCursorPos }, { "SetCursorPos", shim_SetCursorPos },
