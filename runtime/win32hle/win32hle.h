@@ -315,6 +315,7 @@ extern const win32hle_shim win32hle_module[];         /* modules, resources, cur
 extern const win32hle_shim win32hle_eh32[];           /* _CxxThrowException: guest C++ exceptions (eh32.c) */
 /* _CxxThrowException as a shim: dispatched to the guest's own catch blocks. */
 void hle_eh_throw(void);
+void hle_eh_raise(uint32_t n, uint32_t args);          /* RaiseException(0xE06D7363): a throw by a C runtime in the exe */
 extern const win32hle_shim win32hle_gdi32[];
 extern const win32hle_shim win32hle_gdidc[];          /* DCs, fonts, text (SDL2_ttf) */
 uint32_t hle_gdi_surface_dc(uint8_t *px, int w, int h, int pitch, int bpp);   /* a DC drawing into those pixels */

@@ -175,8 +175,8 @@ def lift_module(path, catalog, args, out, extra_roots):
     # into _except_handler3.
     frames, inner = {}, {}
     for a in sorted(byaddr):
-        head = list(md.disasm(code[a - cs:a - cs + 64], a, 12))
-        if not any(i.op_str == 'dword ptr fs:[0], esp' for i in head):
+        head = list(md.disasm(code[a - cs:a - cs + 5 * eh32.FRAME_WINDOW], a, eh32.FRAME_WINDOW))
+        if not any(i.op_str in ('dword ptr fs:[0], esp', 'dword ptr fs:[0], eax') for i in head):
             continue
         reached = set()
         end, _ = true_extent(md, code, cs, a, min(a + EXTENT_REACH, ce), set(byaddr), reached=reached)

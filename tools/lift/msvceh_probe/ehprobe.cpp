@@ -66,6 +66,25 @@ __declspec(noinline) int recurse(int d) {
     catch (const Obj& e) { try { if (d) r = recurse(d - 1); throw_obj(e.code); } catch (const Obj& f) { r += f.code * 10; } r += e.code; }
     return r;
 }
+/* Locals on a realigned stack: the arguments are on ebx, and ebp is not at a fixed distance from the entry esp. */
+__declspec(noinline) int sum16(const int* p) { return ((UINT_PTR)p & 15) ? -1000 : p[0] + p[3]; }
+__declspec(noinline) int aligned(int v, int w) {
+    __declspec(align(16)) int m[4] = { v, 0, 0, w };
+    int r = 0;
+    try { throw_obj(v); } catch (const Obj& e) { r = e.code * 100 + sum16(m); }
+    return r * 10 + sum16(m) + w;
+}
+/* A /GS cookie before the frame is linked. */
+__declspec(noinline) void fill(volatile char* b, int n) { for (int i = 0; i < n; i++) b[i] = (char)i; }
+#pragma strict_gs_check(push, on)
+__declspec(noinline) int cookie(int v) {
+    char b[40];
+    int r = 0;
+    fill(b, 40);
+    try { throw_obj(v); } catch (const Obj& e) { r = e.code * 100 + b[v]; }
+    return r + b[7];
+}
+#pragma strict_gs_check(pop)
 struct NoDtor { int a, b; };
 __declspec(noinline) int pod(int v) { try { if (v) throw NoDtor{ v, 2 }; } catch (NoDtor n) { return n.a * 10 + n.b; } return 0; }
 
@@ -100,6 +119,8 @@ int main() {
     O("obj_replace", obj_replace(argc + 4), 16, 2);
     O("rethrow_inside", rethrow_inside(argc + 4), 155, 1);
     O("recurse", recurse(argc + 1), 66, 6);
+    O("aligned", aligned(argc + 2, 4), 3070 + 7 + 4, 1);
+    O("cookie", cookie(argc + 2), 310, 1);
     T("pod", pod(argc), 12);
     T("seh_raise", seh_raise(0xE0000042), 0x42);
     T("seh_finally", seh_finally(0xE0000043), 1);
