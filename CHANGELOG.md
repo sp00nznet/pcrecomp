@@ -6,6 +6,7 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- present: `PAUSE` is a key a pad's input can press, in `controller.ini`. (#315)
 - present: `present_title.cursor`, the pointer to show over the picture in `present_run`'s window, for a
   game that uses Windows' own and draws none (Road Rash's menus). Without it there is none, as before. (#313)
 - lift32: `fnstenv`, `fstenv` and `fldenv`, as far as they are modelled: the control word and the
