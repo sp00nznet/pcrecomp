@@ -303,12 +303,18 @@ static const dos32_module* mods;
 static int mod_n;
 static uint32_t mod_load[DOS32_MAX_MODULES];
 
+void dos32_module_at(int m, uint32_t p) {
+    if (m < 0 || m >= mod_n) return;
+    /* the newest load wins: whatever module lay there is gone */
+    for (int i = 0; i < mod_n; i++)
+        if (mod_load[i] && mod_load[i] < p + mods[m].size && p < mod_load[i] + mods[i].size) mod_load[i] = 0;
+    mod_load[m] = p;
+    LOG("dos32: module %d loaded at %08X\n", m, p);
+}
+
 static void module_loaded(uint32_t p, uint32_t n) {
     for (int i = 0; i < mod_n; i++)
-        if (n == mods[i].size && !memcmp(LIN(p), mods[i].bytes, n)) {
-            mod_load[i] = p;
-            LOG("dos32: module %d loaded at %08X\n", i, p);
-        }
+        if (mods[i].bytes && n == mods[i].size && !memcmp(LIN(p), mods[i].bytes, n)) { dos32_module_at(i, p); return; }
 }
 
 static recomp_func_t module_lookup(uint32_t va) {

@@ -26,6 +26,10 @@ extern "C" {
  * time with its offset 0 at vbase. size/bytes are the file's. */
 #define DOS32_MAX_MODULES 16
 typedef struct { uint32_t vbase, size; const uint8_t* bytes; } dos32_module;
+/* A module the program does not read in one piece (a C library's buffered reads, a loader that
+ * strips a header): give it no bytes, and say from an override of the loader that cfg->modules[m]
+ * is now at p. */
+void dos32_module_at(int m, uint32_t p);
 
 typedef struct {
     const char* root;      /* host folder that is drive C: */
