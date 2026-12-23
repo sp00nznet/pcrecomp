@@ -102,6 +102,9 @@ typedef struct {
     void (*command)(int id);  /* one of them was chosen */
     const char* (*note)(void);/* a few words for the title bar now, or NULL */
     void (*mute)(int on);     /* set: the menu has Mute, and the sound follows g_present.muted */
+    void* (*cursor)(void);    /* Windows, present_run, absolute mouse: the pointer over the picture
+                               * now (an HCURSOR), for a game that uses Windows' and draws none;
+                               * NULL: none */
 } present_hooks;
 
 /* Defined by the title. */

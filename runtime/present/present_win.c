@@ -457,7 +457,8 @@ static LRESULT CALLBACK own_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             POINT p;
             GetCursorPos(&p);
             ScreenToClient(h, &p);
-            SetCursor(on_bars(MAKELPARAM(p.x, p.y)) ? LoadCursor(NULL, IDC_ARROW) : NULL);
+            SetCursor(on_bars(MAKELPARAM(p.x, p.y)) ? LoadCursor(NULL, IDC_ARROW) :
+                      present_title.cursor && !present_captured ? (HCURSOR)present_title.cursor() : NULL);
             return TRUE;
         }
         break;
