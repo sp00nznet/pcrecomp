@@ -312,25 +312,6 @@ def table_va(m):
 SCAN_WINDOW = 8192
 
 
-class _Mem:
-    """A memory operand's addressing, copied out of capstone (decode cache)."""
-    __slots__ = ('base', 'index', 'scale', 'disp')
-
-    def __init__(self, m):
-        self.base, self.index, self.scale, self.disp = m.base, m.index, m.scale, m.disp
-
-
-class _Op:
-    """The operand fields this tool reads (type, imm, mem), without the
-    capstone detail struct behind them: what the decode cache keeps."""
-    __slots__ = ('type', 'imm', 'mem')
-
-    def __init__(self, op):
-        self.type = op.type
-        self.imm = op.imm if op.type == X86_OP_IMM else 0
-        self.mem = _Mem(op.mem) if op.type == X86_OP_MEM else None
-
-
 class Disassembler:
     def __init__(self, pe_data: bytes, image_base: int, sections: list):
         """
@@ -570,7 +551,7 @@ class Disassembler:
         instructions again.
 
         With the cache each address is decoded once and kept as plain fields,
-        its operands as _Op (type, imm, mem): all this tool reads of them, and
+        its operands as _LightOp: all this tool reads of them, and
         none of the capstone detail struct, which is what memory went on
         before release_operands. Opt-in because the lifter, driven in process,
         reads full capstone operands from these instructions; the JSON CLI
@@ -595,7 +576,7 @@ class Disassembler:
         if not data:
             return
         for insn in decode(self.md, data, cur):
-            ops = tuple(_Op(o) for o in insn.operands) if insn.operands else ()
+            ops = tuple(_LightOp(o) for o in insn.operands) if insn.operands else ()
             raw = bytes(insn.bytes)
             cache[insn.address] = (insn.size, insn.mnemonic, insn.op_str, raw, ops)
             yield Instruction(address=insn.address, size=insn.size, mnemonic=insn.mnemonic,
