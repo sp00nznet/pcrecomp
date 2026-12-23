@@ -1373,19 +1373,25 @@ typedef HRESULT (WINAPI *di_enum_t)(void*, DWORD, void*, void*, DWORD);
 typedef BOOL (WINAPI *di_cb_t)(const void*, void*);
 static di_enum_t g_di_enum[2];        /* the real EnumDevices, A and W */
 typedef struct { di_cb_t cb; void* ref; int stop; } di_split_t;
+/* dinput32.c: the host's joystick, and the pads it stands for. */
+static int di_joy_on(void), di_joy_hides(const void* ddi);
+static const void* di_joy_instance(int w);
 static BOOL WINAPI di_split_cb(const void* ddi, void* ctx) {
     di_split_t* s = (di_split_t*)ctx;
+    if (di_joy_hides(ddi)) return TRUE;
     BOOL r = s->cb(ddi, s->ref);      /* a guest callback: runs lifted, through the trampoline */
     if (!r) s->stop = 1;
     return r;
 }
 static HRESULT di_enum_split(int w, void* self, DWORD type, void* cb, void* ref, DWORD flags) {
-    if (type & 0xFF) return g_di_enum[w](self, type, cb, ref, flags);
+    DWORD one = type & 0xFF;
+    if (one && !(one == 4 && di_joy_on())) return g_di_enum[w](self, type, cb, ref, flags);
     di_split_t s = { (di_cb_t)cb, ref, 0 };
     static const DWORD types[3] = { 2, 3, 4 };   /* DIDEVTYPE_MOUSE, _KEYBOARD, _JOYSTICK */
     HRESULT hr = 0;
-    for (int i = 0; i < 3 && !s.stop && hr >= 0; i++)
+    for (int i = one ? 2 : 0; i < 3 && !s.stop && hr >= 0; i++)
         hr = g_di_enum[w](self, types[i] | (type & ~0xFFu), (void*)di_split_cb, &s, flags);
+    if (di_joy_on() && !s.stop && hr >= 0) s.cb(di_joy_instance(w), ref);   /* after the real ones */
     return hr;
 }
 static HRESULT WINAPI di_enum_a(void* self, DWORD t, void* cb, void* ref, DWORD f) { return di_enum_split(0, self, t, cb, ref, f); }

@@ -307,6 +307,14 @@ void native32_input_mouse(int dx, int dy, int dz);
 void native32_input_button(int b, int down);
 void native32_input_key(int dik, int down);
 void native32_input_cursor(int x, int y);   /* the virtual cursor, screen coordinates */
+/* A joystick of the host's, for a game that reads one through DirectInput 1-7:
+ * listed last by EnumDevices under this name, and answered from the state
+ * below (a DIJOYSTATE: axes X, Y, Z, Rx, Ry, Rz as -1..1, 16 button bits, the
+ * hat in 1/100 degrees or -1). XInput pads are left out of the list, since
+ * the host reads those itself: otherwise the game would have the pad twice.
+ * Call native32_input_joystick before the game starts DirectInput. */
+void native32_input_joystick(const char* name);
+void native32_input_joy(const float axes[6], unsigned buttons, int hat);
 
 /* A look at every Windows -> guest call (a window procedure, a hook, ...):
  * in, at the guest stack's copy of its arguments before it runs; out, at
