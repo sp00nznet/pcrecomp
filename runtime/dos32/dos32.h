@@ -90,6 +90,13 @@ void dos32_mouse(int x, int y, int buttons);
  * pointer to feed it. dos32_mouse switches back to absolute. */
 void dos32_mouse_move(double dx, double dy, int buttons);
 
+/* The game port (201h): stick n (0 or 1; buttons bits 0 and 1) as it is now, x and y -1..1 with y
+ * down. A write to the port starts each axis's one-shot, which ends after 24 us (left, up) to
+ * 1.12 ms (right, down), as the 100k sticks of the time: the program times it itself, in a loop or
+ * from its timer's ticks. A stick not connected never ends its one-shots, as an empty port. Until
+ * the first call the port reads as it did without this (0xF0). */
+void dos32_joystick(int n, int connected, double x, double y, int buttons);
+
 /* Pace: the guest thread calls this between frames when it waits on the
  * retrace; the platform layer may set it to throttle or to speed up. */
 extern double dos32_speed;        /* 1.0 = the PIT runs at its real rate */
