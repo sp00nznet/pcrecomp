@@ -95,7 +95,7 @@ int present_pad_sendinput;
 int present_pad_key_vk(const char* v) {
     static const struct { const char* n; int vk; } names[] = {
         { "NONE", 0 }, { "MOUSE1", VK_LBUTTON }, { "MOUSE2", VK_RBUTTON }, { "MOUSE3", VK_MBUTTON }, { "SPACE", VK_SPACE }, { "CTRL", VK_CONTROL }, { "SHIFT", VK_SHIFT }, { "ALT", VK_MENU },
-        { "TAB", VK_TAB }, { "ENTER", VK_RETURN }, { "ESCAPE", VK_ESCAPE }, { "BACKSPACE", VK_BACK },
+        { "TAB", VK_TAB }, { "ENTER", VK_RETURN }, { "ESCAPE", VK_ESCAPE }, { "BACKSPACE", VK_BACK }, { "PAUSE", VK_PAUSE },
         { "UPARROW", VK_UP }, { "DOWNARROW", VK_DOWN }, { "LEFTARROW", VK_LEFT }, { "RIGHTARROW", VK_RIGHT },
         { "INS", VK_INSERT }, { "DEL", VK_DELETE }, { "HOME", VK_HOME }, { "END", VK_END }, { "PGUP", VK_PRIOR },
         { "PGDN", VK_NEXT }, { "[", VK_OEM_4 }, { "]", VK_OEM_6 }, { "SEMICOLON", VK_OEM_1 }, { "'", VK_OEM_7 },
