@@ -20,7 +20,7 @@ unpacks, the conversions, ldmxcsr/stmxcsr, and the integer SSE2 forms that
 MSVC's code and its CRT's SSE2 math library use (pxor/pand/por/pandn,
 psrldq/pslldq, the punpck* unpacks, pshufd/pshuflw/pshufhw, padd/psub on
 bytes to quadwords, pmuludq, movd/movq, the lane shifts, pcmpeq/pcmpgt,
-pextrw/pinsrw, pmovmskb, pmaxsw/pminsw). Not the rest of
+pextrw/pinsrw, pmovmskb, pmaxsw/pminsw, pmaxub/pminub, the packs). Not the rest of
 packed integer SSE2: anything else with an xmm operand lifts as a counted
 UNIMPLEMENTED line, never as its MMX namesake.
 Checked against hardware by tools/lift/difftest.py (the sse.* cases).
@@ -260,10 +260,15 @@ def lift_sse(L, m, ops, comment):
         dd = f"(int8_t)_xmm[{di}].u8[_k]" if k == 'i8' else f"_xmm[{di}].{k}[_k]"
         return one(f"{{ xmm_t _s = {X(s)}; for (int _k = 0; _k < {n}; _k++) "
                    f"_xmm[{di}].{uk}[_k] = ({dd} {o} {rd}) ? ({_CT[uk]})~0u : 0; }}")
-    if m in ('pmaxsw', 'pminsw') and di is not None:
-        o = '>' if m == 'pmaxsw' else '<'
-        return one(f"{{ xmm_t _s = {X(s)}; for (int _k = 0; _k < 8; _k++) "
-                   f"if (_s.i16[_k] {o} _xmm[{di}].i16[_k]) _xmm[{di}].i16[_k] = _s.i16[_k]; }}")
+    if m in ('pmaxsw', 'pminsw', 'pmaxub', 'pminub') and di is not None:
+        o = '>' if m.startswith('pmax') else '<'
+        k, n = ('i16', 8) if m.endswith('sw') else ('u8', 16)
+        return one(f"{{ xmm_t _s = {X(s)}; for (int _k = 0; _k < {n}; _k++) "
+                   f"if (_s.{k}[_k] {o} _xmm[{di}].{k}[_k]) _xmm[{di}].{k}[_k] = _s.{k}[_k]; }}")
+    if m in ('packssdw', 'packsswb', 'packuswb') and di is not None:
+        # the destination's eight bytes, then the source's: the MMX form of each
+        return one(f"{{ xmm_t _s = {X(s)}; _xmm[{di}].u64[0] = mmx_{m}(_xmm[{di}].u64[0], _xmm[{di}].u64[1]); "
+                   f"_xmm[{di}].u64[1] = mmx_{m}(_s.u64[0], _s.u64[1]); }}")
     if m == 'pextrw' and _xi(s) is not None:
         return one(f"{L._fmt_write(d, f'(uint32_t)_xmm[{_xi(s)}].u16[{ops[2].imm & 7}]')};")
     if m == 'pinsrw' and di is not None:

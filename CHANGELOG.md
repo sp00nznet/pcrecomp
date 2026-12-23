@@ -1156,6 +1156,8 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- lift32: `packssdw`, `packsswb`, `packuswb`, `pmaxub` and `pminub` on xmm registers, and `pmaxsw`, `pminsw`, `pmaxub`
+  and `pminub` on mm registers; they lifted to nothing. `packssdw` and `pmaxsw` reported by @ostoich in #290. (#327)
 - disasm32, drive32: a jump table of more than 256 entries is read whole when the `cmp`/`ja` before its `jmp` gives
   its size; the cases past 256 were lost (KotOR has a switch of 728, The Movies' D3DX one of 297). Without a bound
   the limit stays 256. Reported by @ostoich in #290. (#326)

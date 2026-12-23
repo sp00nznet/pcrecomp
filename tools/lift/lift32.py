@@ -71,6 +71,10 @@ MMX_BINOPS = {
     'pcmpeqb':   'mmx_pcmpeqb({a}, {b})',
     'pcmpgtb':   'mmx_pcmpgtb({a}, {b})',
     'packsswb':  'mmx_packsswb({a}, {b})',
+    'pmaxsw':    'mmx_pmaxsw({a}, {b})',
+    'pminsw':    'mmx_pminsw({a}, {b})',
+    'pmaxub':    'mmx_pmaxub({a}, {b})',
+    'pminub':    'mmx_pminub({a}, {b})',
 }
 
 # Shifts take their count from an immediate or from another MMX register.
