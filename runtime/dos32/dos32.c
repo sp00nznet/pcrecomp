@@ -2027,11 +2027,14 @@ int dos32_run(const dos32_config* cfg) {
     return exit_code;
 }
 
-/* For a host's debug command: the VGA state in one line. */
+/* For a host's debug command: the VGA's state, and what holds interrupts back. */
 void dos32_vga_dump(void) {
     int dn = 0, pn[4] = { 0 };
     for (int i = 0; i < 256; i++) dn += dac[i][0] | dac[i][1] | dac[i][2] ? 1 : 0;
     for (int p = 0; p < 4; p++) for (int i = 0; i < 0x10000; i++) pn[p] += PLANE(p)[i] != 0;
     printf("[vga] mode %02X start %04X seq2 %X seq4 %X gc5 %X xw %d dac %d planes %d %d %d %d\n", vmode,
            crtc[0x0C] << 8 | crtc[0x0D], seq[2], seq[4], gc[5], xw, dn, pn[0], pn[1], pn[2], pn[3]);
+    printf("[irq] if %d, in an irq %d, PIC mask %02X %02X, IRQ 0 %s, IRQ 1 %s, mouse %d,%d handler %08X\n", g_if, in_irq,
+           pic_mask[0], pic_mask[1], vec_hooked(8) ? "hooked" : "-", vec_hooked(9) ? "hooked" : "-", mouse.x, mouse.y,
+           mouse.handler);
 }

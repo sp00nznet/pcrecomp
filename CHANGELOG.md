@@ -1125,6 +1125,10 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- recomp32: `RECOMP_ITAIL` counts as a back-edge, so a loop the catalog cut into several entries, which
+  goes round by tail calls alone, still lets the host in. Jagged Alliance's main menu is one: it got no
+  timer, keyboard or mouse. `flags_selftest.c`. `dos32_vga_dump` (a host's `vga` command) also says
+  what holds interrupts back: IF, the PIC's masks, the hooked IRQs and the mouse handler. (#305)
 - native32: with a private registry (`native32_registry`), `RegFlushKey` succeeds without flushing the
   real hives. Road Rash flushes HKLM, HKCU and the rest at the start of every race. (#304)
 - native32: a host's `native32_redirect` goes ahead of a built-in shim of the same name

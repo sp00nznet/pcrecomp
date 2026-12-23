@@ -14,6 +14,7 @@
 #define RECOMP_TLS
 #endif
 #define RECOMP_FLAT_MEMORY
+#define RECOMP_YIELD_EVERY 1      /* the host is let in at every tail jump */
 #define RECOMP_GENERATED_CODE     /* the register names, as in lifted C */
 #include "recomp_types.h"
 
@@ -25,7 +26,13 @@ uint32_t g_icall_trace_idx, g_icall_count;
 void recomp_trace_enter(uint32_t va) { (void)va; }
 #endif
 
-static int took_je;
+static int took_je, yields;
+
+/* A host that runs another guest thread at the yield: it leaves its own flags behind. */
+static void other_thread(void) {
+    yields++;
+    g_flag_k = FK_CMP; g_flag_a = 1; g_flag_b = g_eax == 7 ? 2 : 1; g_flag_cf = 0;
+}
 
 #define LOCALS int _fpu_cmp = 0; uint32_t _cf = 0; int _df = 1; \
                uint32_t _flag_k = FK_NONE; uint32_t _flag_a = 0, _flag_b = 0; \
@@ -71,7 +78,9 @@ int main(void) {
     int fails = 0;
     g_esp = (uint32_t)(uintptr_t)&stack[250];
 
-    for (uint32_t v = 0; v < 2; v++) {        /* both ways, so a default cannot pass */
+    for (uint32_t i = 0; i < 4; i++) {        /* both ways, so a default cannot pass; then with a yield */
+        uint32_t v = i & 1;
+        recomp_yield_hook = i < 2 ? NULL : other_thread;
         g_eax = v ? 7 : 0;
         took_je = -1;
         PUSH32(g_esp, RECOMP_RETADDR);
@@ -81,6 +90,8 @@ int main(void) {
             fails++;
         }
     }
+
+    if (yields != 2) { printf("FAIL a tail jump lets the host in: %d of 2\n", yields); fails++; }
 
     g_eax = 0;
     took_je = -1;
