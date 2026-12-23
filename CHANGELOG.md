@@ -1156,6 +1156,8 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- difftest: `--pe` tests functions of a gen built with `RECOMP_X87_RING` and `RECOMP_X87_LOCAL` (`-D`): the harness
+  had no storage for the ring, so every case failed. `--self-check` covers both. Reported by @ostoich in #290. (#325)
 - present: the mouse is on the frame pixel drawn under it, the one at the middle of the window's pixel. At a scale
   that is not whole it could be the one before, off by one along every texel's near edge. (SimTunes, whose
   painting is dots) (#323)
