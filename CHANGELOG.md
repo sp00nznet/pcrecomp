@@ -1097,6 +1097,7 @@ From #6. Found running SimCity 2000
 
 ### Changed
 
+- win32hle: room for 8192 shims and import stubs, from 2048. Reported by @ostoich in #290. (#341)
 - `runtime/win32hle/build_selftests.sh` compiles the layer once, in parallel, and links each
   selftest against it, instead of compiling all of it again for each of the 18 tests. A full run
   went from 315 to 14 seconds (gcc, 8 cores). The objects go in a folder of the run's own, so two
