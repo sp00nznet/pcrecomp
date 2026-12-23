@@ -6,6 +6,10 @@ raise INT 0 on an x86, and the lifted code must call DIV0_FN with cpu->cs:ip
 pointing at the divide, so a runtime can hand a game's INT 0 handler the
 frame the CPU would have.
 
+With lift16.DIV0_RETRY_FN set, the fault runs the divide again when the
+function says so: a handler that halves the dividend until it fits, as Red
+Baron's does, must end with the quotient of the halved one.
+
 Each case lifts one divide, compiles it with a stub DIV0_FN that records the
 call, runs it on a vector of register values and compares with Python's
 reference. No game files, no emulator.
@@ -71,7 +75,8 @@ def reference(width, signed, n, d):
     return q & m, r & m
 
 
-def lift_one(code):
+def lift_one(code, retry=None):
+    lift16.DIV0_RETRY_FN = retry
     ins = Decoder(code, 0).decode_one()
     lift16._CODE_SEG = '0040'
     lf = lift16.Lifter()
@@ -104,6 +109,9 @@ def main():
         src.append(body)
         for n, d in VECTORS[width]:
             run.append((k, text, width, signed, n, d))
+    src.append('static int halve(CPU *c) { if (!c->bx) return 0; uint32_t n = ((uint32_t)c->dx << 16 | c->ax) >> 1; '
+               'c->ax = (uint16_t)n; c->dx = (uint16_t)(n >> 16); faults++; return 1; }')
+    src.append(lift_one(CASES[1][0], 'halve').replace('void f(CPU *cpu)', 'static void again(CPU *cpu)'))
     src.append('int main(void) { static uint8_t mem[MEM_SIZE]; CPU c = {0}; c.mem = mem;')
     for i, (k, text, width, signed, n, d) in enumerate(run):
         if width == 8:
@@ -117,6 +125,11 @@ def main():
                    f'printf("%d %u %u %u %X %X\\n", {i}, faults, '
                    f'(unsigned)({"c.al" if width == 8 else "c.ax" if width == 16 else "c.eax"}), '
                    f'(unsigned)({"c.ah" if width == 8 else "c.dx" if width == 16 else "c.edx"}), f_cs, f_ip);')
+    # 0x12345678 / 0x1000 fits after one halving; a zero divisor is given up at once
+    src.append('  faults = 0; c.dx = 0x1234; c.ax = 0x5678; c.bx = 0x1000; again(&c);'
+               '  if (faults != 1 || c.ax != 0x91A2 || c.dx != 0xB3C) printf("RETRY %d %X %X\\n", faults, c.ax, c.dx);'
+               '  faults = 0; c.dx = 0; c.ax = 5; c.bx = 0; again(&c);'
+               '  if (faults || c.ax != 5) printf("RETRY zero %d %X\\n", faults, c.ax);')
     src.append('  return 0; }')
     with tempfile.TemporaryDirectory() as tmp:
         c_path, exe = os.path.join(tmp, 't.c'), os.path.join(tmp, 't.exe')
@@ -129,6 +142,10 @@ def main():
         out = subprocess.run([exe], capture_output=True, text=True, check=True).stdout.split('\n')
     bad = 0
     for line in filter(None, out):
+        if line.startswith('RETRY'):
+            bad += 1
+            print('FAIL', line)
+            continue
         i, faults, q, rem, cs, ip = line.split()
         k, text, width, signed, n, d = run[int(i)]
         want = reference(width, signed, n, d)
@@ -137,7 +154,7 @@ def main():
         if not ok:
             bad += 1
             print(f'FAIL {text} n={n:#x} d={d:#x}: got {got} (cs:ip {cs}:{ip}), want {want}')
-    print(f'{len(run) - bad}/{len(run)} divide cases agree'
+    print(f'{len(run) + 2 - bad}/{len(run) + 2} divide cases agree'
           + ('' if bad else ' (faults on zero and on overflow, with cs:ip set)'))
     return 1 if bad else 0
 

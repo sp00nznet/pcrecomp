@@ -17,6 +17,9 @@ versions follow [SemVer](https://semver.org/).
 - `ne_codemap`: MSC's sparse switch on 32-bit values.
 
 ### Added
+- lift16: `DIV0_RETRY_FN`, for a game whose INT 0 handler counts on the divide running again, as on a 286
+  and later (Red Baron's halves the dividend until the quotient fits). Off by default, and the output is
+  then byte for byte the same. (#348)
 - present: `present_pad_ms`, how often the pad is read (8 ms, as before; 1 to 100). Full Tilt! reads it
   every 2, so a trigger reaches the flipper sooner. The pointer's step goes by the time a read really
   took, so its speed is the same at every setting. (#346)
