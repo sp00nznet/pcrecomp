@@ -1698,6 +1698,9 @@ int native32_bind(uint32_t base, native32_shim_t* shims, int nshims) {
     for (int i = 0; i < nb; i++) {
         int dup = 0;
         for (int k = 0; k < nshims; k++) dup |= !strcmp(shims[k].name, g_builtin[i].name);
+        /* native32_redirect promises every import of the name: a host's own
+         * GetCursorPos or DirectDrawCreate goes ahead of the built-in one. */
+        if (!dup) dup = codepage_func(g_builtin[i].name) != 0;
         if (!dup) all[n++] = g_builtin[i];
     }
     /* Every entry gets its VA now, not only the ones this module imports: a

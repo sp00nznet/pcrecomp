@@ -151,6 +151,11 @@ int main(void) {
         CHECK(native32_shim_va(shims[0].name) == va1);
         CHECK(native32_shim_va("DirectDrawCreateEx") != 0);
         CHECK(native32_shim_va("NoFunctionIsCalledThis") == 0);
+        /* A host's redirect goes ahead of the built-in shim of that name. */
+        CHECK(native32_shim_va("GetForegroundWindow") != 0);
+        native32_redirect("GetForegroundWindow", (void*)add3);
+        native32_bind(0x21000000u, shims, 1);
+        CHECK(native32_shim_va("GetForegroundWindow") == 0);
     }
 
     /* A DLL every one of whose imports the host shims is never loaded:

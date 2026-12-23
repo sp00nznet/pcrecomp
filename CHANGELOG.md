@@ -1123,6 +1123,8 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- native32: a host's `native32_redirect` goes ahead of a built-in shim of the same name
+  (`DirectDrawCreate`, `GetCursorPos`), at bind and in `GetProcAddress`. It was ignored. (#302)
 - gpu3d d3d6: `IDirectDraw::GetCaps` reports 3D and video memory where the display driver has none (a
   `native32_headless` desktop), since gpu3d draws: Episode I Racer lists only cards with `DDCAPS_3D`. (#301)
 - dos32: a run-time module loaded over another replaces it; the first in the list kept winning. (#298)
