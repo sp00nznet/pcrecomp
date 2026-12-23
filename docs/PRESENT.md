@@ -167,6 +167,12 @@ a posted one. `present_pad_ms` is how often the pad is read (8 ms, 1 to
 Opening the settings menu lets go every key and mouse button the game holds, as losing the focus does:
 the menu takes their releases.
 
+For several players, `present_pad_read_n` reads pad 0 to 3, numbered as they connect, and
+`present_pad_joysticks` hands the title every pad with the `JOYn` buttons it presses by the same
+`controller.ini` (Micro Machines 2: a pad for each of its four players). The keys in the file are
+the first pad's alone. While the settings menu is open all four read as let go, so no car keeps
+accelerating behind it.
+
 ## Checking it with no screen
 
 `present_test(dir)` draws the title's picture through every scaling at 1440x1080, offscreen, into

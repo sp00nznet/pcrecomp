@@ -23,6 +23,9 @@ versions follow [SemVer](https://semver.org/).
 - present: `present_pad_ms`, how often the pad is read (8 ms, as before; 1 to 100). Full Tilt! reads it
   every 2, so a trigger reaches the flipper sooner. The pointer's step goes by the time a read really
   took, so its speed is the same at every setting. (#346)
+- present: up to four pads: `present_pad_read_n`, and `present_pad_joysticks`, every pad with its own JOYn
+  buttons by one controller.ini. Every pad reads as let go while the settings menu is open, on Windows and
+  SDL, as the keys do. (Micro Machines 2) (#350)
 - dos32: `dos32_joystick`, two analog sticks on the game port (201h), timed by the program itself, in a
   loop or on its timer's ticks. (Micro Machines 2) (#349)
 - win32hle dinput: a game controller. The host reports one with `hle_input_pad`, and the game sees it as

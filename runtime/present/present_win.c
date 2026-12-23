@@ -317,6 +317,7 @@ static void release_game_keys(void) {
 }
 
 static void menu_at(int sx, int sy) {
+    present_menu_open = 1;
     capture(0);
     release_mouse();
     present_release_held();   /* the menu takes the key-ups: Ctrl and Shift of its own chord stayed down */
@@ -349,6 +350,7 @@ static void menu_at(int sx, int sy) {
         if (GetMenuItemCount(m) == n + 1) DeleteMenu(m, n, MF_BYPOSITION);   /* it added nothing */
     }
     int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, sx, sy, 0, s_wnd, NULL);
+    present_menu_open = 0;
     DestroyMenu(m);   /* and its submenus */
     if (cmd == ID_GAMEMENU) {        /* the game's key, pressed and let go */
         present_key(present_title.menu_key, 1);

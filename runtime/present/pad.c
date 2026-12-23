@@ -8,11 +8,12 @@
  * mouse, which keys alone can't play.
  *
  * XInput is loaded at run time (xinput1_4, else 9_1_0), so a machine without
- * it simply has no pad. The first controller connected of the four is the
- * one (Hover!'s: one plugged in second, or back after a disconnect, is not
- * index 0), and an empty index is asked once a second only, as XInput
- * enumerates devices to answer it. Unplugged, or with the window not in
- * front, the pad reads as released, so nothing stays held.
+ * it simply has no pad. Pads are numbered as they connect, whatever XInput's
+ * index (Hover!'s: one plugged in second, or back after a disconnect, is not
+ * index 0): one that leaves frees its number for the next to come. An empty
+ * index is asked once a second only, as XInput enumerates devices to answer
+ * it. Unplugged, or with the window not in front, the pad reads as released,
+ * so nothing stays held.
  */
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
@@ -34,10 +35,10 @@ typedef struct { WORD wButtons; BYTE bLeftTrigger, bRightTrigger; SHORT sThumbLX
 typedef struct { DWORD dwPacketNumber; XPAD Gamepad; } XSTATE;
 typedef DWORD (WINAPI *get_state_fn)(DWORD, XSTATE*);
 
-int present_pad_read(present_pad* p) {
+static int scan_n(int n, present_pad* p) {
     static get_state_fn get;
-    static int tried, user = -1;
-    static DWORD next_scan;
+    static int tried, users[PRESENT_PADS] = { -1, -1, -1, -1 };   /* pad n is XInput's users[n] */
+    static DWORD next_scan[PRESENT_PADS];
     XSTATE st;
     memset(p, 0, sizeof *p);
     if (!tried) {
@@ -46,18 +47,22 @@ int present_pad_read(present_pad* p) {
         if (x) get = (get_state_fn)GetProcAddress(x, "XInputGetState");
         tried = 1;
     }
-    if (!get || !present_window() || GetForegroundWindow() != (HWND)present_window()) return 0;
-    if (user >= 0 && get((DWORD)user, &st) != ERROR_SUCCESS) {
-        fprintf(stderr, "[pad] controller %d disconnected\n", user + 1);
-        user = -1;
+    if (n < 0 || n >= PRESENT_PADS || !get || !present_window() || GetForegroundWindow() != (HWND)present_window()) return 0;
+    if (users[n] >= 0 && get((DWORD)users[n], &st) != ERROR_SUCCESS) {
+        fprintf(stderr, "[pad] controller %d disconnected\n", users[n] + 1);
+        users[n] = -1;
     }
-    if (user < 0) {
-        if ((int)(GetTickCount() - next_scan) < 0) return 0;
-        next_scan = GetTickCount() + 1000;
-        for (int u = 0; u < 4 && user < 0; u++)
-            if (get((DWORD)u, &st) == ERROR_SUCCESS) user = u;
-        if (user < 0) return 0;
-        fprintf(stderr, "[pad] controller %d connected\n", user + 1);
+    if (users[n] < 0) {
+        if ((int)(GetTickCount() - next_scan[n]) < 0) return 0;
+        next_scan[n] = GetTickCount() + 1000;
+        for (int u = 0; u < 4 && users[n] < 0; u++) {
+            int taken = 0;
+            for (int k = 0; k < PRESENT_PADS; k++) taken |= users[k] == u;
+            if (!taken && get((DWORD)u, &st) == ERROR_SUCCESS) users[n] = u;
+        }
+        if (users[n] < 0) return 0;
+        if (n) fprintf(stderr, "[pad] controller %d connected, pad %d\n", users[n] + 1, n + 1);
+        else fprintf(stderr, "[pad] controller %d connected\n", users[n] + 1);
     }
     const XPAD* g = &st.Gamepad;
     p->lx = g->sThumbLX / 32767.0f; p->ly = -g->sThumbLY / 32767.0f;
@@ -65,6 +70,22 @@ int present_pad_read(present_pad* p) {
     p->lt = g->bLeftTrigger / 255.0f; p->rt = g->bRightTrigger / 255.0f;
     p->buttons = g->wButtons;   /* the same bits as PRESENT_PAD_* */
     return 1;
+}
+
+/* The mapper's thread reads, and some titles' own does too (Galactic Battlegrounds). */
+static int read_n(int n, present_pad* p) {
+    static SRWLOCK lock = SRWLOCK_INIT;
+    AcquireSRWLockExclusive(&lock);
+    int has = scan_n(n, p);
+    ReleaseSRWLockExclusive(&lock);
+    return has;
+}
+
+int present_pad_read(present_pad* p) { return present_pad_read_n(0, p); }
+int present_pad_read_n(int n, present_pad* p) {
+    if (!present_menu_open) return read_n(n, p);
+    memset(p, 0, sizeof *p);
+    return 0;
 }
 
 /* ---- the pad as keys ------------------------------------------------------ */
@@ -89,6 +110,7 @@ static int s_running;
 enum { VK_JOY = 0x100, NJOY = 16 };  /* JOY1..JOY16: past the keys */
 static unsigned s_joy;              /* the JOYn buttons down */
 void (*present_pad_joystick)(const present_pad* p, unsigned buttons);
+void (*present_pad_joysticks)(int n, const present_pad* p, unsigned buttons);
 int present_pad_sendinput;
 int present_pad_ms = 8;
 
@@ -225,6 +247,24 @@ float present_pad_step(double took, int ms) {
     return (float)(took / 9 < most ? took / 9 : most);
 }
 
+/* Which of controller.ini's inputs a pad presses. */
+static void inputs(const present_pad* g, int in[IN_COUNT]) {
+    for (int i = 0; i < NBUTTONS; i++) in[i] = (g->buttons & k_buttons[i].bit) != 0;
+    in[IN_LT] = g->lt * 255 > s_trigger;
+    in[IN_RT] = g->rt * 255 > s_trigger;
+    float mx = axis(g->lx), my = axis(g->ly);   /* y down */
+    in[IN_STICK_UP] = my < -0.35f; in[IN_STICK_DOWN] = my > 0.35f;
+    in[IN_STICK_RIGHT] = mx > 0.35f; in[IN_STICK_LEFT] = mx < -0.35f;
+}
+
+unsigned present_pad_joy_buttons(const present_pad* g) {
+    int in[IN_COUNT];
+    unsigned b = 0;
+    inputs(g, in);
+    for (int i = 0; i < IN_COUNT; i++) if (in[i] && s_vk[i] >= VK_JOY) b |= 1u << (s_vk[i] - VK_JOY);
+    return b;
+}
+
 static DWORD WINAPI keys_thread(LPVOID desk) {
     int was[IN_COUNT] = { 0 };
     /* The caller's desktop: a new thread starts on the process's, and the
@@ -242,15 +282,10 @@ static DWORD WINAPI keys_thread(LPVOID desk) {
         last = now;
         present_pad g;
         int in[IN_COUNT] = { 0 };
-        if (present_pad_read(&g) && present_pad_on) {
-            for (int i = 0; i < NBUTTONS; i++) in[i] = (g.buttons & k_buttons[i].bit) != 0;
-            in[IN_LT] = g.lt * 255 > s_trigger;
-            in[IN_RT] = g.rt * 255 > s_trigger;
+        if (read_n(0, &g) && present_pad_on) {   /* in the settings menu too: its keys work the menu */
+            inputs(&g, in);
             float mx = axis(g.lx), my = axis(g.ly);   /* y down */
-            if (present_pad_pointer != 1) {
-                in[IN_STICK_UP] = my < -0.35f; in[IN_STICK_DOWN] = my > 0.35f;
-                in[IN_STICK_RIGHT] = mx > 0.35f; in[IN_STICK_LEFT] = mx < -0.35f;
-            }
+            if (present_pad_pointer == 1) in[IN_STICK_UP] = in[IN_STICK_DOWN] = in[IN_STICK_RIGHT] = in[IN_STICK_LEFT] = 0;
             if (present_pad_pointer) {   /* the pointer: speed growing with the square of the push */
                 float px = present_pad_pointer == 1 ? mx : axis(g.rx), py = present_pad_pointer == 1 ? my : axis(g.ry);
                 float m = sqrtf(px * px + py * py);
@@ -266,8 +301,14 @@ static DWORD WINAPI keys_thread(LPVOID desk) {
                 if (present_pad_press(s_vk[i], in[i])) post(s_vk[i], in[i]);
                 was[i] = in[i];
             }
-        if (!present_pad_on) memset(&g, 0, sizeof g);
-        if (present_pad_joystick) present_pad_joystick(&g, s_joy);
+        int menu = present_menu_open;
+        if (!present_pad_on || menu) memset(&g, 0, sizeof g);
+        if (present_pad_joystick) present_pad_joystick(&g, menu ? 0 : s_joy);
+        if (present_pad_joysticks)
+            for (int n = 0; n < PRESENT_PADS; n++) {
+                int has = present_pad_on && present_pad_read_n(n, &g);
+                present_pad_joysticks(n, has ? &g : NULL, has ? present_pad_joy_buttons(&g) : 0);
+            }
     }
 }
 

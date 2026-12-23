@@ -232,7 +232,7 @@ static void display_menu(void) {
 }
 
 /* F10, or a right-click on the bars: Display, then the title's own pages. */
-static void settings_menu(void) {
+static void settings_menu_1(void) {
     sdl_menu m;
     capture(0);
     release_mouse();
@@ -259,6 +259,12 @@ static void settings_menu(void) {
     }
     else if (m.ids[c] == -1) display_menu();
     else if (present_title.command) { present_title.command(m.ids[c]); changed(); }
+}
+static void settings_menu(void) {
+    present_menu_open = 1;
+    if (present_title.tick) present_title.tick();   /* the dialog stops the ticks: one to read the pads as let go */
+    settings_menu_1();
+    present_menu_open = 0;
 }
 
 /* ---- input ------------------------------------------------------------------ */
@@ -496,18 +502,26 @@ int present_test(const char* dir) {
 
 /* ---- the pad ------------------------------------------------------------------ */
 
-int present_pad_read(present_pad* p) {
-    static SDL_GameController* gc;
+int present_pad_read(present_pad* p) { return present_pad_read_n(0, p); }
+
+int present_pad_read_n(int n, present_pad* p) {
+    static SDL_GameController* gcs[PRESENT_PADS];   /* pad n; one that leaves frees its number */
     static int tried;
     memset(p, 0, sizeof *p);
-    if (!wnd || !(SDL_GetWindowFlags(wnd) & SDL_WINDOW_INPUT_FOCUS)) return 0;
-    if (!gc) {
+    if (n < 0 || n >= PRESENT_PADS || present_menu_open || !wnd || !(SDL_GetWindowFlags(wnd) & SDL_WINDOW_INPUT_FOCUS)) return 0;
+    if (!gcs[n]) {
         if (!tried++) SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
-        for (int i = 0; !gc && i < SDL_NumJoysticks(); i++)
-            if (SDL_IsGameController(i)) gc = SDL_GameControllerOpen(i);
-        if (!gc) return 0;
+        for (int i = 0; !gcs[n] && i < SDL_NumJoysticks(); i++) {
+            SDL_GameController* c = SDL_IsGameController(i) ? SDL_GameControllerOpen(i) : NULL;
+            int taken = 0;
+            for (int k = 0; k < PRESENT_PADS; k++) taken |= c && gcs[k] == c;
+            if (taken) SDL_GameControllerClose(c);   /* opening one again only counts it */
+            else gcs[n] = c;
+        }
+        if (!gcs[n]) return 0;
     }
-    if (!SDL_GameControllerGetAttached(gc)) { SDL_GameControllerClose(gc); gc = NULL; return 0; }
+    SDL_GameController* gc = gcs[n];
+    if (!SDL_GameControllerGetAttached(gc)) { SDL_GameControllerClose(gc); gcs[n] = NULL; return 0; }
     SDL_GameControllerUpdate();
     p->lx = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX) / 32767.0f;
     p->ly = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY) / 32767.0f;
