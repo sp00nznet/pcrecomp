@@ -34,6 +34,14 @@ from decode16 import (Decoder, Instruction, OpType, Operand,
 # Projects carrying the old name only need `#define catz_div0 recomp_div0`.
 DIV0_FN = 'recomp_div0'
 
+# On a 286 and later a divide fault returns to the divide itself, and a game's
+# INT 0 handler may count on it: Red Baron's halves the dividend and lets the
+# divide run again until the quotient fits. Set this to a function name to get
+# that: `int NAME(CPU *cpu)` is called instead of DIV0_FN, with cpu->cs:ip at
+# the divide, runs the handler, and returns nonzero to run the divide again
+# with the registers and memory as the handler left them. None: as before.
+DIV0_RETRY_FN = None
+
 
 def _reg8(op: Operand) -> str:
     """Generate C expression for 8-bit register access."""
@@ -592,42 +600,45 @@ class Lifter:
             # kills the host process.)
             ip = inst.address & 0xFFFF
             fault = f'{{ cpu->cs = {_cseg()}; cpu->ip = 0x{ip:04X}; {DIV0_FN}("{m}{_wsz(op1) if op1.size != 1 and op1.type != OpType.REG8 else "8"}"); }}'
+            if DIV0_RETRY_FN:
+                fault = f'{{ cpu->cs = {_cseg()}; cpu->ip = 0x{ip:04X}; if ({DIV0_RETRY_FN}(cpu)) continue; }}'
+            begin, end = ('for (;;) {', ' break; }') if DIV0_RETRY_FN else ('{', ' }')
             if m == 'div' and _wsz(op1) == '32':
-                self._emit(f'{{ uint64_t _n = ((uint64_t)cpu->edx << 32) | cpu->eax; '
+                self._emit(f'{begin} uint64_t _n = ((uint64_t)cpu->edx << 32) | cpu->eax; '
                            f'uint32_t _d = (uint32_t){_read(op1)}; '
                            f'if (_d && _n / _d <= 0xFFFFFFFFull) {{ cpu->eax = (uint32_t)(_n / _d); '
-                           f'cpu->edx = (uint32_t)(_n % _d); }} else {fault} }}', orig)
+                           f'cpu->edx = (uint32_t)(_n % _d); }} else {fault}{end}', orig)
             elif m == 'div' and (op1.size == 1 or op1.type == OpType.REG8):
-                self._emit(f'{{ uint16_t _n = cpu->ax; uint8_t _d = {_read(op1)}; '
+                self._emit(f'{begin} uint16_t _n = cpu->ax; uint8_t _d = {_read(op1)}; '
                            f'if (_d && _n / _d <= 0xFF) {{ cpu->al = (uint8_t)(_n / _d); '
-                           f'cpu->ah = (uint8_t)(_n % _d); }} else {fault} }}', orig)
+                           f'cpu->ah = (uint8_t)(_n % _d); }} else {fault}{end}', orig)
             elif m == 'div':
-                self._emit(f'{{ uint32_t _n = ((uint32_t)cpu->dx << 16) | cpu->ax; '
+                self._emit(f'{begin} uint32_t _n = ((uint32_t)cpu->dx << 16) | cpu->ax; '
                            f'uint16_t _d = {_read(op1)}; '
                            f'if (_d && _n / _d <= 0xFFFFu) {{ cpu->ax = (uint16_t)(_n / _d); '
-                           f'cpu->dx = (uint16_t)(_n % _d); }} else {fault} }}', orig)
+                           f'cpu->dx = (uint16_t)(_n % _d); }} else {fault}{end}', orig)
             elif _wsz(op1) == '32':
                 # `cdq; idiv dword` is the standard 32-bit scale-then-divide.
                 # The 16-bit fallback built the dividend from DX:AX and truncated
                 # the divisor to int16, so a divisor of 0x10000 became 0 and the
                 # host took a #DE the guest would never have raised.
-                self._emit(f'{{ long long _n = (long long)(((uint64_t)cpu->edx << 32) '
+                self._emit(f'{begin} long long _n = (long long)(((uint64_t)cpu->edx << 32) '
                            f'| cpu->eax); int32_t _d = (int32_t){_read(op1)}; '
                            f'long long _q = (_d && !(_d == -1 && _n == (-0x7FFFFFFFFFFFFFFFLL - 1))) ? _n / _d : 0; '
                            f'if (_d && _q == (long long)(int32_t)_q && !(_d == -1 && _n == (-0x7FFFFFFFFFFFFFFFLL - 1))) '
                            f'{{ cpu->eax = (uint32_t)(int32_t)_q; '
-                           f'cpu->edx = (uint32_t)(int32_t)(_n % _d); }} else {fault} }}', orig)
+                           f'cpu->edx = (uint32_t)(int32_t)(_n % _d); }} else {fault}{end}', orig)
             elif op1.size == 1 or op1.type == OpType.REG8:
-                self._emit(f'{{ int16_t _n = (int16_t)cpu->ax; '
+                self._emit(f'{begin} int16_t _n = (int16_t)cpu->ax; '
                            f'int8_t _d = (int8_t){_read(op1)}; int _q = _d ? (int)_n / _d : 0; '
                            f'if (_d && _q >= -128 && _q <= 127) {{ cpu->al = (uint8_t)(int8_t)_q; '
-                           f'cpu->ah = (uint8_t)(int8_t)((int)_n % _d); }} else {fault} }}', orig)
+                           f'cpu->ah = (uint8_t)(int8_t)((int)_n % _d); }} else {fault}{end}', orig)
             else:
-                self._emit(f'{{ int32_t _n = (int32_t)(((uint32_t)cpu->dx << 16) '
+                self._emit(f'{begin} int32_t _n = (int32_t)(((uint32_t)cpu->dx << 16) '
                            f'| cpu->ax); int16_t _d = (int16_t){_read(op1)}; '
                            f'long long _q = _d ? (long long)_n / _d : 0; '
                            f'if (_d && _q >= -32768 && _q <= 32767) {{ cpu->ax = (uint16_t)(int16_t)_q; '
-                           f'cpu->dx = (uint16_t)(int16_t)((long long)_n % _d); }} else {fault} }}', orig)
+                           f'cpu->dx = (uint16_t)(int16_t)((long long)_n % _d); }} else {fault}{end}', orig)
 
         # ─── Logic ───
 
