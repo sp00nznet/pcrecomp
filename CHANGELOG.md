@@ -1156,6 +1156,10 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- win32hle: a cursor the game sets between `SetDisplayMode` and the new mode's first frame lands where
+  it was set (after #329 it was placed by the old picture: 400,300 came back as 500,375), with
+  `screen_selftest.c`, which covers #329 too; and an object a DirectInput data format puts past the
+  end of the state is never written (its offset + 4 wrapped). (#339)
 - lift32: `fist`/`fistp` of NaN or of a value the integer cannot hold store the integer indefinite (0x8000,
   0x80000000, 0x8000000000000000), as the CPU does. A 16-bit store kept the value's low bits on every host, and arm64
   hosts saturated all three sizes. Reported by @ostoich in #290. (#337)

@@ -146,6 +146,14 @@ int main(void) {
     call("IDirectInputDeviceA::GetDeviceState", 3, gs);
     ok("a small push is the middle", st[0] == 0);
 
+    /* an axis the format puts past the end (ofs + 4 wraps to 0) is not written */
+    g_n = 0, obj(0xE0, 0xFFFFFFFCu, 0xFFFF03);
+    fmt[4] = 1, fmt[5] = A(g_objs);
+    call("IDirectInputDeviceA::SetDataFormat", 2, sf);
+    st[0] = 0x55555555, gs[1] = 76, gs[2] = A(st + 1);
+    call("IDirectInputDeviceA::GetDeviceState", 3, gs);
+    ok("an offset past the state writes nothing", st[0] == 0x55555555);
+
     pad.connected = 0, hle_input_pad(&pad);
     ok("unplugged, none enumerated", enumerate(di8)->n == 0);
 
