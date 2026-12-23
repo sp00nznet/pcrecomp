@@ -220,6 +220,7 @@ class Function:
     is_thunk: bool = False  # single-jmp wrapper
     size: int = 0
     jump_targets: set = field(default_factory=set)
+    tables: list = field(default_factory=list)   # (lo, hi) of each jump table it switches through
     # "start" -- we believe a function begins here.
     # "alias" -- we do NOT. Something branches into the middle of another
     # function (a shared epilogue, a switch arm reached from elsewhere, an
@@ -624,7 +625,13 @@ class Disassembler:
                             if target not in visited:
                                 work.append(target)
                     elif target is None:
-                        func.jump_targets.update(self.jump_table_targets(insn))
+                        arms = self.jump_table_targets(insn)
+                        func.jump_targets.update(arms)
+                        if arms:   # its extent: up to the last arm, past any bias slots
+                            t = insn.operands[0].mem.disp & 0xFFFFFFFF
+                            while int.from_bytes(self.read_bytes(t, 4), 'little') != arms[0]:
+                                t += 4
+                            func.tables.append((t, t + 4 * len(arms)))
                         # `jmp dword ptr [table + idx*4]` -- a switch. The arms
                         # belong to THIS function: they are its loop body, not
                         # tail calls, so they have to become blocks here. Lift
@@ -1107,6 +1114,15 @@ class Disassembler:
                     for k in range(ins.address + 1, ins.address + ins.size):
                         if code_start <= k < code_end:
                             interior[k - code_start] = 1
+            # A switch's table is data beside its code: nothing starts in it.
+            # The end of the float 2.3 in .rdata read as a pointer into the
+            # table before 0x00401340 (Episode I Racer), decoded over that
+            # callback's first bytes, and the real one (named only by a push)
+            # was dropped as mid-instruction. A one-arm "table" is no evidence.
+            for lo, hi in func.tables:
+                if hi - lo >= 8:
+                    for k in range(max(lo, code_start), min(hi, code_end)):
+                        interior[k - code_start] = 1
             return func
 
         round_no = 0
@@ -1969,6 +1985,19 @@ def demo():
     # ...but zero fill is a table, however long it decodes (House of the Dead).
     zd = Disassembler(b"\x00" * 0x600, BASE, [_Sec(".text", 0x1000, 0x400, 0x200, True)])
     assert not zd.probes_as_function_body(BASE + 0x1000, window=64), "zero fill is not code"
+
+    # A false pointer into a switch's table does not take the function after
+    # it, which only a push names (Episode I Racer's 0x00401340).
+    A = BASE + 0x1000
+    sw = (b"\x68" + (A + 0x20).to_bytes(4, "little") + b"\x8b\x44\x24\x08"          # push offset fn; mov eax, [esp+8]
+          + b"\xff\x24\x85" + (A + 0x14).to_bytes(4, "little") + b"\x58\xc3\x90\x90"  # jmp [eax*4 + table]; the arms
+          + (A + 0x10).to_bytes(4, "little") * 2 + (A + 0x11).to_bytes(4, "little")
+          + b"\xd9\x05\x00\x10\x40\x00\xdd\xd8\xc3")                             # fn: fld [..]; fstp st(0); ret
+    sw += b"\x90" * (0x200 - len(sw))
+    ds = Disassembler(b"\x00" * 0x400 + sw + (A + 0x1B).to_bytes(4, "little") + b"\x00" * 12, BASE,
+                      [_Sec(".text", 0x1000, 0x400, 0x200, True), _Sec(".rdata", 0x2000, 0x600, 0x10, False)])
+    fs = ds.find_functions(A, A + 0x200, {}, seeds=[A])
+    assert A + 0x20 in fs and A + 0x1B not in fs, [hex(a) for a in fs]
 
     # A window that cuts its own last instruction in half stopped for a reason
     # that has nothing to do with the bytes, and must not read as a reject.

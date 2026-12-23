@@ -1108,6 +1108,10 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- disasm32: nothing starts inside the jump table of a switch that recursive descent followed. In
+  Star Wars Episode I: Racer the end of the float 2.3 read as a pointer into the table before
+  0x00401340; it decoded over that callback's first bytes, and the callback, named only by a `push`,
+  was dropped as mid-instruction and unresolved at run time. `disasm32.py --selftest` covers it. (#294)
 - lift32: signed compares of a byte or word are right with MSVC 19.51 (Visual Studio 2026 18.6) at
   `/O1` and `/O2`. Cast to `int32_t`, a narrow value shifted up to bit 31 is taken for non-negative
   there, so `CMP_L`, `CMP_LE`, `CMP_G` and `CMP_GE` against a constant from 0 up were wrong for every
