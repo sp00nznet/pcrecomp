@@ -81,6 +81,12 @@ static const char k_hlsl[] =
 "  }\n"
 "  return over ? c : float4(c.rgb, 1);\n"           /* over the 3D: premultiplied, holes 0 */
 "}\n"
+/* gpu3d_depth: the depth at the middle of each of the game's pixels (src: the
+ * 3D's scale, dst: its offset, in the target's pixels) */
+"Texture2D<float> z1 : register(t0);\n"
+"Texture2DMS<float> zms : register(t0);\n"
+"float ps_z1(QV i) : SV_Target { return z1.Load(int3(i.pos.xy * src + dst, 0)); }\n"
+"float ps_zms(QV i) : SV_Target { return zms.Load(int2(i.pos.xy * src + dst), 0); }\n"
 /* ---- the 3D: D3DTLVERTEX triangles, the fixed-function pixel pipeline ---- */
 "Texture2D tex : register(t1);\n"
 "SamplerState s_tex : register(s2);\n"
@@ -209,6 +215,13 @@ static struct {
     ID3D11Texture2D *t3d, *t3d_res, *t3d_z;
     ID3D11RenderTargetView* rtv3d;
     ID3D11DepthStencilView* dsv3d;
+    ID3D11ShaderResourceView* zsrv;
+    ID3D11PixelShader* ps_z[2];              /* one sample, multisampled */
+    /* gpu3d_depth: its target, the copy to read, and what was read */
+    ID3D11Texture2D *tz, *tz_stage;
+    ID3D11RenderTargetView* rtvz;
+    float* z;
+    int zw, zh, z_asked, z_in;
     int w3d, h3d, ms3d;
     int gw, gh;
     float wide;
@@ -314,12 +327,18 @@ static int make_pipeline(void) {
     compile_fn fn = dc ? (compile_fn)GetProcAddress(dc, "D3DCompile") : NULL;
     if (!fn) return fail("d3dcompiler_47.dll", 0);
     ID3DBlob *vq = compile(fn, "vs_quad", "vs_4_0"), *pq = compile(fn, "ps_quad", "ps_4_0"),
-             *vt = compile(fn, "vs_tl", "vs_4_0"), *pt = compile(fn, "ps_tl", "ps_4_0");
+             *vt = compile(fn, "vs_tl", "vs_4_0"), *pt = compile(fn, "ps_tl", "ps_4_0"),
+             *pz1 = compile(fn, "ps_z1", "ps_4_0"), *pzm = compile(fn, "ps_zms", "ps_4_1");
     if (!vq || !pq || !vt || !pt) return fail("shaders", 0);
     ID3D11Device_CreateVertexShader(G.dev, ID3D10Blob_GetBufferPointer(vq), ID3D10Blob_GetBufferSize(vq), NULL, &G.vs_quad);
     ID3D11Device_CreatePixelShader(G.dev, ID3D10Blob_GetBufferPointer(pq), ID3D10Blob_GetBufferSize(pq), NULL, &G.ps_quad);
     ID3D11Device_CreateVertexShader(G.dev, ID3D10Blob_GetBufferPointer(vt), ID3D10Blob_GetBufferSize(vt), NULL, &G.vs_tl);
     ID3D11Device_CreatePixelShader(G.dev, ID3D10Blob_GetBufferPointer(pt), ID3D10Blob_GetBufferSize(pt), NULL, &G.ps_tl);
+    /* a level 10.0 device takes no ps_4_1: no depth to read there */
+    if (pz1) ID3D11Device_CreatePixelShader(G.dev, ID3D10Blob_GetBufferPointer(pz1), ID3D10Blob_GetBufferSize(pz1), NULL, &G.ps_z[0]);
+    if (pzm) ID3D11Device_CreatePixelShader(G.dev, ID3D10Blob_GetBufferPointer(pzm), ID3D10Blob_GetBufferSize(pzm), NULL, &G.ps_z[1]);
+    if (pz1) ID3D10Blob_Release(pz1);
+    if (pzm) ID3D10Blob_Release(pzm);
     D3D11_INPUT_ELEMENT_DESC il[] = {
         { "POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
         { "COLOR", 0, DXGI_FORMAT_B8G8R8A8_UNORM, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0 },
@@ -369,6 +388,7 @@ static int make_pipeline(void) {
 /* ---- where things go on the picture ---------------------------------------- */
 
 static void release_3d(void) {
+    RELEASE(G.zsrv, ID3D11ShaderResourceView);
     RELEASE(G.rtv3d, ID3D11RenderTargetView); RELEASE(G.dsv3d, ID3D11DepthStencilView);
     RELEASE(G.t3d, ID3D11Texture2D); RELEASE(G.t3d_res, ID3D11Texture2D); RELEASE(G.t3d_z, ID3D11Texture2D);
     G.w3d = G.h3d = 0;
@@ -393,11 +413,22 @@ static void make_3d(int w, int h) {
         td.BindFlags = 0;
         ID3D11Device_CreateTexture2D(G.dev, &td, NULL, &G.t3d_res);
     }
-    td.Format = DXGI_FORMAT_D32_FLOAT;
+    td.Format = DXGI_FORMAT_R32_TYPELESS;
     td.SampleDesc.Count = ms;
-    td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-    ID3D11Device_CreateTexture2D(G.dev, &td, NULL, &G.t3d_z);
-    ID3D11Device_CreateDepthStencilView(G.dev, (ID3D11Resource*)G.t3d_z, NULL, &G.dsv3d);
+    td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(ID3D11Device_CreateTexture2D(G.dev, &td, NULL, &G.t3d_z))) {   /* level 10.0, multisampled: no reading it */
+        td.Format = DXGI_FORMAT_D32_FLOAT, td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        ID3D11Device_CreateTexture2D(G.dev, &td, NULL, &G.t3d_z);
+    }
+    D3D11_DEPTH_STENCIL_VIEW_DESC zd = { DXGI_FORMAT_D32_FLOAT, ms > 1 ? D3D11_DSV_DIMENSION_TEXTURE2DMS
+                                         : D3D11_DSV_DIMENSION_TEXTURE2D };
+    ID3D11Device_CreateDepthStencilView(G.dev, (ID3D11Resource*)G.t3d_z, &zd, &G.dsv3d);
+    if (td.Format == DXGI_FORMAT_R32_TYPELESS) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = { DXGI_FORMAT_R32_FLOAT, ms > 1 ? D3D11_SRV_DIMENSION_TEXTURE2DMS
+                                               : D3D11_SRV_DIMENSION_TEXTURE2D };
+        if (ms == 1) sd.Texture2D.MipLevels = 1;
+        ID3D11Device_CreateShaderResourceView(G.dev, (ID3D11Resource*)G.t3d_z, &sd, &G.zsrv);
+    }
     G.w3d = w, G.h3d = h, G.ms3d = ms;
 }
 
@@ -939,6 +970,56 @@ static void read_back(void) {
         for (int x = 0; x < G.rbw; x++) G.rb[(size_t)y * G.rbw + x] = s[x] & 0xFFFFFFu;
     }
     ID3D11DeviceContext_Unmap(G.ctx, (ID3D11Resource*)G.stage, 0);
+}
+
+const float* gpu3d_depth(int w, int h) {
+    if (!G.ok || !(G.began || G.last_began) || !G.zsrv || !G.ps_z[G.ms3d > 1] || w <= 0 || h <= 0) return NULL;
+    if (w != G.zw || h != G.zh) {
+        RELEASE(G.rtvz, ID3D11RenderTargetView); RELEASE(G.tz, ID3D11Texture2D); RELEASE(G.tz_stage, ID3D11Texture2D);
+        free(G.z);
+        G.z = (float*)malloc((size_t)w * h * 4);
+        G.zw = w, G.zh = h, G.z_asked = G.z_in = 0;
+        D3D11_TEXTURE2D_DESC td = { (UINT)w, (UINT)h, 1, 1, DXGI_FORMAT_R32_FLOAT, { 1, 0 }, D3D11_USAGE_DEFAULT,
+                                    D3D11_BIND_RENDER_TARGET, 0, 0 };
+        if (SUCCEEDED(ID3D11Device_CreateTexture2D(G.dev, &td, NULL, &G.tz)))
+            ID3D11Device_CreateRenderTargetView(G.dev, (ID3D11Resource*)G.tz, NULL, &G.rtvz);
+        td.Usage = D3D11_USAGE_STAGING, td.BindFlags = 0, td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Device_CreateTexture2D(G.dev, &td, NULL, &G.tz_stage);
+    }
+    if (!G.z || !G.rtvz || !G.tz_stage) return NULL;
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (G.z_asked && SUCCEEDED(ID3D11DeviceContext_Map(G.ctx, (ID3D11Resource*)G.tz_stage, 0, D3D11_MAP_READ,
+                                                       D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) {
+        for (int y = 0; y < h; y++) memcpy(G.z + (size_t)y * w, (const uint8_t*)m.pData + (size_t)y * m.RowPitch, (size_t)w * 4);
+        ID3D11DeviceContext_Unmap(G.ctx, (ID3D11Resource*)G.tz_stage, 0);
+        G.z_asked = 0, G.z_in = 1;
+    }
+    if (!G.z_asked) {
+        float kx = (float)(G.pic.right - G.pic.left) / w, ky = (float)G.h3d / h;
+        float cb[8] = { kx, ky, (float)(G.pic.left - G.r3d.left), 0 };
+        void* p = map(G.cb_q, D3D11_MAP_WRITE_DISCARD);
+        if (!p) return G.z_in ? G.z : NULL;
+        memcpy(p, cb, sizeof cb);
+        unmap(G.cb_q);
+        D3D11_VIEWPORT vp = { 0, 0, (float)w, (float)h, 0, 1 };
+        ID3D11ShaderResourceView* none = NULL;
+        ID3D11DeviceContext_OMSetRenderTargets(G.ctx, 1, &G.rtvz, NULL);   /* lets go of the depth buffer */
+        ID3D11DeviceContext_RSSetViewports(G.ctx, 1, &vp);
+        ID3D11DeviceContext_OMSetBlendState(G.ctx, G.bs_opaque, NULL, 0xFFFFFFFF);
+        ID3D11DeviceContext_OMSetDepthStencilState(G.ctx, G.ds_off, 0);
+        ID3D11DeviceContext_RSSetState(G.ctx, G.rs[CULL_NONE][0]);
+        ID3D11DeviceContext_IASetInputLayout(G.ctx, NULL);
+        ID3D11DeviceContext_IASetPrimitiveTopology(G.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ID3D11DeviceContext_VSSetShader(G.ctx, G.vs_quad, NULL, 0);
+        ID3D11DeviceContext_PSSetShader(G.ctx, G.ps_z[G.ms3d > 1], NULL, 0);
+        ID3D11DeviceContext_PSSetConstantBuffers(G.ctx, 0, 1, &G.cb_q);
+        ID3D11DeviceContext_PSSetShaderResources(G.ctx, 0, 1, &G.zsrv);
+        ID3D11DeviceContext_Draw(G.ctx, 3, 0);
+        ID3D11DeviceContext_PSSetShaderResources(G.ctx, 0, 1, &none);
+        ID3D11DeviceContext_CopyResource(G.ctx, (ID3D11Resource*)G.tz_stage, (ID3D11Resource*)G.tz);
+        G.z_asked = 1;
+    }
+    return G.z_in ? G.z : NULL;
 }
 
 static void write_bmp(const char* path) {

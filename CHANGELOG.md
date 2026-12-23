@@ -6,6 +6,9 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- gpu3d: `gpu3d_depth`, the 3D's depth read back a frame or two late so nothing waits for the card, and
+  d3d6 puts it in a depth buffer the game locks. Episode I Racer tests its suns against its own, and they
+  shone through the rock. (#310)
 - native32: `native32_input_joystick` and `native32_input_joy`, a DirectInput joystick (versions 1 to 7)
   whose state the host sets, so a pad's analog stick reaches a game through the joystick code it already
   has. Listed last by EnumDevices; the XInput pads it stands for are left out. Made for Episode I Racer. (#309)
