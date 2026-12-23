@@ -14,6 +14,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <pthread.h>
+#include <unistd.h>
 #include "pe_format.h"
 #include "pe_loader.h"
 #include "win32hle.h"
@@ -157,6 +159,27 @@ static void build_pe(const char *path) {
     FILE *f = fopen(path, "wb"); fwrite(img, 1, FILE_SZ, f); fclose(f); free(img);
 }
 
+/* Two guest threads handing the machine to each other keep their own SSE
+ * registers, MXCSR and fild shadow, and a new thread starts with the reset MXCSR. */
+static int g_mixed;
+static void *switcher(void *arg) {
+    uint32_t me = (uint32_t)(uintptr_t)arg;
+    mach_enter();
+    if (g_mxcsr != 0x1F80u) g_mixed++;
+    for (int n = 0; n < 200; n++) {
+        for (int i = 0; i < 8; i++) g_xmm[i].u32[0] = g_xmm[i].u32[3] = me + i, g_st_i64[i] = (int64_t)me << 33 | i;
+        g_mxcsr = 0x1F80u | me << 13;
+        hle_block_begin();
+        usleep(50);
+        hle_block_end();
+        for (int i = 0; i < 8; i++)
+            if (g_xmm[i].u32[0] != me + i || g_xmm[i].u32[3] != me + i || g_st_i64[i] != ((int64_t)me << 33 | i)) g_mixed++;
+        if (g_mxcsr != (0x1F80u | me << 13)) g_mixed++;
+    }
+    mach_leave();
+    return NULL;
+}
+
 int main(void) {
     recomp_host_init();
 
@@ -194,6 +217,11 @@ int main(void) {
     for (int y = 0; y < FB_H; y++) for (int x = 0; x < FB_W; x++)
         if (fb[y * FB_W + x] != src_pixel(x / 2, y / 2)) painted = 0;
     ok("WM_PAINT blitted the DIB into the framebuffer", painted);
+
+    pthread_t a, b;
+    pthread_create(&a, NULL, switcher, (void *)1), pthread_create(&b, NULL, switcher, (void *)2);
+    pthread_join(a, NULL), pthread_join(b, NULL);
+    ok("two threads keep their own xmm, mxcsr and st_i64", !g_mixed);
 
     if (fails == 0) printf("host_selftest: all checks passed\n");
     return fails != 0;
