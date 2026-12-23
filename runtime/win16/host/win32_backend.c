@@ -57,6 +57,12 @@ static void handle_table_full(const char *what) {
 static uint16_t put_hwnd(HWND h) {
     for (int i = 1; i < g_nhwnd; i++) if (g_hwnd[i] == h) return (uint16_t)i;
     if (g_nhwnd < MAXH) { g_hwnd[g_nhwnd] = h; return (uint16_t)g_nhwnd++; }
+    /* All used once: the longest-free destroyed window's handle goes round again. */
+    static int next = 1;
+    for (int k = 1; k < MAXH; k++) {
+        int i = next; next = next % (MAXH - 1) + 1;
+        if (!IsWindow(g_hwnd[i])) { g_hwnd[i] = h; return (uint16_t)i; }
+    }
     handle_table_full("window");
     return 0;
 }
@@ -124,12 +130,14 @@ static char g_gdi_stock[MAXGDI];
  * the one that blits the WinG surface -- never ran. Key the proc by class name,
  * and remember which proc each HWND was created with. */
 #define MAXCLS 32
-typedef struct { char name[64]; uint16_t seg, off, style, cls_extra, wnd_extra, hinst; } GuestClass;
+typedef struct { char name[64]; uint16_t seg, off, style, cls_extra, wnd_extra, hinst; int native; } GuestClass;
 static GuestClass g_cls[MAXCLS];
 static int g_ncls;
 
 /* Parallel to g_hwnd: the guest WNDPROC this window was created with. */
 static uint16_t g_hwnd_proc_seg[MAXH], g_hwnd_proc_off[MAXH];
+#define WEXTRA 64
+static uint8_t g_wextra[MAXH][WEXTRA];
 
 /* Last class registered; the fallback for a window whose class we never saw. */
 static uint16_t g_wndproc_seg = 0, g_wndproc_off = 0;
@@ -250,7 +258,203 @@ static void tproc_set(HWND h, uint16_t id, uint16_t seg, uint16_t off) {
 /* Made by DialogBoxParam or CreateDialogParam (they tag it). */
 static int is_dialog(HWND h) { return GetPropA(h, "recomp.dlg") != NULL; }
 
+static uint16_t hwnd_guest(HWND h);
+static HDC get_hdc(uint16_t g);
+static void b_rect_write(CPU *cpu, uint16_t seg, uint16_t off, const RECT *r);
+static void native_register(GuestClass *c);
+/* ---- Windows' own controls, for a guest that builds on them (real_windows) ----
+ * CivNet creates an "EDIT", takes its WNDPROC and cbWndExtra, and registers
+ * MSEditBoxClass on top; its scroll bars and statics are made the same way. So
+ * the control is a real one: a host class over the system class, whose guest
+ * WNDPROC is a host thunk into the system's. What Windows sends goes to the
+ * guest's procedure first when both sides mean the same by it, and straight to
+ * the system's when lParam is a host pointer or handle. */
+static const struct { const char *name; uint16_t extra; } g_native[] = {
+    { "Edit", 6 }, { "Static", 2 }, { "ScrollBar", 16 },   /* Win16's cbWndExtra: CivNet hard-codes the first two */
+};
+#define NNATIVE ((int)(sizeof g_native / sizeof g_native[0]))
+static WNDPROC g_native_proc[NNATIVE];
+
+static int native_of(HWND h) {               /* 1 + index in g_native, or 0 */
+    char nm[64];
+    GuestClass *c = GetClassNameA(h, nm, sizeof nm) ? cls_find(nm) : NULL;
+    return c ? c->native : 0;
+}
+
+static LRESULT CALLBACK native_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    int n = native_of(h);
+    if (!n) return DefWindowProcA(h, msg, wp, lp);
+    int guest = (msg >= WM_KEYFIRST && msg <= WM_DEADCHAR) || (msg >= WM_MOUSEFIRST && msg <= WM_MBUTTONDBLCLK)
+             || msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_PAINT || msg == WM_ENABLE
+             || msg == WM_CANCELMODE || msg == WM_GETDLGCODE || msg == WM_DESTROY;
+    uint16_t gh = hwnd_guest(h);
+    if (!guest || !gh) return CallWindowProcA(g_native_proc[n - 1], h, msg, wp, lp);
+    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) wp = hwnd_guest((HWND)wp);
+    return call_guest_wndproc(g_hwnd_proc_seg[gh], g_hwnd_proc_off[gh], gh, (uint16_t)msg, (uint16_t)wp, (uint32_t)lp);
+}
+
+/* The control's own WNDPROC, as the guest calls it: (hwnd@8, msg@6, wParam@4, lParam@0). */
+static void native_thunk(CPU *cpu, uint16_t n) {
+    HWND h = get_hwnd(b_a16(cpu, 8));
+    UINT msg = b_a16(cpu, 6);
+    uint16_t gwp = b_a16(cpu, 4), lo = b_a16(cpu, 0), hi = b_a16(cpu, 2);
+    WPARAM wp = gwp; LPARAM lp = (LPARAM)b_a32(cpu, 0);
+    char buf[256] = ""; RECT rc;
+    int out = 0;                              /* buffer to copy back: characters allowed */
+    LRESULT r = 0;
+    b_ret(cpu, 10);
+    cpu->ax = cpu->dx = 0;
+    if (!h) return;
+    if (msg >= WM_USER && msg <= WM_USER + 31 && n == 0) msg = msg - WM_USER + EM_GETSEL;   /* the same order */
+    else if (msg >= WM_USER) return;
+    switch (msg) {
+    case WM_NCCREATE: cpu->ax = 1; return;    /* the host window had these from Windows itself */
+    case WM_CREATE: case WM_NCCALCSIZE: case WM_GETMINMAXINFO: case WM_WINDOWPOSCHANGING:
+    case WM_WINDOWPOSCHANGED: case WM_NCDESTROY:
+    case EM_SETHANDLE: case EM_GETHANDLE: case EM_SETWORDBREAKPROC: case EM_SETTABSTOPS: return;
+    case WM_SETFOCUS: case WM_KILLFOCUS: wp = (WPARAM)get_hwnd(gwp); break;
+    case WM_SETFONT: wp = (WPARAM)get_hgdi(gwp); lp = lo; break;
+    case WM_GETFONT: cpu->ax = put_hgdi((HGDIOBJ)CallWindowProcA(g_native_proc[n], h, msg, 0, 0)); return;
+    case WM_ERASEBKGND: wp = (WPARAM)get_hdc(gwp); break;
+    case WM_SETTEXT: case EM_REPLACESEL:
+        if (hi) b_asciiz(cpu, hi, lo, buf, sizeof buf);
+        lp = (LPARAM)buf; break;
+    case WM_GETTEXT: out = gwp; wp = sizeof buf; lp = (LPARAM)buf; break;
+    case EM_GETLINE:                          /* the buffer's first word is its size */
+        out = hi ? mem_read16(cpu, hi, lo) + 1 : 0;   /* no terminator is written */
+        *(WORD *)buf = sizeof buf - 1; lp = (LPARAM)buf; break;
+    case EM_SETSEL: wp = (WPARAM)(int16_t)lo; lp = (int16_t)hi; break;
+    case EM_LINESCROLL: wp = (WPARAM)(int16_t)hi; lp = (int16_t)lo; break;
+    case EM_GETSEL: wp = 0; lp = 0; break;
+    case EM_GETRECT: case EM_SETRECT: case EM_SETRECTNP:
+        if (!hi) return;
+        rc.left = (int16_t)mem_read16(cpu, hi, lo); rc.top = (int16_t)mem_read16(cpu, hi, (uint16_t)(lo + 2));
+        rc.right = (int16_t)mem_read16(cpu, hi, (uint16_t)(lo + 4)); rc.bottom = (int16_t)mem_read16(cpu, hi, (uint16_t)(lo + 6));
+        lp = (LPARAM)&rc; break;
+    }
+    r = CallWindowProcA(g_native_proc[n], h, msg, wp, lp);
+    if (msg == EM_GETRECT) b_rect_write(cpu, hi, lo, &rc);
+    if (msg == WM_GETTEXT || msg == EM_GETLINE) {
+        if (r > out - 1) r = out > 0 ? out - 1 : 0;
+        for (int i = 0; hi && i < r; i++) mem_write8(cpu, hi, (uint16_t)(lo + i), (uint8_t)buf[i]);
+        if (msg == WM_GETTEXT && hi && out > 0) mem_write8(cpu, hi, (uint16_t)(lo + r), 0);
+    }
+    cpu->ax = (uint16_t)r; cpu->dx = (uint16_t)((uint32_t)r >> 16);
+}
+
+/* The class CreateWindow(name) makes: registered the first time it is asked for. */
+static GuestClass *native_class(const char *name) {
+    for (int i = 0; i < NNATIVE; i++) {
+        if (_stricmp(name, g_native[i].name)) continue;
+        char nm[64];
+        snprintf(nm, sizeof nm, "recomp.%s", g_native[i].name);
+        GuestClass *c = cls_find(nm);
+        WNDCLASSA wc;
+        if (c || g_ncls >= MAXCLS || !GetClassInfoA(NULL, g_native[i].name, &wc)) return c;
+        uint32_t fp = recomp_host_thunk(native_thunk, (uint16_t)i);
+        if (!fp) return NULL;
+        g_native_proc[i] = wc.lpfnWndProc;
+        c = &g_cls[g_ncls++];
+        snprintf(c->name, sizeof c->name, "%s", nm);
+        c->native = i + 1; c->seg = (uint16_t)(fp >> 16); c->off = (uint16_t)fp;
+        c->wnd_extra = g_native[i].extra;
+        native_register(c);
+        return c;
+    }
+    return NULL;
+}
+
+/* The host class for a guest class over one of them. */
+static void native_register(GuestClass *c) {
+    WNDCLASSA wc;
+    GetClassInfoA(NULL, g_native[c->native - 1].name, &wc);
+    wc.style &= ~CS_GLOBALCLASS;
+    wc.lpfnWndProc = native_wndproc;
+    wc.hInstance = GetModuleHandle(NULL);
+    wc.lpszClassName = c->name;
+    RegisterClassA(&wc);
+}
+
+/* What a control tells its parent. 1: *r is the answer. Win32 has a message per
+ * control kind where Win16 had WM_CTLCOLOR(hdc, hwnd | kind << 16), and WM_xSCROLL
+ * keeps the position with the code where Win16 had it with the control. */
+static int native_notify(HWND parent, UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
+    int color = msg >= WM_CTLCOLORMSGBOX && msg <= WM_CTLCOLORSTATIC;
+    if (!color && msg != WM_HSCROLL && msg != WM_VSCROLL) return 0;
+    if (!lp || !native_of((HWND)lp)) return 0;
+    uint16_t ps, po, ctl = hwnd_guest((HWND)lp);
+    hwnd_proc(parent, &ps, &po);
+    if (!ps || !ctl) return 0;
+    if (!color) {
+        *r = call_guest_wndproc(ps, po, put_hwnd(parent), (uint16_t)msg, LOWORD(wp), HIWORD(wp) | (uint32_t)ctl << 16);
+        return 1;
+    }
+    uint16_t dc = put_hdc((HDC)wp);
+    uint16_t br = call_guest_wndproc(ps, po, put_hwnd(parent), 0x0019 /* WM_CTLCOLOR */, dc,
+                                     ctl | (uint32_t)(msg - WM_CTLCOLORMSGBOX) << 16);
+    free_hdc(dc);
+    *r = (LRESULT)get_hgdi(br);
+    return *r != 0;
+}
+
+/* ---- pop-ups that became children of the frame (real_windows) ----
+ * Windows activates a pop-up as it is shown, clicked or brought to the top: it
+ * goes above the others, hears WM_ACTIVATE and takes the focus, and the next
+ * one gets all that when it goes away. A child gets none of it, so CivNet's
+ * city-name box sat under the map without the keyboard. Done here instead. */
+static HWND g_popup_active;
+/* The guest disabled its frame, as it does behind a modal dialog. Really
+   disabled, the frame would take the mouse from the dialog too, now that it is
+   a child: the frame turns input away itself instead (frame_deaf). */
+static int g_frame_disabled;
+static int frame_deaf(UINT msg, WPARAM wp) {
+    if (!g_frame_disabled) return 0;
+    if (msg >= WM_NCLBUTTONDOWN && msg <= WM_NCMBUTTONDBLCLK) return wp != HTCAPTION;   /* it can be moved */
+    return (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || (msg >= WM_KEYFIRST && msg <= WM_KEYLAST)
+        || (msg == WM_SYSCOMMAND && ((wp & 0xFFF0) == SC_KEYMENU || (wp & 0xFFF0) == SC_CLOSE));
+}
+static int is_popup(HWND h) { return h && GetPropA(h, "recomp.popup") != NULL; }
+
+static void popup_tell(HWND h, int active, HWND other) {
+    uint16_t ps, po;
+    hwnd_proc(h, &ps, &po);
+    call_guest_wndproc(ps, po, put_hwnd(h), WM_ACTIVATE, (uint16_t)active, hwnd_guest(other));
+}
+static void popup_activate(HWND h, int how) {
+    HWND old = g_popup_active;
+    if (!is_popup(h) || !IsWindowVisible(h)) return;
+    SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (h == old) return;
+    g_popup_active = h;
+    if (old && IsWindow(old)) popup_tell(old, WA_INACTIVE, h);
+    if (g_popup_active == h) popup_tell(h, how, old);
+    /* The focus, unless the guest placed it itself; never from another program. */
+    if (g_popup_active == h && GetActiveWindow() == g_main_hwnd && GetFocus() != h && !IsChild(h, GetFocus()))
+        SetFocus(h);
+}
+/* Where "the top" is for h: a window of the frame's own stays below the pop-ups. */
+static HWND zorder_top(HWND h) {
+    HWND low = HWND_TOP;
+    if (!recomp_game.real_windows || !h || is_popup(h) || GetParent(h) != g_main_hwnd) return low;
+    for (HWND c = GetWindow(g_main_hwnd, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
+        if (is_popup(c)) low = c;
+    return low;
+}
+/* h was hidden or destroyed: the top one left is next. */
+static void popup_gone(HWND h) {
+    if (h != g_popup_active) return;
+    g_popup_active = NULL;
+    for (HWND c = GetWindow(g_main_hwnd, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
+        if (c != h && is_popup(c) && IsWindowVisible(c)) { popup_activate(c, WA_ACTIVE); return; }
+}
+
 static LRESULT CALLBACK host_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    LRESULT nr;
+    if (recomp_game.real_windows && native_notify(hWnd, msg, wParam, lParam, &nr)) return nr;
+    if (hWnd == g_main_hwnd && frame_deaf(msg, wParam)) return 0;
+    if (msg == WM_MOUSEACTIVATE && is_popup(hWnd)) { popup_activate(hWnd, WA_CLICKACTIVE); return MA_ACTIVATE; }
+    /* Back from another program: the keyboard goes to the active pop-up. */
+    if (msg == WM_SETFOCUS && hWnd == g_main_hwnd && g_popup_active) { SetFocus(g_popup_active); return 0; }
     if (recomp_scr_filter(hWnd, msg)) return DefWindowProc(hWnd, msg, wParam, lParam);
     if (msg == WM_TIMER) {
         int i = tproc_find(hWnd, (uint16_t)wParam);
@@ -274,7 +478,8 @@ static LRESULT CALLBACK host_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
             hwnd_proc(hWnd, &ps, &po);
             call_guest_wndproc(ps, po, put_hwnd(hWnd), WM_DESTROY, 0, 0);
         }
-        if (hWnd == g_main_hwnd) { PostQuitMessage(0); return 0; }
+        if (hWnd == g_main_hwnd) { g_popup_active = NULL; PostQuitMessage(0); return 0; }
+        if (is_popup(hWnd)) { RemovePropA(hWnd, "recomp.popup"); popup_gone(hWnd); }
         return 0;
     }
     /* The engine repaints every pixel it invalidates, straight out of its own
@@ -405,6 +610,10 @@ void USER_REGISTERCLASS(CPU *cpu) {
     if (!c && g_ncls < MAXCLS) {
         c = &g_cls[g_ncls++];
         snprintf(c->name, sizeof c->name, "%s", name);
+        for (int i = 0; i < g_ncls - 1; i++)      /* built on a system control */
+            if (g_cls[i].native && g_cls[i].seg == pseg && g_cls[i].off == poff) c->native = g_cls[i].native;
+        if (c->native) native_register(c);
+        else {
         WNDCLASSA wc; memset(&wc, 0, sizeof wc);
         wc.style         = CS_OWNDC;
         wc.lpfnWndProc   = host_wndproc;
@@ -413,6 +622,7 @@ void USER_REGISTERCLASS(CPU *cpu) {
         wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
         wc.lpszClassName = c->name;
         RegisterClassA(&wc);
+        }
     }
     if (c) {
         c->seg = pseg; c->off = poff;
@@ -448,6 +658,7 @@ void USER_CREATEWINDOW(CPU *cpu) {
     if (tseg) b_asciiz(cpu, tseg, toff, title, sizeof title);
 
     GuestClass *c = cname[0] ? cls_find(cname) : NULL;
+    if (!c && recomp_game.real_windows) c = native_class(cname);
     const char *hostcls = c ? c->name : (g_ncls ? g_cls[0].name : fallback_class());
 
     /* CW_USEDEFAULT is 0x8000 in Win16 and a different value in Win32. */
@@ -473,7 +684,7 @@ void USER_CREATEWINDOW(CPU *cpu) {
     if (recomp_game.real_windows && !getenv("RECOMP_DESKTOP") && g_main_hwnd
         && (style & WS_POPUP) && !(style & WS_CHILD)) {
         as_child = 1;
-        style = (style & ~(uint32_t)(WS_POPUP | WS_CAPTION | WS_SYSMENU)) | WS_CHILD;
+        style = (style & ~(uint32_t)(WS_POPUP | WS_CAPTION | WS_SYSMENU)) | WS_CHILD | WS_CLIPSIBLINGS;
         parent = g_main_hwnd;
         if (x == (int16_t)0x8000) x = y = 0;
     } else
@@ -490,6 +701,11 @@ void USER_CREATEWINDOW(CPU *cpu) {
     HWND hw = CreateWindowExA(0, hostcls, title, (DWORD)style, x, y, w, h,
                               parent, NULL, GetModuleHandle(NULL), NULL);
     uint16_t gh = hw ? put_hwnd(hw) : 0;
+    if (gh) memset(g_wextra[gh], 0, sizeof g_wextra[gh]);   /* the handle may have had another window */
+    if (hw && as_child && recomp_game.real_windows) {
+        SetPropA(hw, "recomp.popup", (HANDLE)1);
+        SetWindowPos(hw, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
     /* real_windows: the main frame is the first one with a caption (CivNet
        makes a hidden helper window before it). */
     if (hw && !g_main_hwnd && (!recomp_game.real_windows || (style & WS_CAPTION) == WS_CAPTION)) {
@@ -503,6 +719,7 @@ void USER_CREATEWINDOW(CPU *cpu) {
                maximise box away so the client cannot leave 640x480. */
             LONG st = GetWindowLongA(hw, GWL_STYLE);
             st &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
+            if (recomp_game.real_windows) st |= WS_CLIPCHILDREN;   /* the pop-ups were above it */
             SetWindowLongA(hw, GWL_STYLE, st);
             RECT rc = { 0, 0, RECOMP_SCREEN_W, RECOMP_SCREEN_H };
             AdjustWindowRect(&rc, (DWORD)st, FALSE);
@@ -544,6 +761,7 @@ void USER_CREATEWINDOW(CPU *cpu) {
             if (r == 0xFFFF) { DestroyWindow(hw); gh = 0; hw = NULL; }
         }
     }
+    if (hw && (style & WS_VISIBLE)) popup_activate(hw, WA_ACTIVE);
     fprintf(stderr, "[win32] CreateWindow(\"%s\" title=\"%s\" style=%08lX %dx%d parent=%p) "
                     "-> real=%p guest=%u proc=seg%u:%04X err=%lu\n",
             cname, title, (unsigned long)style, w, h, (void *)parent, (void *)hw, gh,
@@ -638,6 +856,10 @@ void USER_SHOWWINDOW(CPU *cpu) {          /* (hwnd@2, nCmdShow@0) */
         g_vmax_hwnd = h;
     }
     cpu->ax = (uint16_t)(h ? ShowWindow(h, cmd) : 0);
+    if (is_popup(h)) {
+        if (cmd == SW_HIDE) popup_gone(h);
+        else if (cmd != SW_SHOWNA && cmd != SW_SHOWNOACTIVATE && cmd != SW_SHOWMINNOACTIVE) popup_activate(h, WA_ACTIVE);
+    }
     b_ret(cpu, 4);
 }
 
@@ -697,7 +919,9 @@ void GDI_SELECTOBJECT(CPU *cpu) {              /* (hdc@2, hgdiobj@0) -> previous
 }
 
 void GDI_DELETEOBJECT(CPU *cpu) {              /* (hgdiobj@0) */
+    extern int wing_delete_bmp(CPU *, uint16_t);
     uint16_t g = b_a16(cpu, 0);
+    if (wing_delete_bmp(cpu, g)) { cpu->ax = 1; b_ret(cpu, 2); return; }
     HGDIOBJ o = get_hgdi(g);
     if (o && g >= GDI_BASE && !g_gdi_stock[g - GDI_BASE]) { DeleteObject(o); g_gdi[g - GDI_BASE] = NULL; }
     cpu->ax = 1;
@@ -713,7 +937,9 @@ void GDI_CREATECOMPATIBLEDC(CPU *cpu) {        /* (hdc@0) */
 }
 
 void GDI_DELETEDC(CPU *cpu) {                  /* (hdc@0) */
+    extern int wing_delete_dc(uint16_t);
     uint16_t g = b_a16(cpu, 0);
+    if (wing_delete_dc(g)) { cpu->ax = 1; b_ret(cpu, 2); return; }
     HDC dc = get_hdc(g);
     if (dc) DeleteDC(dc);
     free_hdc(g);
@@ -1181,6 +1407,10 @@ void USER_DRAWTEXT(CPU *cpu) {
         fprintf(stderr, "[text] DrawText hdc=%u \"%s\" n=%d rect=(%ld,%ld)-(%ld,%ld) fmt=%04X\n",
             g, buf, n, (long)r.left, (long)r.top, (long)r.right, (long)r.bottom, fmt); }
     cpu->ax = (uint16_t)(dc ? DrawTextA(dc, buf, len, &r, fmt) : 0);
+    if (dc && (fmt & DT_CALCRECT)) {      /* the measured rectangle goes back to the guest */
+        const LONG v[4] = { r.left, r.top, r.right, r.bottom };
+        for (int k = 0; k < 4; k++) mem_write16(cpu, rs, (uint16_t)(ro + 2 * k), (uint16_t)v[k]);
+    }
     if (dc && wing) wing_draw_end(cpu, g, &used);
     b_ret(cpu, 14);
 }
@@ -1406,13 +1636,20 @@ void USER_VALIDATERECT(CPU *cpu) {         /* (hwnd@4, lpRect@0/2) */
     b_ret(cpu, 6);
 }
 /* MapWindowPoints(hwndFrom@8, hwndTo@6, lpPoints@2/4, cPoints@0) */
+static POINT vscreen_origin(void);
 void USER_MAPWINDOWPOINTS(CPU *cpu) {
+    POINT org = vscreen_origin();
     HWND from = get_hwnd(b_a16(cpu, 8)), to = get_hwnd(b_a16(cpu, 6));
     uint16_t off = b_a16(cpu, 2), seg = b_a16(cpu, 4), n = b_a16(cpu, 0);
     for (uint16_t i = 0; seg && i < n; i++) {
         uint16_t o = (uint16_t)(off + i * 4);
         POINT p = { (int16_t)mem_read16(cpu, seg, o), (int16_t)mem_read16(cpu, seg, (uint16_t)(o + 2)) };
+        /* No window, or the desktop, is the guest's screen: the main frame's
+           client area. Through the real desktop, CivNet's windows moved off
+           its frame by wherever the frame stood on the monitor. */
+        if (!from || from == GetDesktopWindow()) { p.x += org.x; p.y += org.y; }
         MapWindowPoints(from, to, &p, 1);
+        if (!to || to == GetDesktopWindow()) { p.x -= org.x; p.y -= org.y; }
         mem_write16(cpu, seg, o, (uint16_t)p.x);
         mem_write16(cpu, seg, (uint16_t)(o + 2), (uint16_t)p.y);
     }
@@ -2244,8 +2481,6 @@ void USER_CALLWINDOWPROC(CPU *cpu) {
 
 /* Window extra bytes (cbWndExtra) live here, not in the host window: the
    host class was registered without them, and the guest owns their layout. */
-#define WEXTRA 64
-static uint8_t g_wextra[MAXH][WEXTRA];
 
 void USER_GETWINDOWLONG(CPU *cpu) {         /* (hwnd@2, nIndex@0) */
     uint16_t g = b_a16(cpu, 2); int idx = (int16_t)b_a16(cpu, 0);
@@ -2380,6 +2615,7 @@ void USER_SETWINDOWPOS(CPU *cpu) {
         fprintf(stderr, "[winpos] SetWindowPos(guest %u %s%s, %d,%d %dx%d, flags %04X)\n",
                 b_a16(cpu, 12), h && is_top_level(h) ? "top" : "child",
                 h == g_main_hwnd ? " main" : h == g_screen_hwnd ? " screen" : "", x, y, cx, cy, fl);
+    if (after == HWND_TOP) after = zorder_top(h);
     /* Never steal focus from whatever the person is doing. */
     cpu->ax = (uint16_t)(h ? SetWindowPos(h, after, x, y, cx, cy, fl | SWP_NOACTIVATE) : 0);
     b_ret(cpu, 14);
@@ -2407,16 +2643,34 @@ void USER_MOVEWINDOW(CPU *cpu) {            /* (hwnd@10, x@8, y@6, w@4, h@2, bRe
 void USER_ISICONIC(CPU *cpu)        { HWND h = get_hwnd(b_a16(cpu, 0)); cpu->ax = (uint16_t)(h && IsIconic(h)); b_ret(cpu, 2); }
 void USER_ISZOOMED(CPU *cpu)        { HWND h = get_hwnd(b_a16(cpu, 0)); cpu->ax = (uint16_t)(h && IsZoomed(h)); b_ret(cpu, 2); }
 void USER_ISWINDOWVISIBLE(CPU *cpu) { HWND h = get_hwnd(b_a16(cpu, 0)); cpu->ax = (uint16_t)(h && IsWindowVisible(h)); b_ret(cpu, 2); }
-void USER_ENABLEWINDOW(CPU *cpu)    { HWND h = get_hwnd(b_a16(cpu, 2)); cpu->ax = (uint16_t)(h ? EnableWindow(h, b_a16(cpu, 0)) : 0); b_ret(cpu, 4); }
+void USER_ENABLEWINDOW(CPU *cpu) {             /* (hwnd@2, enable@0) -> was it disabled */
+    HWND h = get_hwnd(b_a16(cpu, 2));
+    if (h && h == g_main_hwnd && recomp_game.real_windows) {
+        cpu->ax = (uint16_t)g_frame_disabled;
+        g_frame_disabled = !b_a16(cpu, 0);
+        b_ret(cpu, 4); return;
+    }
+    cpu->ax = (uint16_t)(h ? EnableWindow(h, b_a16(cpu, 0)) : 0);
+    b_ret(cpu, 4);
+}
 void USER_GETDLGCTRLID(CPU *cpu)    { HWND h = get_hwnd(b_a16(cpu, 0)); cpu->ax = (uint16_t)(h ? GetDlgCtrlID(h) : 0); b_ret(cpu, 2); }
 
-/* Focus and activation are the person's, not the guest's: report, never take. */
+/* Focus and activation are the person's, not the guest's: report, never take.
+   Under real_windows the guest moves focus among its own windows, and only
+   while its frame is the active one: a text box gets no keys otherwise. */
 void USER_GETFOCUS(CPU *cpu)          { cpu->ax = hwnd_guest(GetFocus()); b_ret(cpu, 0); }
-void USER_SETFOCUS(CPU *cpu)          { cpu->ax = hwnd_guest(GetFocus()); b_ret(cpu, 2); }
+void USER_SETFOCUS(CPU *cpu) {
+    HWND h = get_hwnd(b_a16(cpu, 0));
+    uint16_t old = hwnd_guest(GetFocus());
+    b_ret(cpu, 2);                          /* pop first: WM_KILLFOCUS/WM_SETFOCUS re-enter */
+    if (recomp_game.real_windows && h && GetActiveWindow() == GetAncestor(h, GA_ROOT)) SetFocus(h);
+    cpu->ax = old;
+}
 void USER_SETACTIVEWINDOW(CPU *cpu)   { cpu->ax = hwnd_guest(GetActiveWindow()); b_ret(cpu, 2); }
 void USER_BRINGWINDOWTOTOP(CPU *cpu)  {
     HWND h = get_hwnd(b_a16(cpu, 0));
-    if (h) SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (h) SetWindowPos(h, zorder_top(h), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    popup_activate(h, WA_ACTIVE);
     cpu->ax = 1; b_ret(cpu, 2);
 }
 
@@ -2674,16 +2928,42 @@ void USER_MODIFYMENU(CPU *cpu) {                /* (hmenu@10, pos@8, flags@6, id
     b_ret(cpu, 12);
 }
 
-/* ---- scroll bars: none exist, so each is permanently at 0 of 0..0 ---- */
-void USER_GETSCROLLPOS(CPU *cpu)    { cpu->ax = 0; b_ret(cpu, 4); }
-void USER_SETSCROLLPOS(CPU *cpu)    { cpu->ax = 0; b_ret(cpu, 8); }
-void USER_SETSCROLLRANGE(CPU *cpu)  { b_ret(cpu, 10); }
-void USER_GETSCROLLRANGE(CPU *cpu) {           /* (hwnd@10, bar@8, lpMin@4/6, lpMax@0/2): never set, 0..0 */
-    if (b_a16(cpu, 6)) mem_write16(cpu, b_a16(cpu, 6), b_a16(cpu, 4), 0);
-    if (b_a16(cpu, 2)) mem_write16(cpu, b_a16(cpu, 2), b_a16(cpu, 0), 0);
+/* ---- scroll bars: real under real_windows; else none exist, so each is
+   permanently at 0 of 0..0 ---- */
+static HWND scroll_hwnd(uint16_t g) { return recomp_game.real_windows ? get_hwnd(g) : NULL; }
+void USER_GETSCROLLPOS(CPU *cpu) {             /* (hwnd@2, bar@0) */
+    HWND h = scroll_hwnd(b_a16(cpu, 2));
+    cpu->ax = (uint16_t)(h ? GetScrollPos(h, b_a16(cpu, 0)) : 0);
+    b_ret(cpu, 4);
+}
+void USER_SETSCROLLPOS(CPU *cpu) {             /* (hwnd@6, bar@4, pos@2, redraw@0) */
+    HWND h = scroll_hwnd(b_a16(cpu, 6));
+    cpu->ax = (uint16_t)(h ? SetScrollPos(h, b_a16(cpu, 4), (int16_t)b_a16(cpu, 2), b_a16(cpu, 0)) : 0);
+    b_ret(cpu, 8);
+}
+void USER_SETSCROLLRANGE(CPU *cpu) {           /* (hwnd@8, bar@6, min@4, max@2, redraw@0) */
+    HWND h = scroll_hwnd(b_a16(cpu, 8));
+    if (h) SetScrollRange(h, b_a16(cpu, 6), (int16_t)b_a16(cpu, 4), (int16_t)b_a16(cpu, 2), b_a16(cpu, 0));
+    b_ret(cpu, 10);
+}
+void USER_GETSCROLLRANGE(CPU *cpu) {           /* (hwnd@10, bar@8, lpMin@4/6, lpMax@0/2) */
+    HWND h = scroll_hwnd(b_a16(cpu, 10));
+    int lo = 0, hi = 0;
+    if (h) GetScrollRange(h, b_a16(cpu, 8), &lo, &hi);
+    if (b_a16(cpu, 6)) mem_write16(cpu, b_a16(cpu, 6), b_a16(cpu, 4), (uint16_t)lo);
+    if (b_a16(cpu, 2)) mem_write16(cpu, b_a16(cpu, 2), b_a16(cpu, 0), (uint16_t)hi);
     b_ret(cpu, 12);
 }
-void USER_ENABLESCROLLBAR(CPU *cpu) { cpu->ax = 1; b_ret(cpu, 6); }
+void USER_ENABLESCROLLBAR(CPU *cpu) {          /* (hwnd@4, bar@2, arrows@0) */
+    HWND h = scroll_hwnd(b_a16(cpu, 4));
+    cpu->ax = (uint16_t)(h ? EnableScrollBar(h, b_a16(cpu, 2), b_a16(cpu, 0)) : 1);
+    b_ret(cpu, 6);
+}
+void USER_SHOWSCROLLBAR(CPU *cpu) {            /* (hwnd@4, bar@2, show@0) */
+    HWND h = scroll_hwnd(b_a16(cpu, 4));
+    if (h) ShowScrollBar(h, b_a16(cpu, 2), b_a16(cpu, 0));
+    b_ret(cpu, 6);
+}
 
 void USER_UNREGISTERCLASS(CPU *cpu) { cpu->ax = 1; b_ret(cpu, 6); }
 void USER_WINHELP(CPU *cpu)         { cpu->ax = 1; b_ret(cpu, 12); }  /* no help viewer */
@@ -2803,11 +3083,11 @@ void GDI_GETTEXTMETRICS(CPU *cpu) {
 
 /* Current position per guest DC. A WinG surface's host DC is set up afresh
    for each drawing call (wing_draw_begin), so GDI cannot remember it there. */
-static POINT g_curpos[MAXH];
+static POINT g_curpos[0x10000];            /* any handle: a WinG DC's is past MAXH */
 
 static uint32_t move_to(uint16_t g, int x, int y) {
     POINT old = { 0, 0 };
-    if (g < MAXH) { old = g_curpos[g]; g_curpos[g].x = x; g_curpos[g].y = y; }
+    old = g_curpos[g]; g_curpos[g].x = x; g_curpos[g].y = y;
     return ((uint32_t)(uint16_t)old.y << 16) | (uint16_t)old.x;
 }
 void GDI_MOVETO(CPU *cpu) {                 /* (hdc@4, x@2, y@0) -> DWORD old (y:x) */
@@ -2825,7 +3105,7 @@ void GDI_MOVETOEX(CPU *cpu) {               /* (hdc@8, x@6, y@4, lpPoint@0/2) */
 void GDI_LINETO(CPU *cpu) {                 /* (hdc@4, x@2, y@0) */
     uint16_t g = b_a16(cpu, 4);
     int x = (int16_t)b_a16(cpu, 2), y = (int16_t)b_a16(cpu, 0);
-    POINT a = g < MAXH ? g_curpos[g] : (POINT){ 0, 0 };
+    POINT a = g_curpos[g];
     RECT r = { a.x < x ? a.x : x, a.y < y ? a.y : y, (a.x > x ? a.x : x) + 1, (a.y > y ? a.y : y) + 1 };
     RECT used = r; int wing = 0;
     HDC dc = draw_dc(cpu, g, r, &used, &wing);
@@ -3026,6 +3306,7 @@ void GDI_RECTINREGION(CPU *cpu) {              /* (hrgn@4, lpRect@0/2) */
     cpu->ax = (uint16_t)(g && RectInRegion(g, &r));
     b_ret(cpu, 6);
 }
+void GDI_RECTINREGIONOLD(CPU *cpu) { GDI_RECTINREGION(cpu); }   /* ordinal 181, as Wine names it */
 void USER_GETUPDATERGN(CPU *cpu) {             /* (hwnd@4, hrgn@2, bErase@0) */
     HWND h = get_hwnd(b_a16(cpu, 4));
     HRGN g = (HRGN)get_hgdi(b_a16(cpu, 2));
@@ -3360,3 +3641,119 @@ int recomp_gdi_stretchblt(CPU *cpu) {
     b_ret(cpu, 24);
     return 1;
 }
+
+/* ---- more of what a player reaches in CivNet: menus, text cursor, files ---- */
+void USER_GETMENUITEMID(CPU *cpu) {            /* (hmenu@2, pos@0) */
+    HMENU m = get_hmenu(b_a16(cpu, 2));
+    cpu->ax = (uint16_t)(m ? GetMenuItemID(m, (int16_t)b_a16(cpu, 0)) : 0xFFFF);
+    b_ret(cpu, 4);
+}
+void USER_DELETEMENU(CPU *cpu) {               /* (hmenu@4, item@2, flags@0) */
+    HMENU m = get_hmenu(b_a16(cpu, 4));
+    cpu->ax = (uint16_t)(m && DeleteMenu(m, b_a16(cpu, 2), b_a16(cpu, 0)));
+    b_ret(cpu, 6);
+}
+void USER_TRACKPOPUPMENU(CPU *cpu) {           /* (hmenu@14, flags@12, x@10, y@8, 0@6, hwnd@4, lprc@0) */
+    HMENU m = get_hmenu(b_a16(cpu, 14));
+    HWND h = get_hwnd(b_a16(cpu, 4));
+    POINT o = vscreen_origin();
+    cpu->ax = (uint16_t)(m && h && TrackPopupMenu(m, b_a16(cpu, 12) & 0x1F, (int16_t)b_a16(cpu, 10) + o.x,
+                                                  (int16_t)b_a16(cpu, 8) + o.y, 0, h, NULL));
+    b_ret(cpu, 16);
+}
+/* (hwnd@20, dx@18, dy@16, lpScroll@12, lpClip@8, hrgnUpdate@6, lprcUpdate@2, flags@0) */
+void USER_SCROLLWINDOWEX(CPU *cpu) {
+    HWND h = get_hwnd(b_a16(cpu, 20));
+    RECT r[2], u = { 0 };
+    RECT *pr[2] = { NULL, NULL };
+    for (int k = 0; k < 2; k++) {
+        uint16_t o = b_a16(cpu, 12 - k * 4), s = b_a16(cpu, 14 - k * 4);
+        if (!s) continue;
+        b_rect_read(cpu, s, o, &r[k]);
+        pr[k] = &r[k];
+    }
+    cpu->ax = (uint16_t)(h ? ScrollWindowEx(h, (int16_t)b_a16(cpu, 18), (int16_t)b_a16(cpu, 16), pr[0], pr[1],
+                                            (HRGN)get_hgdi(b_a16(cpu, 6)), &u, b_a16(cpu, 0)) : 0);
+    if (b_a16(cpu, 4)) b_rect_write(cpu, b_a16(cpu, 4), b_a16(cpu, 2), &u);
+    b_ret(cpu, 22);
+}
+void USER_CREATECARET(CPU *cpu) {              /* (hwnd@6, hbm@4, w@2, h@0) */
+    HWND h = get_hwnd(b_a16(cpu, 6));
+    uint16_t bm = b_a16(cpu, 4);               /* 0 solid, 1 grey, else a bitmap */
+    if (h) CreateCaret(h, bm > 1 ? (HBITMAP)get_hgdi(bm) : (HBITMAP)(uintptr_t)bm, b_a16(cpu, 2), b_a16(cpu, 0));
+    b_ret(cpu, 8);
+}
+void USER_DESTROYCARET(CPU *cpu) { DestroyCaret(); b_ret(cpu, 0); }
+void USER_SETCARETPOS(CPU *cpu)  { SetCaretPos((int16_t)b_a16(cpu, 2), (int16_t)b_a16(cpu, 0)); b_ret(cpu, 4); }
+void USER_SHOWCARET(CPU *cpu)    { ShowCaret(get_hwnd(b_a16(cpu, 0))); b_ret(cpu, 2); }
+void USER_HIDECARET(CPU *cpu)    { HideCaret(get_hwnd(b_a16(cpu, 0))); b_ret(cpu, 2); }
+
+/* Get{Open,Save}FileName(LPOPENFILENAME@0): the real dialog, opened on the
+ * game's folder. The guest gets the bare name back, since its paths are mapped
+ * onto that folder, so a file picked anywhere else is refused.
+ * RECOMP_FILE=name answers without a dialog, for an unattended run. */
+static void file_dialog(CPU *cpu, int save) {
+    extern const char *recomp_installed_dir(const char *built);
+    uint16_t o = b_a16(cpu, 0), s = b_a16(cpu, 2);
+#define OF16(k) mem_read16(cpu, s, (uint16_t)(o + (k)))
+    uint16_t fo = OF16(24), fs = OF16(26), to = OF16(32), ts = OF16(34);
+    uint32_t max = OF16(28), tmax = OF16(36);
+    char file[MAX_PATH] = "", title[128] = "", ext[16] = "", filt[512] = "", dir[MAX_PATH];
+    const char *preset = getenv("RECOMP_FILE");
+    int ok = 0;
+    if (fs) b_asciiz(cpu, fs, fo, file, sizeof file);
+    if (OF16(46)) b_asciiz(cpu, OF16(46), OF16(44), title, sizeof title);
+    if (OF16(58)) b_asciiz(cpu, OF16(58), OF16(56), ext, sizeof ext);
+    if (OF16(10))                              /* pairs of strings, ended by an empty one */
+        for (int i = 0; i < (int)sizeof filt - 2; i++) {
+            filt[i] = (char)mem_read8(cpu, OF16(10), (uint16_t)(OF16(8) + i));
+            if (i && !filt[i] && !filt[i - 1]) break;
+        }
+    if (!GetFullPathNameA(recomp_installed_dir(RECOMP_DATA_DIR), sizeof dir, dir, NULL)) dir[0] = 0;
+    if (preset) { snprintf(file, sizeof file, "%s", preset); ok = 1; }
+    else {
+        OPENFILENAMEA f = { sizeof f };
+        char *leaf = strrchr(file, '\\');
+        if (leaf) memmove(file, leaf + 1, strlen(leaf + 1) + 1);
+        f.hwndOwner = g_main_hwnd;
+        f.lpstrFilter = filt[0] ? filt : NULL; f.nFilterIndex = OF16(20);
+        f.lpstrFile = file; f.nMaxFile = sizeof file;
+        f.lpstrInitialDir = dir; f.lpstrTitle = title[0] ? title : NULL; f.lpstrDefExt = ext[0] ? ext : NULL;
+        f.Flags = (OF16(48) & (OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST))
+                | OFN_NOCHANGEDIR | OFN_EXPLORER;
+        /* Loaded here, so that no other game has to link comdlg32. */
+        HMODULE cd = LoadLibraryA("comdlg32.dll");
+        BOOL (WINAPI *ask)(LPOPENFILENAMEA) = !cd ? NULL
+            : (BOOL (WINAPI *)(LPOPENFILENAMEA))(void *)GetProcAddress(cd, save ? "GetSaveFileNameA" : "GetOpenFileNameA");
+        ok = ask && ask(&f);
+        if (ok) {
+            size_t n = strlen(dir);
+            if (_strnicmp(file, dir, n) || file[n] != '\\' || strchr(file + n + 1, '\\')) {
+                MessageBoxA(g_main_hwnd, "The game can only use files in its own folder.", dir, MB_OK | MB_ICONINFORMATION);
+                ok = 0;
+            } else memmove(file, file + n + 1, strlen(file + n + 1) + 1);
+        }
+    }
+    uint32_t len = (uint32_t)strlen(file);
+    if (ok && (!fs || len >= max)) ok = 0;
+    fprintf(stderr, "[file] %s dialog -> %s\n", save ? "save" : "open", ok ? file : "cancelled");
+    for (uint32_t i = 0; ok && i <= len; i++) {
+        mem_write8(cpu, fs, (uint16_t)(fo + i), (uint8_t)file[i]);
+        if (ts && len < tmax) mem_write8(cpu, ts, (uint16_t)(to + i), (uint8_t)file[i]);
+    }
+    if (ok) {
+        char *dot = strrchr(file, '.');
+        mem_write16(cpu, s, (uint16_t)(o + 52), 0);
+        mem_write16(cpu, s, (uint16_t)(o + 54), (uint16_t)(dot ? dot + 1 - file : 0));
+    }
+#undef OF16
+    cpu->ax = (uint16_t)ok;
+    b_ret(cpu, 4);
+}
+void COMMDLG_GETSAVEFILENAME(CPU *cpu) { file_dialog(cpu, 1); }
+void COMMDLG_GETOPENFILENAME(CPU *cpu) { file_dialog(cpu, 0); }
+void COMMDLG_COMMDLGEXTENDEDERROR(CPU *cpu) { cpu->ax = cpu->dx = 0; b_ret(cpu, 0); }
+
+/* The x87 emulator's control entry (function in BX). The lifted code computes
+   on the host's FPU: there is nothing to set up, reset or take down. */
+void WIN87EM___FPMATH(CPU *cpu) { cpu->ax = 0; b_ret(cpu, 0); }

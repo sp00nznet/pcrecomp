@@ -5,6 +5,17 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Win16 host: CivNet plays
+- Window handles, WinG DCs and surfaces, and memory selectors are recycled;
+  long sessions ran out of each.
+- `real_windows`: Windows' own Edit, Static and ScrollBar for games that build
+  on them, focus, pop-up activation and stacking, a frame disabled behind a
+  dialog, `MapWindowPoints` through the guest's screen.
+- `_hwrite` writes; `LoadResource` counts; lines on a WinG DC keep their start.
+- New: file dialogs, `TrackPopupMenu`, `ScrollWindowEx`, carets, `__FPMATH`,
+  `RectInRegionOld` (SimAnt's screen came up half drawn with Wine's names).
+- `ne_codemap`: MSC's sparse switch on 32-bit values.
+
 ### Added
 - win32hle dinput: a game controller. The host reports one with `hle_input_pad`, and the game sees it as
   Windows shows an Xbox 360 controller to DirectInput: sticks, triggers sharing Z, the hat and ten

@@ -164,7 +164,15 @@ static LONG CALLBACK stack_overflow_veh(EXCEPTION_POINTERS *ep)
             if (nm) fprintf(stderr, " %s", nm);
         }
         fprintf(stderr, "\n");
-        if (g_cpu) dump_guest_stack(g_cpu, 40);
+        if (g_cpu) {
+            CPU *c = g_cpu;
+            fprintf(stderr, "eax=%08X ebx=%08X ecx=%08X edx=%08X esi=%08X edi=%08X bp=%04X sp=%04X "
+                            "ds=%04X es=%04X fs=%04X gs=%04X; next_sel=%04X heap %u of %u\n",
+                    (unsigned)c->eax, (unsigned)c->ebx, (unsigned)c->ecx, (unsigned)c->edx,
+                    (unsigned)c->esi, (unsigned)c->edi, c->bp, c->sp, c->ds, c->es, c->fs, c->gs,
+                    c->next_sel, (unsigned)c->heap_next, (unsigned)c->heap_end);
+            dump_guest_stack(c, 40);
+        }
         fflush(stderr);
         _exit(96);
     }

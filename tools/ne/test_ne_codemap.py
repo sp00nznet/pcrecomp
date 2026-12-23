@@ -59,6 +59,17 @@ def synthetic():
     assert not heads & set(range(0x20, 0x26)), 'jump table decoded as code'
     assert 0x40 in m['functions'], 'unreferenced far prologue not found'
     assert 0 in m['functions']
+
+    # MSC's sparse switch on a 32-bit value: two cases at 0x20, targets at 0x28.
+    code = bytearray(0x40)
+    code[0:0x20] = bytes.fromhex('b90200' 'bb2000' '662e8b07' '663b46d4' '7407' '83c304' 'e2f1'
+                                 '90c3' '03c9' '03d9' '2effa70400')
+    code[0x20:0x2C] = bytes.fromhex('11111111' '22222222' '3000' '3400')
+    code[0x30:0x36] = bytes.fromhex('40c3' '0000' '41c3')
+    seg.data = bytes(code)
+    heads = set(ne_codemap.build(ne)['1']['heads'])
+    assert {0x17, 0x1B, 0x30, 0x34} <= heads, sorted(map(hex, heads))
+    assert not heads & set(range(0x20, 0x2C)), 'case values decoded as code'
     print('synthetic: ok')
 
 
