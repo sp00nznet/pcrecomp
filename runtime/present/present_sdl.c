@@ -299,9 +299,10 @@ static SDL_Keycode game_key(SDL_Keycode k, int mod) {
 
 static int in_dst(int x, int y) { return x >= dst.x && y >= dst.y && x < dst.x + dst.w && y < dst.y + dst.h; }
 
+/* The frame pixel under the middle of the window's, the one drawn there. */
 static void to_frame(int x, int y, int* fx, int* fy) {
-    *fx = dst.w > 0 ? (int)((long long)(x - dst.x) * s_frame.w / dst.w) : 0;
-    *fy = dst.h > 0 ? (int)((long long)(y - dst.y) * s_frame.h / dst.h) : 0;
+    *fx = dst.w > 0 ? (int)((2 * (long long)(x - dst.x) + 1) * s_frame.w / (2 * dst.w)) : 0;
+    *fy = dst.h > 0 ? (int)((2 * (long long)(y - dst.y) + 1) * s_frame.h / (2 * dst.h)) : 0;
     *fx = *fx < 0 ? 0 : *fx >= s_frame.w ? s_frame.w - 1 : *fx;
     *fy = *fy < 0 ? 0 : *fy >= s_frame.h ? s_frame.h - 1 : *fy;
 }

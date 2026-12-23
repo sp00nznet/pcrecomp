@@ -122,13 +122,14 @@ static void pointer_moved(int x, int y) {
 
 /* A client point in frame pixels, held to the picture: in the bars it is the
  * picture's edge, where a game's edge scrolling expects a player at the
- * screen's edge. */
+ * screen's edge. It is the frame pixel under the middle of the client's, the
+ * one drawn there. */
 static POINT to_frame(int x, int y) {
     POINT p = { 0, 0 };
     int dw = s_dst.right - s_dst.left, dh = s_dst.bottom - s_dst.top;
     if (dw <= 0 || dh <= 0) return p;
-    p.x = (LONG)((long long)(x - s_dst.left) * s_frame.w / dw);
-    p.y = (LONG)((long long)(y - s_dst.top) * s_frame.h / dh);
+    p.x = (LONG)((2 * (long long)(x - s_dst.left) + 1) * s_frame.w / (2 * dw));
+    p.y = (LONG)((2 * (long long)(y - s_dst.top) + 1) * s_frame.h / (2 * dh));
     p.x = p.x < 0 ? 0 : p.x >= s_frame.w ? s_frame.w - 1 : p.x;
     p.y = p.y < 0 ? 0 : p.y >= s_frame.h ? s_frame.h - 1 : p.y;
     return p;
