@@ -6,6 +6,17 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- win32hle dinput: a game controller. The host reports one with `hle_input_pad`, and the game sees it as
+  Windows shows an Xbox 360 controller to DirectInput: sticks, triggers sharing Z, the hat and ten
+  buttons, in the game's own data format, with ranges, dead zones and buffered data. Without a call to
+  it there is none, as before. `dinput_pad_selftest.c`. (by @cpressland) (#333)
+- win32hle dinput: `hle_dinput_relative_shared(1)`, for a game that takes the mouse non-exclusively but
+  draws its own cursor: it gets the host's relative movement too. Off by default. (Star Trek: Legacy;
+  by @cpressland) (#330)
+- win32hle: `xinput1_3` and `xinput9_1_0` load as system modules. (by @cpressland) (#332)
+- disasm32: `enable_decode_cache()`: each address is decoded once, however many bodies cross it. The JSON
+  CLI turns it on; the catalogs are byte for byte the same. KotOR 319 to 181 s, Outcast 668 to 330 s,
+  Retail Plus Lite 307 to 241 s, with lower peak memory. `test_decode_cache.py`. (by @cpressland) (#338)
 - present: `controller.ini`'s pointer and mouse buttons (`pointer = left_stick`, `a = MOUSE1`) work in the game's own
   window (`present_show`) too: its procedure gets them as mouse messages. That window's mouse now behaves as the
   presenter's own: a held button keeps the mouse, so a drag that leaves the window ends; a press on the bars is not
@@ -1158,6 +1169,13 @@ From #6. Found running SimCity 2000
 From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
+- win32hle: `SetCursorPos` places the host's pointer by the size of the picture shown, the way the mouse
+  maps back, not by the DirectDraw mode, which a Direct3D game never sets: at 1024x768 the middle came
+  back as 819,614. (Star Trek: Legacy; by @cpressland) (#329)
+- lift/eh32: a frame installed through an `_EH_prolog` in another DLL (`call [iat]`, or a `jmp [iat]`
+  thunk) gets its landing pads, told by the handler it is handed. (msvcp71.dll in Star Trek: Legacy; by
+  @cpressland. VC6's MSVCP60.dll has 389 such frames, 88 with a catch, and MFC42.dll 1,266 and 209;
+  none were found before.) (#331)
 
 - recomp_types.h: on mingw-w64 the data the header defines (the exact 64 bits behind `fild`, the flags
   a function hands on) is one copy for the program. `weak` data there is one per object file, so files and guest
