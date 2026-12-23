@@ -554,6 +554,7 @@ static CRITICAL_SECTION input_lock;
 static uint16_t scq[256];
 static int scq_r, scq_w;
 static uint8_t port60;
+static int kbc_full;                  /* port 64h bit 0: port60 holds a byte the program has not read */
 static uint16_t kbbuf[64];
 static int kb_r, kb_w;
 static uint8_t shift_flags;
@@ -572,6 +573,7 @@ static const char sc_ascii[2][0x3A] = {
 static void bios_key(uint8_t sc) {
     int up = sc & 0x80;
     uint8_t k = sc & 0x7F;
+    kbc_full = 0;                     /* the BIOS's int 9 reads port 60h */
     if (k == 0x2A || k == 0x36) { shift_flags = up ? shift_flags & ~3 : shift_flags | (k == 0x2A ? 2 : 1); }
     else if (k == 0x1D) { shift_flags = up ? shift_flags & ~4 : shift_flags | 4; }
     else if (k == 0x38) { shift_flags = up ? shift_flags & ~8 : shift_flags | 8; }
@@ -798,7 +800,7 @@ static void poll_input(void) {
     mouse.rdx = mouse.rdy = 0;
     LeaveCriticalSection(&input_lock);
     for (int i = 0; i < n; i++) {
-        port60 = (uint8_t)q[i];
+        port60 = (uint8_t)q[i]; kbc_full = 1;
         if (vec_hooked(9) && g_if) irq(9);
         else bios_key(port60);
     }
@@ -1585,9 +1587,9 @@ static uint8_t in8(uint32_t port) {
         uint32_t c = (uint32_t)(pit_div - (uint32_t)(gtime() * 1193182.0) % pit_div);
         if (pit_latch) { pit_latch = 0; return (uint8_t)c; }
         pit_latch = 1; return (uint8_t)(c >> 8); }
-    case 0x60: return port60;
+    case 0x60: kbc_full = 0; return port60;
     case 0x61: return 0x20;
-    case 0x64: return scq_r != scq_w ? 0x1D : 0x1C;
+    case 0x64: return kbc_full ? 0x1D : 0x1C;
     case 0x201: return 0xF0;
     case 0x3C7: return 3;
     case 0x3C8: return (uint8_t)dac_w;
@@ -1625,6 +1627,13 @@ static void out8(uint32_t port, uint8_t v) {
             if (!pit_div) pit_div = 65536;
             pit_next = gtime() + pit_div / 1193182.0;
             LOG("dos32: PIT %.1f Hz\n", 1193182.0 / pit_div);
+        }
+        return;
+    case 0x60:                         /* a command to the keyboard; only a reset is answered: ACK, self-test passed */
+        if (v == 0xFF) {
+            EnterCriticalSection(&input_lock);
+            scq[scq_w++ & 255] = 0xFA; scq[scq_w++ & 255] = 0xAA;
+            LeaveCriticalSection(&input_lock);
         }
         return;
     case 0x61: case 0x64: case 0x80: return;
@@ -1908,7 +1917,7 @@ static void reset_machine(void) {
     free(vram);
     vram = NULL;
     g_if = 1; in_irq = 0;
-    scq_r = scq_w = 0; kb_r = kb_w = 0; port60 = 0;
+    scq_r = scq_w = 0; kb_r = kb_w = 0; port60 = 0; kbc_full = 0;
     spin = 0; exit_code = 0;
     memset(port_reads, 0, sizeof port_reads);
     LeaveCriticalSection(&video_lock);

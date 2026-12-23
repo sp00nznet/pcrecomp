@@ -1125,6 +1125,10 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- dos32: bit 0 of port 64h is set with each key byte and cleared when port 60h is read, by the program's
+  int 9 or the BIOS's. It followed the host's own queue, empty by the time int 9 runs, so a handler that
+  checks it first took no key (Jagged Alliance). FFh to port 60h, a keyboard reset, is answered FAh AAh.
+  `dos32_selftest.c`. (#307)
 - native32: the machine lock takes turns. A thread that makes native calls in a row used to keep it from
   every other guest thread for seconds (Episode I Racer's movie player polls its clock, and the timer
   and sound threads it was waiting for never ran); after 0.2 ms it stands back for a waiting one. (#306)
