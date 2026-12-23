@@ -14,6 +14,8 @@
  * handler sees the interrupt at its next poll. FM writes keep their timing within a block:
  * each is stamped with the clock and played at its place between two mixes, a block late.
  *
+ * Blocks shorter than the mixer's pull are read on the guest's thread instead, by the clock (feed).
+ *
  * ponytail: an FM timer reads as expired as soon as it is started: detection code waits
  * ~80 us in a loop of port reads, which takes no time here. No timer interrupts (a
  * Sound Blaster never wired them). Not here: 16-bit DMA and the SB16's commands for it,
@@ -129,11 +131,15 @@ static struct {
     uint8_t mix_idx, mix[256];
 } dsp;
 
+/* The queue short blocks go through: feed(), below. */
+static struct { int s[8192][2]; unsigned r, w; int primed; double t; } que;
+
 static void reply(uint8_t v) { dsp.q[dsp.qw++ & 63] = v; }
 
 static void start(int mode, uint32_t len, int is_signed, int stereo) {
     dsp.mode = mode; dsp.len = dsp.left = len ? len : 1; dsp.stop_after = 0; dsp.paused = 0;
     dsp.is_signed = is_signed; dsp.stereo = stereo;
+    que.r = que.w; que.primed = 0; que.t = clock_s();
     /* A block shorter than 2 ms ends at once: a driver finding its IRQ plays a byte and waits
        less than the mixer takes to come round (DACBLAST.DRV: 2048 turns of a loop). */
     if (mode == SINGLE && dsp.rate > 0 && dsp.len * 500u < (uint32_t)dsp.rate) {
@@ -203,20 +209,40 @@ static void dsp_reset(void) {
     reply(0xAA);
 }
 
-/* The next frame of the transfer into cur[], on the mixer's thread. */
-static void fetch(void) {
-    dsp.prev[0] = dsp.cur[0]; dsp.prev[1] = dsp.cur[1];
+/* One frame from memory, and the block's end. */
+static void read_frame(int* out) {
     for (int c = 0; c <= dsp.stereo; c++) {
         int v = dsp.mode == SILENCE ? 0x80 : dma_read(dma_ch);
         if (v < 0) v = dsp.is_signed ? 0 : 0x80;         /* the channel is masked: nothing */
-        dsp.cur[c] = (dsp.is_signed ? (int)(int8_t)v : v - 128) * 256;
+        out[c] = (dsp.is_signed ? (int)(int8_t)v : v - 128) * 256;
         if (dsp.left && --dsp.left == 0) {
             dsp.irq = 1;
             if (dsp.mode == AUTO && !dsp.stop_after) dsp.left = dsp.len;
             else { dsp.mode = IDLE; break; }
         }
     }
-    if (!dsp.stereo) dsp.cur[1] = dsp.cur[0];
+    if (!dsp.stereo) out[1] = out[0];
+}
+
+/* Blocks shorter than the mixer's pull (audio.c's 23 ms): pulled by the mixer, several would go by
+ * before the program refilled one (Micro Machines 2 keeps 14 ms ones). Those are read on the
+ * program's thread instead, by the clock, each block's interrupt taken before the next is read, and
+ * reach the mixer through a queue some 50 ms long. */
+#define QUEUED (que.w - que.r)
+static int dsp_frames(void) { return dsp.rate / (dsp.stereo ? 2 : 1); }
+static int short_blocks(void) { return dsp.mode == AUTO && dsp.rate > 0 && dsp.len < 0.03 * dsp.rate; }
+
+/* The next frame of the transfer into cur[]: on the mixer's thread, or feed's. */
+static void fetch(void) {
+    dsp.prev[0] = dsp.cur[0]; dsp.prev[1] = dsp.cur[1];
+    if (short_blocks()) {
+        if (!que.primed) { if (QUEUED < dsp_frames() / 20u) return; que.primed = 1; }
+        if (!QUEUED) { que.primed = 0; return; }         /* ran dry: hold the level until there is enough */
+        int* q = que.s[que.r++ & 8191];
+        dsp.cur[0] = q[0]; dsp.cur[1] = q[1];
+        return;
+    }
+    read_frame(dsp.cur);
 }
 
 /* ---- the FM chip -------------------------------------------------------------------------- */
@@ -287,8 +313,28 @@ static void take_irq(void) {
     }
 }
 
+/* Short blocks, up to now (above). */
+static void feed(void) {
+    double now = clock_s();
+    EnterCriticalSection(&lock);
+    if (!short_blocks() || dsp.paused) que.t = now;
+    if (now - que.t > 0.1) que.t = now - 0.1;            /* a long stall: go on from here */
+    while (short_blocks() && !dsp.irq && que.t + 1.0 / dsp_frames() <= now) {
+        que.t += 1.0 / dsp_frames();
+        if (QUEUED > dsp_frames() / 6u) que.r += (unsigned)dsp_frames() / 12;   /* the output's clock is behind ours */
+        read_frame(que.s[que.w++ & 8191]);
+        if (dsp.irq) {
+            LeaveCriticalSection(&lock);
+            take_irq();
+            EnterCriticalSection(&lock);
+        }
+    }
+    LeaveCriticalSection(&lock);
+}
+
 static void poll(void) {
     take_irq();
+    feed();
     if (trace) {
         static double last;
         double t = clock_s();
