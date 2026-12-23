@@ -34,7 +34,7 @@ recomp_func_t recomp_lookup_manual(uint32_t va) { (void)va; return NULL; }
 static volatile LONG busy_stop, busy_in;
 static DWORD WINAPI busy_thread(LPVOID u) {
     (void)u;
-    while (!busy_stop) { mach_enter(); busy_in++; for (volatile int i = 0; i < 200000; i++) { } mach_leave(); }
+    while (!busy_stop) { mach_enter(); busy_in++; g_st_i64[0] = -1; for (volatile int i = 0; i < 200000; i++) { } mach_leave(); }
     return 0;
 }
 
@@ -361,6 +361,8 @@ int main(void) {
             QueryPerformanceCounter(&t0);
             mach_enter();
             QueryPerformanceCounter(&t1);
+            CHECK(!i || g_st_i64[0] == i);          /* fild's shadow is this thread's own */
+            g_st_i64[0] = i + 1;
             mach_leave();
             all += t1.QuadPart - t0.QuadPart;
             Sleep(1);

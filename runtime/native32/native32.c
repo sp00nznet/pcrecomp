@@ -52,6 +52,7 @@ typedef struct {
     int      fp_top;
     uint16_t fpu_cw;
     uint64_t mm[8];
+    int64_t  st_i64[8];       /* fild's exact 64 bits, beside st */
     xmm_t    xmm[8];
     uint32_t mxcsr;
 } regs_t;
@@ -63,7 +64,7 @@ static void regs_save(regs_t* r) {
     r->seg[0] = g_seg_cs; r->seg[1] = g_seg_ds; r->seg[2] = g_seg_es; r->seg[3] = g_seg_fs; r->seg[4] = g_seg_gs; r->seg[5] = g_seg_ss;
     r->gs = g_gs_base; r->es_b = g_es_base; r->cs_b = g_cs_base; r->ds_b = g_ds_base; r->ss_b = g_ss_base;
     memcpy(r->st, g_st, sizeof g_st); r->fp_top = g_fp_top; r->fpu_cw = g_fpu_cw;
-    memcpy(r->mm, g_mm, sizeof g_mm);
+    memcpy(r->mm, g_mm, sizeof g_mm); memcpy(r->st_i64, g_st_i64, sizeof r->st_i64);
     memcpy(r->xmm, g_xmm, sizeof g_xmm); r->mxcsr = g_mxcsr;
 }
 
@@ -74,7 +75,7 @@ static void regs_load(const regs_t* r) {
     g_seg_cs = r->seg[0]; g_seg_ds = r->seg[1]; g_seg_es = r->seg[2]; g_seg_fs = r->seg[3]; g_seg_gs = r->seg[4]; g_seg_ss = r->seg[5];
     g_gs_base = r->gs; g_es_base = r->es_b; g_cs_base = r->cs_b; g_ds_base = r->ds_b; g_ss_base = r->ss_b;
     memcpy(g_st, r->st, sizeof g_st); g_fp_top = r->fp_top; g_fpu_cw = r->fpu_cw;
-    memcpy(g_mm, r->mm, sizeof g_mm);
+    memcpy(g_mm, r->mm, sizeof g_mm); memcpy(g_st_i64, r->st_i64, sizeof r->st_i64);
     memcpy(g_xmm, r->xmm, sizeof g_xmm); g_mxcsr = r->mxcsr;
 }
 

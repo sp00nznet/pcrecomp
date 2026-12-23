@@ -150,6 +150,9 @@ typedef struct {
     int      fp_top;
     uint16_t fpu_cw;
     uint64_t mm[8];
+    int64_t  st_i64[8];       /* fild's exact 64 bits, beside st */
+    xmm_t    xmm[8];
+    uint32_t mxcsr;
 } regs_t;
 
 static void regs_save(regs_t *r) {
@@ -157,14 +160,16 @@ static void regs_save(regs_t *r) {
     r->ebx=g_ebx; r->esi=g_esi; r->edi=g_edi; r->ebp=g_ebp;
     r->fs=g_fs_base; r->cur=g_cur_func;
     memcpy(r->st, X87_TOP, sizeof r->st); r->fp_top=g_fp_top; r->fpu_cw=g_fpu_cw;
-    memcpy(r->mm, g_mm, sizeof g_mm);
+    memcpy(r->mm, g_mm, sizeof g_mm); memcpy(r->st_i64, g_st_i64, sizeof r->st_i64);
+    memcpy(r->xmm, g_xmm, sizeof g_xmm); r->mxcsr=g_mxcsr;
 }
 static void regs_load(const regs_t *r) {
     g_eax=r->eax; g_ecx=r->ecx; g_edx=r->edx; g_esp=r->esp;
     g_ebx=r->ebx; g_esi=r->esi; g_edi=r->edi; g_ebp=r->ebp;
     g_fs_base=r->fs; g_cur_func=r->cur;
     memcpy(X87_TOP, r->st, sizeof r->st); g_fp_top=r->fp_top; g_fpu_cw=r->fpu_cw;
-    memcpy(g_mm, r->mm, sizeof g_mm);
+    memcpy(g_mm, r->mm, sizeof g_mm); memcpy(g_st_i64, r->st_i64, sizeof r->st_i64);
+    memcpy(g_xmm, r->xmm, sizeof g_xmm); g_mxcsr=r->mxcsr;
 }
 
 /* A guest thread's stack and simulated TIB. Lifted code reads fs:[n] as
@@ -220,6 +225,7 @@ void mach_enter(void) {
             g_ms.r.esp    = lo + GUEST_STACK - 64;
             g_ms.r.fs     = make_tib(lo, lo + GUEST_STACK);
             g_ms.r.fpu_cw = 0x027F;
+            g_ms.r.mxcsr  = 0x1F80;
             g_ms.inited   = 1;
         }
         mach_take();

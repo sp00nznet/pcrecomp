@@ -1156,6 +1156,9 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- win32hle, native32: a guest thread keeps its own SSE state when the machine changes hands. win32hle did not save
+  `xmm0`-`xmm7` and MXCSR, so with a turn taken inside a loop another thread's values took their place; neither saved
+  the exact 64 bits `fild` leaves for `fistp`. Reported by @ostoich in #290. (#328)
 - lift32: `packssdw`, `packsswb`, `packuswb`, `pmaxub` and `pminub` on xmm registers, and `pmaxsw`, `pminsw`, `pmaxub`
   and `pminub` on mm registers; they lifted to nothing. `packssdw` and `pmaxsw` reported by @ostoich in #290. (#327)
 - disasm32, drive32: a jump table of more than 256 entries is read whole when the `cmp`/`ja` before its `jmp` gives
