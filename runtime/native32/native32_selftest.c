@@ -70,6 +70,14 @@ static uint32_t call(void* fn, int n, const uint32_t* args, uint32_t* esp_after)
     return g_eax;
 }
 
+static GUID joy_id;                    /* the last joystick EnumDevices listed */
+static int joy_n;
+static BOOL WINAPI joy_seen(const void* ddi, void* ref) {
+    (void)ref; joy_n++;
+    memcpy(&joy_id, (const char*)ddi + 4, sizeof joy_id);
+    return TRUE;
+}
+
 int main(void) {
     native32_init();
     mach_enter();                       /* a guest stack and TIB for this thread */
@@ -106,6 +114,35 @@ int main(void) {
     call(to_single, 1, h, &after);
     __asm fnstcw cw1
     CHECK(cw1 == cw0);
+
+    /* The host's joystick: listed by DirectInput, and its state in the range set. */
+    native32_input_joystick("Test pad");
+    void **di = NULL, **dev = NULL;
+    uint32_t joy_esp = g_esp;
+    g_esp -= 20;
+    MEM32(g_esp + 4) = (uint32_t)(uintptr_t)GetModuleHandleA(NULL);
+    MEM32(g_esp + 8) = 0x500;
+    MEM32(g_esp + 12) = (uint32_t)(uintptr_t)&di;
+    MEM32(g_esp + 16) = 0;
+    native32_shim("DirectInputCreateA")();
+    CHECK(g_eax == 0 && di);
+    if (g_eax == 0 && di) {
+        void** vt = *(void***)di;
+        ((HRESULT (WINAPI*)(void*, DWORD, void*, void*, DWORD))vt[4])(di, 4, (void*)joy_seen, NULL, 1);
+        CHECK(joy_n >= 1);
+        CHECK(((HRESULT (WINAPI*)(void*, const GUID*, void***, void*))vt[3])(di, &joy_id, &dev, NULL) == 0 && dev);
+        if (dev) {
+            float ax[6] = { -1, 1, 0, 0, 0, 0 };
+            LONG st[20], range[6] = { 24, 16, 4, 1, -100, 100 };   /* DIPROPRANGE: the axis at offset 4 */
+            vt = *(void***)dev;
+            ((HRESULT (WINAPI*)(void*, uintptr_t, void*))vt[6])(dev, 4, range);
+            native32_input_joy(ax, 1u << 2, 9000);
+            CHECK(((HRESULT (WINAPI*)(void*, DWORD, void*))vt[9])(dev, sizeof st, st) == 0);
+            CHECK(st[0] == 0 && st[1] == 100 && st[2] == 32768 && st[8] == 9000);
+            CHECK(((uint8_t*)st)[48 + 2] == 0x80 && ((uint8_t*)st)[48] == 0);
+        }
+    }
+    g_esp = joy_esp;
 
     mach_leave();
 

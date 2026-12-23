@@ -18,6 +18,8 @@
  * ponytail: 256 events per kind, older ones are dropped by a slow reader.
  */
 #include <limits.h>
+#define DIRECTINPUT_VERSION 0x0700
+#include <dinput.h>
 typedef HRESULT (WINAPI *di_create_dev_t)(void*, const GUID*, void**, void*);
 typedef HRESULT (WINAPI *di_dev1_t)(void*);
 typedef HRESULT (WINAPI *di_state_t)(void*, DWORD, void*);
@@ -179,9 +181,173 @@ static HRESULT WINAPI di_data(void* self, DWORD cb, void* rg, DWORD* n, DWORD fl
     return 0;
 }
 
+/* ---- the host's joystick (native32_input_joystick) ------------------------
+ * An IDirectInputDevice(2/7) of our own, so a pad's analog stick reaches the
+ * game through the joystick code it already has, and a headless run can steer.
+ * ponytail: the standard data formats only (c_dfDIJoystick, c_dfDIJoystick2),
+ * no buffered data and no force feedback: polling games, which is most. */
+static const GUID g_joy_guid = { 0x70637265, 0x636f, 0x6d70, { 'n', 'a', 't', 'i', 'v', 'e', 'j', 'y' } };
+static char g_joy_name[MAX_PATH];
+static struct { float ax[6]; unsigned btn; int hat; } g_joy = { { 0 }, 0, -1 };
+static LONG g_joy_lo[6], g_joy_hi[6];                /* DIPROP_RANGE */
+static void* g_joy_vt[29];
+static struct { void** vt; LONG refs; } g_joy_dev = { g_joy_vt, 0 };
+enum { JOY_BUTTONS = 16 };
+
+static int di_joy_on(void) { return g_joy_name[0] != 0; }
+void native32_input_joystick(const char* name) { lstrcpynA(g_joy_name, name, sizeof g_joy_name); }
+void native32_input_joy(const float ax[6], unsigned buttons, int hat) {
+    memcpy(g_joy.ax, ax, sizeof g_joy.ax);
+    g_joy.btn = buttons;
+    g_joy.hat = hat;
+}
+/* A device DirectInput lists that XInput also has: by its raw input name,
+ * which holds "IG_" (Microsoft's own test), and the ids in guidProduct. */
+static int di_joy_hides(const void* ddi) {
+    DWORD id = ((const DIDEVICEINSTANCEA*)ddi)->guidProduct.Data1;
+    static RAWINPUTDEVICELIST dev[128];
+    UINT n = 128;
+    if (!di_joy_on() || (((const DIDEVICEINSTANCEA*)ddi)->dwDevType & 0xFF) != DIDEVTYPE_JOYSTICK) return 0;
+    n = GetRawInputDeviceList(dev, &n, sizeof dev[0]);
+    for (UINT i = 0; n != (UINT)-1 && i < n; i++) {
+        char name[512] = "";
+        RID_DEVICE_INFO info = { sizeof info };
+        UINT cn = sizeof name, ci = sizeof info;
+        if (dev[i].dwType != RIM_TYPEHID || (int)GetRawInputDeviceInfoA(dev[i].hDevice, RIDI_DEVICENAME, name, &cn) <= 0 ||
+            !strstr(name, "IG_") || (int)GetRawInputDeviceInfoA(dev[i].hDevice, RIDI_DEVICEINFO, &info, &ci) <= 0) continue;
+        if (MAKELONG(info.hid.dwVendorId, info.hid.dwProductId) == (LONG)id) return 1;
+    }
+    return 0;
+}
+static const void* di_joy_instance(int w) {
+    static DIDEVICEINSTANCEA a;
+    static DIDEVICEINSTANCEW u;
+    if (!w) {
+        a.dwSize = sizeof a; a.guidInstance = a.guidProduct = g_joy_guid;
+        a.dwDevType = DIDEVTYPE_JOYSTICK | DIDEVTYPEJOYSTICK_GAMEPAD << 8;
+        strcpy(a.tszInstanceName, g_joy_name); strcpy(a.tszProductName, g_joy_name);
+        return &a;
+    }
+    u.dwSize = sizeof u; u.guidInstance = u.guidProduct = g_joy_guid;
+    u.dwDevType = DIDEVTYPE_JOYSTICK | DIDEVTYPEJOYSTICK_GAMEPAD << 8;
+    MultiByteToWideChar(CP_ACP, 0, g_joy_name, -1, u.tszInstanceName, MAX_PATH);
+    wcscpy(u.tszProductName, u.tszInstanceName);
+    return &u;
+}
+
+static HRESULT WINAPI joy_qi(void* s, const GUID* g, void** o) { (void)g; if (!o) return E_POINTER; *o = s; InterlockedIncrement(&g_joy_dev.refs); return 0; }
+static ULONG WINAPI joy_addref(void* s) { (void)s; return InterlockedIncrement(&g_joy_dev.refs); }
+static ULONG WINAPI joy_release(void* s) { (void)s; return InterlockedDecrement(&g_joy_dev.refs); }   /* static: never freed */
+static HRESULT WINAPI joy_caps(void* s, DIDEVCAPS* c) {
+    DWORD size = c->dwSize;
+    (void)s;
+    if (size < 24 || size > sizeof *c) return DIERR_INVALIDPARAM;   /* DX3's stops after dwPOVs */
+    memset(c, 0, size);
+    c->dwSize = size;
+    c->dwFlags = DIDC_ATTACHED | DIDC_POLLEDDEVICE;
+    c->dwDevType = DIDEVTYPE_JOYSTICK | DIDEVTYPEJOYSTICK_GAMEPAD << 8;
+    c->dwAxes = 6; c->dwButtons = JOY_BUTTONS; c->dwPOVs = 1;
+    return 0;
+}
+static HRESULT joy_objects(int w, void* cb, void* ref, DWORD want) {
+    static const GUID axis[8] = {
+        { 0xA36D02E0, 0xC9F3, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0, 0 } }, { 0xA36D02E1, 0xC9F3, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0, 0 } },
+        { 0xA36D02E2, 0xC9F3, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0, 0 } }, { 0xA36D02F4, 0xC9F3, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0, 0 } },
+        { 0xA36D02F5, 0xC9F3, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0, 0 } }, { 0xA36D02E3, 0xC9F3, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0, 0 } },
+        { 0xA36D02F2, 0xC9F3, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0, 0 } }, { 0xA36D02F0, 0xC9F3, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0, 0 } } };
+    static const char* names[7] = { "X Axis", "Y Axis", "Z Axis", "X Rotation", "Y Rotation", "Z Rotation", "Hat Switch" };
+    for (int i = 0; i < 7 + JOY_BUTTONS; i++) {     /* six axes, the hat, the buttons */
+        union { DIDEVICEOBJECTINSTANCEA a; DIDEVICEOBJECTINSTANCEW w; } o = { 0 };
+        DWORD type = i < 6 ? DIDFT_ABSAXIS | DIDFT_MAKEINSTANCE(i) : i == 6 ? DIDFT_POV : DIDFT_PSHBUTTON | DIDFT_MAKEINSTANCE(i - 7);
+        char name[32];
+        if ((want & 0xFF) && !(type & want & 0xFF)) continue;
+        o.a.dwSize = w ? sizeof o.w : sizeof o.a;
+        o.a.guidType = axis[i < 7 ? i : 7];
+        o.a.dwOfs = i < 7 ? 4 * i + (i == 6 ? 8 : 0) : 48 + i - 7;
+        o.a.dwType = type;
+        if (i < 7) strcpy(name, names[i]); else sprintf(name, "Button %d", i - 7);
+        if (w) MultiByteToWideChar(CP_ACP, 0, name, -1, o.w.tszName, MAX_PATH); else strcpy(o.a.tszName, name);
+        if (!((di_cb_t)cb)(&o, ref)) break;
+    }
+    return 0;
+}
+static int g_joy_wide;
+static HRESULT WINAPI joy_enum(void* s, void* cb, void* ref, DWORD want) { (void)s; return joy_objects(g_joy_wide, cb, ref, want); }
+/* The axes a DIPROPHEADER names, as bits: by offset, by id, or all of them. */
+static unsigned joy_axes(const DIPROPHEADER* h) {
+    unsigned a = h->dwHow == DIPH_DEVICE ? 0x3F : h->dwHow == DIPH_BYOFFSET && h->dwObj < 24 ? 1u << h->dwObj / 4
+               : h->dwHow == DIPH_BYID && (h->dwObj & DIDFT_AXIS) ? 1u << DIDFT_GETINSTANCE(h->dwObj) : 0;
+    return a & 0x3F;
+}
+static HRESULT WINAPI joy_getprop(void* s, const GUID* p, DIPROPHEADER* h) {
+    unsigned a = joy_axes(h);
+    (void)s;
+    if (!a) return DIERR_OBJECTNOTFOUND;
+    if ((uintptr_t)p == 4) {                         /* DIPROP_RANGE */
+        int i = 0;
+        while (!(a >> i & 1)) i++;
+        ((DIPROPRANGE*)h)->lMin = g_joy_lo[i]; ((DIPROPRANGE*)h)->lMax = g_joy_hi[i];
+        return 0;
+    }
+    ((DIPROPDWORD*)h)->dwData = (uintptr_t)p == 6 ? 10000 : 0;   /* DIPROP_SATURATION; the others are 0 */
+    return 0;
+}
+static HRESULT WINAPI joy_setprop(void* s, const GUID* p, const DIPROPHEADER* h) {
+    (void)s;
+    if ((uintptr_t)p == 4)
+        for (int i = 0; i < 6; i++)
+            if (joy_axes(h) >> i & 1) g_joy_lo[i] = ((const DIPROPRANGE*)h)->lMin, g_joy_hi[i] = ((const DIPROPRANGE*)h)->lMax;
+    return 0;
+}
+static HRESULT WINAPI joy_ok1(void* s) { (void)s; return 0; }
+static HRESULT WINAPI joy_ok2(void* s, void* a) { (void)s; (void)a; return 0; }
+static HRESULT WINAPI joy_ok3(void* s, void* a, void* b) { (void)s; (void)a; (void)b; return 0; }
+static HRESULT WINAPI joy_ok4(void* s, void* a, void* b, void* c) { (void)s; (void)a; (void)b; (void)c; return 0; }
+static HRESULT WINAPI joy_no2(void* s, void* a) { (void)s; (void)a; return DIERR_UNSUPPORTED; }
+static HRESULT WINAPI joy_no3(void* s, void* a, void* b) { (void)s; (void)a; (void)b; return DIERR_UNSUPPORTED; }
+static HRESULT WINAPI joy_no4(void* s, void* a, void* b, void* c) { (void)s; (void)a; (void)b; (void)c; return DIERR_UNSUPPORTED; }
+static HRESULT WINAPI joy_no5(void* s, void* a, void* b, void* c, void* d) { (void)s; (void)a; (void)b; (void)c; (void)d; return DIERR_UNSUPPORTED; }
+static HRESULT WINAPI joy_state(void* s, DWORD cb, void* out) {
+    DIJOYSTATE2 j = { 0 };
+    LONG* ax = &j.lX;                                /* lX, lY, lZ, lRx, lRy, lRz */
+    (void)s;
+    if (!out || (cb != sizeof(DIJOYSTATE) && cb != sizeof(DIJOYSTATE2))) return DIERR_INVALIDPARAM;
+    for (int i = 0; i < 6; i++) {
+        float v = g_joy.ax[i] < -1 ? -1 : g_joy.ax[i] > 1 ? 1 : g_joy.ax[i];
+        ax[i] = g_joy_lo[i] + (LONG)((v + 1) / 2 * (g_joy_hi[i] - g_joy_lo[i]) + 0.5f);
+    }
+    for (int i = 0; i < 4; i++) j.rgdwPOV[i] = i ? (DWORD)-1 : (DWORD)g_joy.hat;
+    for (int i = 0; i < JOY_BUTTONS; i++) j.rgbButtons[i] = g_joy.btn >> i & 1 ? 0x80 : 0;
+    memcpy(out, &j, cb);                             /* DIJOYSTATE is DIJOYSTATE2's start */
+    return 0;
+}
+static HRESULT WINAPI joy_data(void* s, DWORD cb, void* rg, DWORD* n, DWORD f) { (void)s; (void)cb; (void)rg; (void)f; if (n) *n = 0; return 0; }
+static HRESULT WINAPI joy_info(void* s, void* out) {
+    DWORD size = *(DWORD*)out;                       /* DX3's shorter structure is the start of the later one */
+    const void* i = di_joy_instance(g_joy_wide);
+    (void)s;
+    if (size > *(const DWORD*)i) return DIERR_INVALIDPARAM;
+    memcpy(out, i, size);
+    *(DWORD*)out = size;
+    return 0;
+}
+static void* di_joy_device(int w) {
+    static void* const vt[29] = {
+        joy_qi, joy_addref, joy_release, joy_caps, joy_enum, joy_getprop, joy_setprop, joy_ok1, joy_ok1,
+        joy_state, joy_data, joy_ok2 /* SetDataFormat */, joy_ok2 /* SetEventNotification */, joy_ok3 /* SetCooperativeLevel */,
+        joy_no4 /* GetObjectInfo */, joy_info, joy_ok3 /* RunControlPanel */, joy_ok4 /* Initialize */, joy_no5 /* CreateEffect */,
+        joy_ok4 /* EnumEffects: none */, joy_no3, joy_no2, joy_no2, joy_ok4, joy_no2, joy_ok1 /* Poll */, joy_no5, joy_no5, joy_no5 };
+    if (!g_joy_vt[0]) for (int i = 0; i < 6; i++) g_joy_lo[i] = 0, g_joy_hi[i] = 65535;   /* DirectInput's own default */
+    memcpy(g_joy_vt, vt, sizeof vt);
+    g_joy_wide = w;
+    InterlockedIncrement(&g_joy_dev.refs);
+    return &g_joy_dev;
+}
+
 static HRESULT di_create_dev(int w, void* self, const GUID* g, void** out, void* outer) {
     static const GUID mouse = { 0x6f1d2b60, 0xd5a0, 0x11cf, { 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
     static const GUID kbd = { 0x6f1d2b61, 0xd5a0, 0x11cf, { 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
+    if (di_joy_on() && out && !memcmp(g, &g_joy_guid, sizeof *g)) { *out = di_joy_device(w); return 0; }
     HRESULT hr = g_di_create_dev[w](self, g, out, outer);
     int kind = !memcmp(g, &mouse, sizeof mouse) ? 1 : !memcmp(g, &kbd, sizeof kbd) ? 2 : 0;
     if (hr < 0 || !out || !*out || !kind) return hr;

@@ -6,6 +6,9 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- native32: `native32_input_joystick` and `native32_input_joy`, a DirectInput joystick (versions 1 to 7)
+  whose state the host sets, so a pad's analog stick reaches a game through the joystick code it already
+  has. Listed last by EnumDevices; the XInput pads it stands for are left out. Made for Episode I Racer. (#309)
 - native32: `native32_input_cursor(x, y)` puts the virtual cursor (`GetCursorPos` under synthetic input)
   at a place on the screen, so a scripted click lands where it points. (#303)
 - drive32, native32: setjmp/longjmp of a CRT linked into the image. drive32 knows MSVC's `_setjmp3` and
