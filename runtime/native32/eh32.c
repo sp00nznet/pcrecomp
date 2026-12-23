@@ -76,8 +76,39 @@ static const int seh_trace = 0;   /* native32's seh32.c */
 #define EH_MAGIC_VC8   0x19930522u
 
 static __declspec(thread) recomp_ehframe_t* t_frames;   /* newest first */
-/* The exception a running catch funclet holds, for a bare `throw;`. */
-static __declspec(thread) uint32_t t_cur_obj, t_cur_info;
+/* The catch blocks running on this thread, newest first: what `throw;` throws
+ * again, and what ends with the block, as in the C runtime's _CallCatchBlock.
+ * A `try` inside a catch block saves its esp over the frame's own at
+ * [ebp-10h], so that is put back; and the exception object is destroyed when
+ * the last catch that holds it is left, by its end or by another throw. */
+typedef struct active_catch {
+    struct active_catch* prev;
+    uint32_t obj, info, rec, saved_esp;
+    int hi, catch_hi, owned;       /* the states inside it: hi < s <= catch_hi */
+} active_catch_t;
+static __declspec(thread) active_catch_t* t_catch;
+
+static uint32_t call_funclet(uint32_t va, uint32_t frame_ebp);
+
+/* Leave the newest catch; `thrown` is the object now in flight, or 0. */
+static void leave_catch(uint32_t thrown) {
+    active_catch_t* c = t_catch;
+    t_catch = c->prev;
+    MEM32(c->rec + 12 - 0x10) = c->saved_esp;
+    uint32_t dtor = c->owned && c->info ? MEM32(c->info + 4) : 0;
+    if (!dtor || c->obj == thrown) return;
+    for (active_catch_t* p = t_catch; p; p = p->prev)
+        if (p->obj == c->obj) return;                      /* `throw;` caught inside the catch that holds it */
+    uint32_t ecx = g_ecx;
+    g_ecx = c->obj;                                         /* thiscall, no arguments */
+    call_funclet(dtor, g_ebp);
+    g_ecx = ecx;
+}
+
+/* A longjmp to host stack address `to` ends the catches that ran below it. */
+static void drop_catches(const void* to) {
+    while (t_catch && (uintptr_t)t_catch < (uintptr_t)to) t_catch = t_catch->prev;
+}
 
 void recomp_eh_push(recomp_ehframe_t* f) { f->prev = t_frames; t_frames = f; }
 
@@ -102,6 +133,7 @@ recomp_ehframe_t* recomp_eh_owner(uint32_t esp) {
 
 void recomp_eh_resume(recomp_ehframe_t* f, uint32_t resume) {
     t_frames = f;
+    drop_catches(f);
     f->resume = resume;
     g_cur_func = f->func;
     longjmp(f->jb, 1);
@@ -253,7 +285,8 @@ static const char* throw_type(uint32_t info) {
     return arr && MEM32(arr) ? (const char*)(uintptr_t)(MEM32(MEM32(arr + 4) + 4) + 8) : "?";
 }
 
-static int dispatch(uint32_t obj, uint32_t info) {
+/* `owned`: the object is ours to destroy (one an exception_ptr holds is not). */
+static int dispatch(uint32_t obj, uint32_t info, int owned) {
     uint32_t top = MEM32(g_fs_base);
     for (uint32_t rec = top; rec && rec != 0xFFFFFFFFu; rec = MEM32(rec)) {
         uint32_t fi = funcinfo(MEM32(rec + 4));
@@ -279,17 +312,22 @@ static int dispatch(uint32_t obj, uint32_t info) {
                     if (f) unwind_to(r, f, -1);
                 }
                 unwind_to(rec, fi, lo);
+                /* The catches this leaves: in the frames above, and this frame's own unless the try is inside. */
+                while (t_catch && (t_catch->rec < rec || (t_catch->rec == rec &&
+                                                          !(lo > t_catch->hi && hi <= t_catch->catch_hi))))
+                    leave_catch(obj);
                 MEM32(g_fs_base) = rec;
                 MEM32(rec + 8) = (uint32_t)(hi + 1);
                 uint32_t ebp = rec + 12;
                 bind_catch_object(h, ct, obj, ebp);
-                uint32_t prev_obj = t_cur_obj, prev_info = t_cur_info;
-                t_cur_obj = obj, t_cur_info = info;
+                active_catch_t me = { t_catch, obj, info, rec, MEM32(ebp - 0x10), hi, (int)MEM32(tb + 8), owned };
+                t_catch = &me;
                 uint32_t resume = call_funclet(MEM32(h + 12), ebp);
-                t_cur_obj = prev_obj, t_cur_info = prev_info;
+                leave_catch(0);
                 /* The catch returned: continue in the frame's own function,
                  * on its stack as its prologue left it ([ebp-0x10]). */
-                recomp_ehframe_t* f = eh_frame_at(ebp);
+                recomp_ehframe_t* f = recomp_eh_find(resume, ebp);
+                if (!f) f = eh_frame_at(ebp);
                 if (f) {
                     g_ebp = ebp;
                     g_esp = MEM32(ebp - 0x10);
@@ -313,10 +351,11 @@ void native32_shim_CxxThrowException(void) {
     if (eh_trace < 0) eh_trace = getenv("NATIVE32_TRACE_EH") != NULL;
     if (eh_trace)
         fprintf(stderr, "[eh32] %s 0x%08X from sub_%08X%s\n", info ? "throw" : "rethrow",
-                info ? obj : t_cur_obj, g_cur_func, !info && !t_cur_info ? " with no exception active" : "");
-    if (!info) obj = t_cur_obj, info = t_cur_info;          /* `throw;` */
+                info ? obj : t_catch ? t_catch->obj : 0, g_cur_func, !info && !t_catch ? " with no exception active" : "");
+    int owned = 1;
+    if (!info && t_catch) obj = t_catch->obj, info = t_catch->info, owned = t_catch->owned;   /* `throw;` */
     g_esp += 4;                                             /* the call's return address */
-    if (info) dispatch(obj, info);
+    if (info) dispatch(obj, info, owned);
     /* Nothing in the guest catches it: the host's crash report does. */
     if (eh_trace) fprintf(stderr, "[eh32] %s: no guest frame catches it\n", throw_type(info));
     static cxx_throw_t real;
@@ -393,8 +432,9 @@ int native32_cxx_raise(uint32_t n, uint32_t args) {
     if (eh_trace)
         fprintf(stderr, "[eh32] raise %s 0x%08X (first word 0x%08X) from sub_%08X\n",
                 info ? throw_type(info) : "(rethrow)", obj, obj ? MEM32(obj) : 0, g_cur_func);
-    if (!info) obj = t_cur_obj, info = t_cur_info;          /* `throw;` */
-    if (info) dispatch(obj, info);
+    int owned = 1;
+    if (!info && t_catch) obj = t_catch->obj, info = t_catch->info, owned = t_catch->owned;   /* `throw;` */
+    if (info) dispatch(obj, info, owned);
     if (eh_trace) fprintf(stderr, "[eh32] %s: no guest frame catches it\n", throw_type(info));
 #ifndef EH32_STANDALONE
     if (t_cb_guard) {
@@ -407,6 +447,7 @@ int native32_cxx_raise(uint32_t n, uint32_t args) {
         }
         MEM32(g_fs_base) = g->chain;
         t_frames = g->frames;
+        drop_catches(g);
         longjmp(g->jb, 1);
     }
 #endif
@@ -440,7 +481,7 @@ void native32_shim_ExceptionPtrRethrow(void) {
             fprintf(stderr, "[eh32] rethrow_exception %s 0x%08X from sub_%08X\n", throw_type(info), obj, g_cur_func);
         uint32_t ret_esp = g_esp;
         g_esp += 4;
-        dispatch(obj, info);
+        dispatch(obj, info, 0);
         g_esp = ret_esp;
         if (eh_trace) fprintf(stderr, "[eh32] %s: no guest frame catches it\n", throw_type(info));
     }

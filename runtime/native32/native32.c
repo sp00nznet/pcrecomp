@@ -2450,6 +2450,7 @@ static void rpc_guarded(int k) {
     else {
         MEM32(g_fs_base) = g.chain;
         t_frames = g.frames, t_cb_guard = g.cb;
+        drop_catches(&g);
         g_esp = g.esp + 4, g_ebx = g.ebx, g_esi = g.esi, g_edi = g.edi, g_ebp = g.ebp, g_cur_func = g.func;
         g_eax = g.status, g_edx = 0;
         fprintf(stderr, "[rpc] client call failed with %08X: returned to the stub, not raised\n", g.status);

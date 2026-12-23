@@ -12,7 +12,9 @@
  * name in Derived's CatchableTypeArray, run middle's destructor on the way,
  * bind the object into the catch's variable, run the catch funclet with the
  * catcher's ebp, and land at the label the funclet returns, on the stack the
- * catcher's prologue saved, with fs:[0] back to the catcher's record. Twice,
+ * catcher's prologue saved, with fs:[0] back to the catcher's record. The
+ * funclet saves its own esp over the frame's, as one with a `try` inside
+ * does, and the object is destroyed once, after the funclet. Twice,
  * so the per-thread frame list is left as it was found.
  */
 #define RECOMP_GENERATED_CODE
@@ -32,6 +34,7 @@ static void ok(const char *w, int c) { if (!c) { printf("FAIL %s\n", w); fails++
 #define MIDDLE   0x00401200u
 #define DTOR     0x00401300u
 #define THROWER  0x00401400u
+#define OBJDTOR  0x00401500u
 
 #define D        0x00500000u            /* the EH data, as in .rdata */
 #define TD_BASE  (D + 0x100)
@@ -57,7 +60,7 @@ static void ok(const char *w, int c) { if (!c) { printf("FAIL %s\n", w); fails++
     (void)_fpu_cmp; (void)_cf; (void)_df; (void)_flag_a; (void)_flag_b
 
 static uint32_t VA_throw;
-static int g_dtor_ran, g_resumed, g_after_throw, g_after_middle;
+static int g_dtor_ran, g_obj_dtor, g_obj_alive, g_resumed, g_after_throw, g_after_middle;
 static uint32_t g_caught, g_dtor_ebp, g_middle_ebp, g_resume_eax, g_resume_esp, g_saved_esp;
 
 /* push ebp; mov ebp, esp; push -1; push handler; push fs:[0]; mov fs:[0], esp;
@@ -91,6 +94,7 @@ L_00401050:                                   /* after the catch */
 out:
     EH_EPILOGUE();
     eax = 7;
+    RECOMP_EH_LEAVE();
     return;
 _ljump:
     switch (_itail_tgt) { case RESUME: goto L_00401050; }
@@ -101,6 +105,8 @@ static void sub_funclet(void) {               /* catch (Base &b): b is at [ebp-0
     LOCALS;
     RECOMP_ENTER(FUNCLET);
     g_caught = MEM32(ebp - 0x14);
+    g_obj_alive = MEM32(g_caught) == 0x1234;
+    MEM32(ebp - 0x10) = esp;                  /* a try block in here: mov [ebp-0x10], esp */
     eax = RESUME;
     esp += 4;
     (void)_itail_tgt; (void)_flag_k;
@@ -127,6 +133,14 @@ static void sub_dtor(void) {                  /* middle's unwind action */
     (void)_itail_tgt; (void)_flag_k;
 }
 
+static void sub_objdtor(void) {               /* ~Derived, thiscall */
+    LOCALS;
+    RECOMP_ENTER(OBJDTOR);
+    if (ecx == OBJ) g_obj_dtor++, MEM32(OBJ) = 0;
+    esp += 4;
+    (void)_itail_tgt; (void)_flag_k;
+}
+
 static void sub_thrower(void) {
     LOCALS;
     RECOMP_ENTER(THROWER);
@@ -141,9 +155,9 @@ static void sub_thrower(void) {
 
 const recomp_dispatch_entry_t recomp_dispatch_table[] = {
     { CATCHER, sub_catcher }, { FUNCLET, sub_funclet }, { MIDDLE, sub_middle },
-    { DTOR, sub_dtor }, { THROWER, sub_thrower },
+    { DTOR, sub_dtor }, { THROWER, sub_thrower }, { OBJDTOR, sub_objdtor },
 };
-const uint32_t recomp_dispatch_count = 5;
+const uint32_t recomp_dispatch_count = 6;
 
 static void w32(uint32_t va, const uint32_t *v, int n) { for (int i = 0; i < n; i++) MEM32(va + 4 * i) = v[i]; }
 static void type_desc(uint32_t va, const char *name) { MEM32(va) = 0; MEM32(va + 4) = 0; strcpy((char *)hle_ptr(va + 8), name); }
@@ -167,7 +181,7 @@ int main(void) {
     w32(CT_DER, (uint32_t[]){ 1, TD_DER, 0, 0xFFFFFFFFu, 0, 4, 0 }, 7);
     w32(CT_BASE, (uint32_t[]){ 1, TD_BASE, 0, 0xFFFFFFFFu, 0, 4, 0 }, 7);
     w32(CTA, (uint32_t[]){ 2, CT_DER, CT_BASE }, 3);
-    w32(TINFO, (uint32_t[]){ 0, 0, 0, CTA }, 4);
+    w32(TINFO, (uint32_t[]){ 0, OBJDTOR, 0, CTA }, 4);
     /* catcher: one state, one try over it, catch (Other), then catch (Base &) */
     w32(FI1, (uint32_t[]){ 0x19930521u, 1, UM1, 1, TB1 }, 5);
     w32(UM1, (uint32_t[]){ 0xFFFFFFFFu, 0 }, 2);
@@ -192,6 +206,7 @@ int main(void) {
         ok("the funclet's return address is where it went on", g_resume_eax == RESUME);
         ok("on the stack its prologue saved", g_resume_esp == g_saved_esp);
         ok("the catch got the object, by reference", g_caught == OBJ);
+        ok("the object is alive in the catch, and destroyed once after it", g_obj_alive && g_obj_dtor == round);
         ok("the middle frame's destructor ran once", g_dtor_ran == round);
         ok("with the middle frame's ebp", g_dtor_ebp == g_middle_ebp);
         ok("nothing ran past the throw", !g_after_throw && !g_after_middle);

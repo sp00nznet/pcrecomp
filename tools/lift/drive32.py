@@ -120,15 +120,17 @@ def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=
     os.makedirs(out)
     starts = {a for a in byaddr if byaddr[a].get('entry_kind') != 'alias'}
     starts -= find_splits(md, code, cs, ce, starts)
-    eh_at, eh_off = {}, {}
+    eh_at, eh_off, inner = {}, {}, {}
     for a in byaddr:
         # (resume points, frame offset): the offset makes it RECOMP_EH_FRAME,
         # which a guest handler's jump into an __except block can find
-        r = eh_frame(md, read, list(md.disasm(read(a, 64) or b'', a))[:12])
+        r = eh_frame(md, read, list(md.disasm(read(a, 64) or b'', a))[:12], inner)
         if r and r[0]:
             eh_at[a] = r
             eh_off[a] = r[1]
             eh_at[a] = r[0]
+    for f, points in inner.items():     # catch blocks with a `try` of their own
+        eh_at[f], eh_off[f] = points, 'funclet'
     starts -= set().union(*eh_at.values()) if eh_at else set()
 
     def walk(addr):
