@@ -50,6 +50,8 @@ typedef struct {
     int module_count;
     const char* cd;        /* optional: host folder with the game disc's files, seen as D:
                             * (MSCDEX's drive), read-only. NULL: D: is root, like every drive */
+    int mouse_confine;     /* 1: int 33h 7/8 keep an absolute pointer inside their range, as a real
+                            * driver; 0: the screen maps onto the range */
 } dos32_config;
 
 /* Map guest memory, load the image, and run the program to its exit on the

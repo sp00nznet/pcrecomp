@@ -806,18 +806,21 @@ static void poll_input(void) {
         /* An absolute pointer: the screen maps onto whatever range the
          * program set with int 33h 7/8 (Theme Park asks for 640x400 in mode
          * 13h and halves it), which is where a real driver's mickeys would
-         * have taken the cursor. */
+         * have taken the cursor. With cfg.mouse_confine the range only confines the pointer,
+         * in the driver's own units (640x200 in 320x200). */
         int lo = vmode <= 0x13 && vmode != 0x12;   /* 320x200 modes; 12h is 640x480 */
         int sw = lo ? 320 : vw, sh = lo ? 200 : vh;
-        int vx = mouse.minx + px * (mouse.maxx - mouse.minx + 1) / sw;
-        int vy = mouse.miny + py * (mouse.maxy - mouse.miny + 1) / sh;
+        int own = C->mouse_confine, x0 = own ? 0 : mouse.minx, y0 = own ? 0 : mouse.miny;
+        int rw = own ? (lo ? 640 : vw) : mouse.maxx - mouse.minx + 1, rh = own ? sh : mouse.maxy - mouse.miny + 1;
+        int vx = x0 + px * rw / sw;
+        int vy = y0 + py * rh / sh;
         int mx = vx - mouse.x, my = vy - mouse.y;
         if (rel) {
             /* A relative pointer, as a real driver moves: from wherever the
              * cursor is, including where the program put it with AX=04h.
              * Mickeys count the whole motion, clamped at the edge or not. */
-            mouse.fx += rdx * (mouse.maxx - mouse.minx + 1) / sw;
-            mouse.fy += rdy * (mouse.maxy - mouse.miny + 1) / sh;
+            mouse.fx += rdx * rw / sw;
+            mouse.fy += rdy * rh / sh;
             mx = (int)mouse.fx; my = (int)mouse.fy;
             mouse.fx -= mx; mouse.fy -= my;
             vx = mouse.x + mx; vy = mouse.y + my;

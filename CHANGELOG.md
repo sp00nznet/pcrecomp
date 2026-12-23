@@ -6,6 +6,8 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- dos32: `cfg.mouse_confine`: `int 33h` 7/8 confine the absolute pointer, as a real driver, instead of
+  mapping the screen onto the range. Jagged Alliance keeps the pointer in the map view that way. (#299)
 - dos32: `dos32_module_at`, for code loaded at run time that no single read brings in: an override of
   the program's loader says which module is where. (Jagged Alliance's compiled tile blitters) (#298)
 - dos32: `mss_sequence_position` (`AIL_sequence_position`): the beat and the measure of an XMIDI
