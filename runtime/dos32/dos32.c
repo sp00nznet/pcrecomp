@@ -1044,7 +1044,10 @@ static void int21(regs_t* r) {
     case 0x2B: case 0x2D: SET8L(r->eax, 0); break;     /* set date/time: accepted, the guest clock runs on */
     case 0x30: SET16(r->eax, 0x0006); r->ebx &= 0xFFFF0000u; r->ecx &= 0xFFFF0000u; break;  /* DOS 6.0 */
     case 0x33: SET8L(r->edx, 0); break;
-    case 0x36: SET16(r->eax, 64); SET16(r->ebx, 0x7FFF); SET16(r->ecx, 512); SET16(r->edx, 0xFFFF); break;
+    case 0x36:   /* free space. A CD has none, which is how a program knows one (Micro Machines 2) */
+        if (C->cd && DL(r) == CD_DRIVE + 1) { SET16(r->eax, 1); SET16(r->ebx, 0); SET16(r->ecx, 2048); SET16(r->edx, 0xFFFF); }
+        else { SET16(r->eax, 64); SET16(r->ebx, 0x7FFF); SET16(r->ecx, 512); SET16(r->edx, 0xFFFF); }
+        break;
     case 0x3B: guest_str(dsdx(r), name, sizeof name);
         if (on_cd(name)) { OK(r); break; }   /* D:'s own current directory: always its root */
         if (name[0] && name[1] == ':') memmove(name, name + 2, strlen(name + 2) + 1);
@@ -1492,8 +1495,8 @@ static void int2f_cd(regs_t* r) {
         uint32_t xfer = R32(q + 14), cb = (xfer >> 16) * 16u + (xfer & 0xFFFF);   /* real-mode far */
         if (getenv("DOS32_CDLOG")) fprintf(stderr, "[cd] req %#x code %#x\n", cmd, (cmd == 3 || cmd == 12) ? R8(cb) : 0);
         if (cmd == 3) cd_ioctl_input(cb);   /* IOCTL input: the control block says what */
-        else if (cmd == 12) {               /* IOCTL output: 3, the channels' volume, is let be */
-            if (R8(cb) != 3) once("MSCDEX IOCTL output", R8(cb), 0);
+        else if (cmd == 12) {               /* IOCTL output: 1, the door's lock, and 3, the channels' volume, are let be */
+            if (R8(cb) != 1 && R8(cb) != 3) once("MSCDEX IOCTL output", R8(cb), 0);
         } else if (cmd == 0x84) {           /* play: from a sector (HSG, or Red Book), so many */
             uint32_t s = R32(q + 14), n = R32(q + 18);
             if (R8(q + 13)) s = (s >> 16 & 0xFF) * 4500 + (s >> 8 & 0xFF) * 75 + (s & 0xFF) - 150;
