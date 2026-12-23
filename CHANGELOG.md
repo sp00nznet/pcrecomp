@@ -6,6 +6,8 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- dos32: reading the timer's counter 0 gives the low byte first, honours a latch, and counts from when
+  the program set it. (Micro Machines 2 times the retrace with it) (#321)
 - dos32: mode X: the picture's size and the retrace rate follow the CRTC and the dot clock, and pel
   panning works. Chained mode 13h is as before. (Micro Machines 2) (#320)
 - dos32 `sb.c`: auto-init blocks shorter than the mixer's pull are played on the guest's clock, each

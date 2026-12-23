@@ -1,5 +1,5 @@
 /*
- * dos32_selftest.c - the keyboard controller (ports 60h and 64h) and mode X's CRTC, with no game.
+ * dos32_selftest.c - the keyboard controller (ports 60h and 64h) the timer's counter 0 and mode X's CRTC, with no game.
  *
  *   clang-cl /I. /I..\recomp32 dos32_selftest.c user32.lib winmm.lib
  *
@@ -61,6 +61,17 @@ int main(void) {
     CHECK(vw == 320 && vh == 240 && frame_hz > 59.6 && frame_hz < 59.8);
     seq[4] = 14; crtc_geometry();
     CHECK(vw == 320 && vh == 200 && frame_hz == 70.0);
+
+    /* Counter 0: latched, low byte first, down from what the program set, also with a tick overdue. */
+    out8(0x43, 0x36); out8(0x40, 0x34); out8(0x40, 0x12);
+    pit_next = gtime() + 0x1200 / 1193182.0;
+    out8(0x43, 0x00);
+    uint32_t c0 = in8(0x40); c0 |= in8(0x40) << 8;
+    CHECK(c0 <= 0x1200 && c0 > 0x0800);
+    pit_next = gtime() - 5.0;
+    CHECK(pit_count() <= 0x1234);
+    pit_div = 0;
+    pit_count();                       /* comes back */
 
     printf("dos32 selftest: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
