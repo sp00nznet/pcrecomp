@@ -628,6 +628,7 @@ PURGE.update({
     ('GDI', 'ADDFONTRESOURCE'): 4,        # LPCSTR
     ('GDI', 'REMOVEFONTRESOURCE'): 4,     # LPCSTR
     ('GDI', 'RECTINREGION'): 6,           # HRGN, const RECT FAR*
+    ('GDI', 'RECTINREGIONOLD'): 6,        # the same, ordinal 181 in Wine's names
     ('GDI', 'SELECTCLIPRGN'): 4,          # HDC, HRGN
     ('GDI', 'SETMAPPERFLAGS'): 6,         # HDC, DWORD
     ('GDI', 'SETSYSTEMPALETTEUSE'): 4,    # HDC, UINT

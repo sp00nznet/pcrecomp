@@ -59,26 +59,28 @@ static uint32_t g_sel_size[0x10000];   /* requested size per live selector */
 static uint32_t g_sel_base[0x10000];   /* flat base per selector (for free)   */
 #define MAX_FREE 16384
 static uint32_t fl_base[MAX_FREE], fl_size[MAX_FREE];
+static uint16_t fl_sel[MAX_FREE];
 static int      fl_n;
 
 static uint16_t galloc(CPU *cpu, uint32_t bytes) {
     if (bytes == 0) bytes = 1;
     uint32_t need = (bytes + 0xF) & ~0xFu;
-    /* first-fit over freed blocks */
-    for (int i = 0; i < fl_n; i++) {
-        if (fl_size[i] >= need) {
+    /* Best fit over freed blocks. A block keeps its selector (and the tiles
+       behind it) for life, as a handle does on Windows: a new selector per
+       reuse ran through all 48K of them, and then nothing could be allocated. */
+    {
+        int i = -1;
+        for (int k = 0; k < fl_n; k++)
+            if (fl_size[k] >= need && (i < 0 || fl_size[k] < fl_size[i])) {
+                i = k;
+                if (fl_size[k] == need) break;
+            }
+        if (i >= 0) {
             uint32_t base = fl_base[i], bsz = fl_size[i];
-            fl_base[i] = fl_base[--fl_n]; fl_size[i] = fl_size[fl_n];
-            if (cpu->next_sel == 0) return 0;
-            uint16_t s = cpu->next_sel++;
+            uint16_t s = fl_sel[i];
+            fl_n--;
+            fl_base[i] = fl_base[fl_n]; fl_size[i] = fl_size[fl_n]; fl_sel[i] = fl_sel[fl_n];
             cpu->sel_base[s] = base; g_sel_base[s] = base; g_sel_size[s] = bsz;
-            /* A reused block over 64 KB needs its tiles too, as a fresh one
-               gets them (cpu_alloc_selector): huge-pointer code reaches the
-               second 64 KB as sel+1. Without them sel+1 was whatever selector
-               came next, and Space Bucks' file reader (_lread in 32 KB steps
-               through a huge pointer) wrote its fourth chunk of credit4.lbm
-               into an unrelated block below the stack. */
-            cpu_tile_selectors(cpu, s, base, need);
             /* Blocks off the free list still hold the previous tenant's bytes.
                Real KERNEL grows the heap with fresh (zero) pages, and this
                engine leans on that: XApt's on-screen rect at +0xE8 is read by
@@ -121,9 +123,17 @@ static void gzero(CPU *cpu, uint16_t sel) {
     memset(cpu->mem + base, 0, n);
 }
 
+/* Loaded resources: HRSRC -> its block and use count, and back again. */
+static struct { uint16_t sel, uses; } g_loaded[0x10000];
+static uint16_t g_loaded_by[0x10000];
+
 static void gfree(CPU *cpu, uint16_t sel) {
     if (!sel || !g_sel_size[sel]) return;
-    if (fl_n < MAX_FREE) { fl_base[fl_n] = g_sel_base[sel]; fl_size[fl_n] = g_sel_size[sel]; fl_n++; }
+    if (g_loaded_by[sel]) {               /* GlobalFree on a resource */
+        g_loaded[g_loaded_by[sel]].sel = g_loaded[g_loaded_by[sel]].uses = 0;
+        g_loaded_by[sel] = 0;
+    }
+    if (fl_n < MAX_FREE) { fl_base[fl_n] = g_sel_base[sel]; fl_size[fl_n] = g_sel_size[sel]; fl_sel[fl_n] = sel; fl_n++; }
     IMPL_LOG("[win16] GlobalFree(%04X) freelist=%d\n", sel, fl_n);
     g_sel_size[sel] = 0;
 }
@@ -277,7 +287,14 @@ void KERNEL_MAKEPROCINSTANCE(CPU *cpu) {
 void KERNEL_FREEPROCINSTANCE(CPU *cpu) { ret(cpu, 4); }
 
 void KERNEL_FREELIBRARY(CPU *cpu) { cpu->ax = 1; ret(cpu, 2); }
-void KERNEL_FREERESOURCE(CPU *cpu) { cpu->ax = 0; ret(cpu, 2); }  /* FALSE == still in use, ok */
+/* The block outlives its last free (the data files bound the total), so a
+ * stale pointer still reads the resource; the next LoadResource refreshes it. */
+void KERNEL_FREERESOURCE(CPU *cpu) {
+    uint16_t r = g_loaded_by[a16(cpu, 0)];
+    if (r && g_loaded[r].uses) g_loaded[r].uses--;
+    cpu->ax = 0;                          /* FALSE: no error */
+    ret(cpu, 2);
+}
 
 void USER_LOADSTRING(CPU *cpu) {           /* LoadString(hInst,uID,lpBuf,nMax) */
     uint16_t hinst = a16(cpu, 8), id = a16(cpu, 6);
@@ -335,7 +352,13 @@ void KERNEL_LOADRESOURCE(CPU *cpu) {        /* LoadResource(hInst,hResInfo) -> H
     uint32_t len = 0;
     const uint8_t *bytes = ne_resource_bytes(hrsrc, &len);
     if (!bytes) { cpu->ax = 0; ret(cpu, 4); return; }
-    uint16_t sel = galloc(cpu, len);
+    /* A resource already loaded comes back as the same block, counted, as on
+       Windows. CivNet loads its sprites again for every redraw; a new copy each
+       time would eat the heap. */
+    uint16_t sel = g_loaded[hrsrc].sel;
+    if (sel && g_loaded[hrsrc].uses) { g_loaded[hrsrc].uses++; cpu->ax = sel; ret(cpu, 4); return; }
+    if (!sel) sel = galloc(cpu, len);
+    if (sel) { g_loaded[hrsrc].sel = sel; g_loaded[hrsrc].uses = 1; g_loaded_by[sel] = hrsrc; }
     /* One contiguous copy: a block over 64 KB is tiled across consecutive
        selectors over one flat range (cpu_alloc_selector), and a per-byte write
        through `sel` with a 16-bit offset wrapped every resource past 64 KB --
@@ -398,9 +421,10 @@ static struct { uint16_t hbm, sel; int w, h, bpp, topdown; uint8_t pal[256 * 4];
 static int g_wing_cur = -1;          /* last surface selected into any WinG DC */
 static int g_nwing;
 static uint16_t g_wingdc_sel[WING_DC_MAX];   /* WinG DC -> selected hbm */
-static int g_nwingdc;
+static uint8_t g_wingdc_used[WING_DC_MAX];
 
 static int wing_index_of(uint16_t hbm) {
+    if (!hbm) return -1;                     /* a freed slot */
     for (int i = 0; i < g_nwing && i < (int)(sizeof g_wing / sizeof g_wing[0]); i++)
         if (g_wing[i].hbm == hbm) return i;
     return -1;
@@ -529,12 +553,48 @@ void wing_draw_end(CPU *cpu, uint16_t gdc, const RECT *bounds) {
     wing_sync(cpu, d, bounds, 0);
 }
 
+/* Let go of the host DIB standing in for DC d's surface. */
+static void wing_unbind(int d) {
+    if (g_wdib[d].bm) {
+        SelectObject(g_wdib[d].dc, g_wdib[d].obm);
+        DeleteObject(g_wdib[d].bm);
+        DeleteObject(SelectPalette(g_wdib[d].dc, (HPALETTE)GetStockObject(DEFAULT_PALETTE), FALSE));
+    }
+    g_wdib[d].bm = NULL; g_wdib[d].bits = NULL; g_wdib[d].i = -1;
+}
+
+/* DeleteDC and DeleteObject on WinG handles; 0: not one. CivNet makes a DC and
+ * a surface per window it opens: never given back, the 65th had no slot and the
+ * game drew through a null pointer after some minutes of play. */
+int wing_delete_dc(uint16_t h) {
+    int d = (int)h - WING_DC_HANDLE;
+    if (d < 0 || d >= WING_DC_MAX) return 0;
+    wing_unbind(d);
+    if (g_wdib[d].dc) { DeleteDC(g_wdib[d].dc); g_wdib[d].dc = NULL; }
+    g_wingdc_sel[d] = 0; g_wingdc_used[d] = 0;
+    return 1;
+}
+int wing_delete_bmp(CPU *cpu, uint16_t h) {
+    int i = wing_index_of(h);
+    if (i < 0) return 0;
+    for (int d = 0; d < WING_DC_MAX; d++) {
+        if (g_wdib[d].dc && g_wdib[d].i == i) wing_unbind(d);
+        if (g_wingdc_sel[d] == h) g_wingdc_sel[d] = 0;
+    }
+    gfree(cpu, g_wing[i].sel);
+    memset(&g_wing[i], 0, sizeof g_wing[i]);
+    if (g_wing_cur == i) g_wing_cur = -1;
+    return 1;
+}
+
 int wing_is_dc(uint16_t h)  { return h >= WING_DC_HANDLE && h < WING_DC_HANDLE + WING_DC_MAX; }
 int wing_is_bmp(uint16_t h) { return wing_index_of(h) >= 0; }
 
 void WING_WINGCREATEDC(CPU *cpu) {          /* WinGCreateDC(void) -> HDC */
-    cpu->ax = (uint16_t)(WING_DC_HANDLE +
-                         (g_nwingdc < WING_DC_MAX ? g_nwingdc++ : WING_DC_MAX - 1));
+    int d = 0;
+    while (d < WING_DC_MAX - 1 && g_wingdc_used[d]) d++;      /* full: the last one is shared */
+    g_wingdc_used[d] = 1;
+    cpu->ax = (uint16_t)(WING_DC_HANDLE + d);
     IMPL_LOG("[win16] WinGCreateDC -> %04X\n", cpu->ax);
     ret(cpu, 0);
 }
@@ -885,9 +945,14 @@ void WING_WINGCREATEBITMAP(CPU *cpu) {      /* WinGCreateBitmap(HDC,BITMAPINFO*,
     uint16_t sel = galloc(cpu, size ? size : 1);
     /* write the DIB pixel pointer (sel:0000) into *ppBits */
     if (ppseg || ppoff) { mem_write16(cpu, ppseg, ppoff, 0); mem_write16(cpu, ppseg, (uint16_t)(ppoff + 2), sel); }
-    uint16_t hbm = (uint16_t)(0x0B00 + (++g_nwing));
-    if (g_nwing <= (int)(sizeof g_wing / sizeof g_wing[0])) {
-        int i = g_nwing - 1;
+    int i = 0;
+    while (i < g_nwing && g_wing[i].hbm) i++;                 /* a deleted one's slot, else a new one */
+    uint16_t hbm = (uint16_t)(0x0B01 + i);
+    if (i >= (int)(sizeof g_wing / sizeof g_wing[0])) {
+        static int told;
+        if (!told++) fprintf(stderr, "[win16] WinG surface table exhausted\n");
+    } else {
+        if (i == g_nwing) g_nwing++;
         g_wing[i].hbm = hbm; g_wing[i].sel = sel;
         g_wing[i].w = w; g_wing[i].h = h; g_wing[i].bpp = bpp;
         g_wing[i].topdown = ((int)mem_read32(cpu, hseg, hoff + 8) < 0);
@@ -1607,8 +1672,17 @@ void WING_WINGSTRETCHBLT(CPU *cpu) {
             n++; lastw = ow; lastg = hdcDest;
         }
     }
+    /* The guest gives DC coordinates, y from the top. StretchDIBits counts ySrc
+       from the bottom row, even of a top-down DIB, so a partial blit read the
+       mirrored rows: CivNet repainted bits of its dialogs from the wrong end.
+       A source larger than the surface is cut to it first (same-size blits). */
+    if (wSrc == wDest && hSrc == hDest) {
+        if (xSrc + wSrc > g_wing[i].w) wSrc = wDest = g_wing[i].w - xSrc;
+        if (ySrc + hSrc > g_wing[i].h) hSrc = hDest = g_wing[i].h - ySrc;
+        if (wSrc <= 0 || hSrc <= 0) { cpu->ax = 1; ret(cpu, 20); return; }
+    }
     int r = StretchDIBits(dst, xDest, yDest, wDest, hDest,
-                          xSrc, ySrc, wSrc, hSrc,
+                          xSrc, g_wing[i].h - ySrc - hSrc, wSrc, hSrc,
                           bits, (const BITMAPINFO *)bi, DIB_RGB_COLORS, SRCCOPY);
     IMPL_LOG("[wing] StretchBlt %dx%d@%d,%d <- %dx%d@%d,%d src=%04X -> %d\n",
              wDest, hDest, xDest, yDest, wSrc, hSrc, xSrc, ySrc, g_wing[i].sel, r);
@@ -3023,9 +3097,21 @@ void KERNEL_GLOBALDOSFREE(CPU *cpu) { cpu->ax = 0; ret(cpu, 2); }
 /* WinExec(lpCmdLine@2/4, nCmdShow@0): nothing else can run; 2 = file not found. */
 void KERNEL_WINEXEC(CPU *cpu) { cpu->ax = 2; ret(cpu, 6); }
 
-/* _hwrite(hFile@8, lpBuffer@4/6, lBytes@0/2): as _lwrite, a read-only bring-up
-   reports the whole count written. */
-void KERNEL__HWRITE(CPU *cpu) { cpu->ax = a16(cpu, 0); cpu->dx = a16(cpu, 2); ret(cpu, 10); }
+/* _hwrite(hFile@8, lpBuffer@4/6, lBytes@0/2): as _lwrite, past 64 KB too. The
+   buffer is one linear run from its selector's base (galloc tiles a big block).
+   It used to report success and write nothing: every CivNet save was empty. */
+void KERNEL__HWRITE(CPU *cpu) {
+    uint32_t n = a16(cpu, 0) | ((uint32_t)a16(cpu, 2) << 16);
+    uint16_t off = a16(cpu, 4), seg = a16(cpu, 6);
+    FILE *f = lfile(a16(cpu, 8));
+    uint32_t base = cpu->sel_base[seg] + off;
+    if (f && base < cpu->mem_size) {
+        if (n > cpu->mem_size - base) n = cpu->mem_size - base;
+        n = (uint32_t)fwrite(cpu->mem + base, 1, n, f);
+    } else n = 0xFFFFFFFFu;                  /* HFILE_ERROR as a LONG */
+    cpu->ax = (uint16_t)n; cpu->dx = (uint16_t)(n >> 16);
+    ret(cpu, 10);
+}
 
 /* TimerCount(lpti@0/2): TIMERINFO { DWORD dwSize, dwmsSinceStart, dwmsThisVM }. */
 void TOOLHELP_TIMERCOUNT(CPU *cpu) {

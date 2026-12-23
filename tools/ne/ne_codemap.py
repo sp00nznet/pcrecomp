@@ -168,7 +168,12 @@ class CodeMap:
             return [], []
         imm = {}                         # the last `mov reg, imm16` per register
         n = None
-        for prev in recent[-12:]:
+        # The scan of 32-bit cases leaves bx on the case and cx counting down, and
+        # turns that into the target's slot: `add cx, cx / add bx, cx` (03C9 03D9).
+        # (recent may already hold the jmp itself.)
+        path = recent[:-1] if recent and recent[-1] is inst else recent
+        dwords = [bytes(i.raw) for i in path[-2:]] == [b'\x03\xc9', b'\x03\xd9']
+        for prev in path[-14:-2] if dwords else recent[-12:]:
             if (prev.mnemonic == 'mov' and prev.op1 is not None and prev.op1.type == OpType.REG16
                     and prev.op2 is not None and prev.op2.type == OpType.IMM16):
                 imm[prev.op1.reg] = prev.op2.disp & 0xFFFF
@@ -202,9 +207,10 @@ class CodeMap:
         values = []
         if 3 in imm and 1 in imm and disp == 2 * imm[1]:
             # MSC's sparse switch: `mov cx, N / mov bx, VALUES / scan cs:[bx] /
-            # jmp cs:[bx+2N]` -- N case values, then N targets.
-            n, tbl = imm[1], imm[3] + disp
-            values = [imm[3] + 2 * k for k in range(n)]
+            # jmp cs:[bx+2N]` -- N case values, then N targets. A value is two
+            # words in the 32-bit form (CivNet's switch on a menu's far pointer).
+            n, tbl = imm[1], imm[3] + (2 * disp if dwords else disp)
+            values = [imm[3] + 2 * k for k in range(2 * n if dwords else n)]
         elif 3 in imm or (n is None and inst.raw[inst.raw.index(0xFF) + 1] >> 6 == 1):
             # bx is a pointer, not an index: `jmp cs:[bx+6]` with an 8-bit
             # displacement calls through a field of a structure (Oddballz); a

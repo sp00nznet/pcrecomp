@@ -335,9 +335,8 @@ static int res_matches(Res *r, int type_int, const char *type_str,
  * thousands of times, and with a new handle each time the table filled at 512
  * and every later FindResource failed. */
 static uint16_t register_found(Mod *m, Res *r) {
-    if (getenv("RECOMP_RES_DEDUPE"))
-        for (int i = 0; i < g_nfound; i++)
-            if (g_found[i].m == m && g_found[i].r == r) return (uint16_t)(i + 1);
+    for (int i = 0; i < g_nfound; i++)
+        if (g_found[i].m == m && g_found[i].r == r) return (uint16_t)(i + 1);
     if (g_nfound >= (int)(sizeof g_found / sizeof g_found[0])) {
         fprintf(stderr, "[ne] *** resource handle table full\n");
         return 0;
