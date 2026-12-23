@@ -399,7 +399,7 @@ static void dv_GetDeviceState(void) {                    /* (this, size, data) *
             const pobj_t *o = &d->obj[i];
             uint32_t v = pad_obj(d, o);
             if (o->what == O_BUTTON) { if (o->ofs < n) MEM8(p + o->ofs) = (uint8_t)v; }
-            else if (o->ofs + 4 <= n) MEM32(p + o->ofs) = v;
+            else if (n >= 4 && o->ofs <= n - 4) MEM32(p + o->ofs) = v;
         }
     } else {
         uint8_t k[256];

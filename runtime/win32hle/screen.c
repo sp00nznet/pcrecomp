@@ -321,6 +321,10 @@ static void pace(void) {
     last_call = now;
     g_pace_k = k, g_pace_hz = hz;
 }
+/* The picture's size the guest's last SetCursorPos was placed by, until a
+ * frame is shown (warp, present). */
+static int g_warp_w, g_warp_h;
+static void warp_to_cursor(void);
 /* flip: the game flipped, and this frame is shown, paced (pace). */
 static void present(int flip) {
     const uint8_t *px;
@@ -428,6 +432,10 @@ static void present(int flip) {
             g_dst.x = (int)((ww - cw * k) / 2 - cx * k), g_dst.y = (int)((wh - ch * k) / 2 - cy * k);
         }
     }
+    /* SetCursorPos after SetDisplayMode, before the new mode's first frame:
+     * the pointer was placed on the old picture, so place it on this one */
+    if (g_warp_w && (g_warp_w != w || g_warp_h != h)) warp_to_cursor();
+    g_warp_w = 0;
     SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 255);
     SDL_RenderClear(g_ren);
     if (g_bars && (g_dst.w < ww || g_dst.h < wh)) {     /* the bars: the picture, tiny then stretched, dark */
@@ -1128,6 +1136,7 @@ static void warp(int x, int y) {
     if (!g_win || !g_ren || g_rel || g_dst.w <= 0 || w <= 0 || h <= 0) return;   /* relative: there is no pointer to move */
     SDL_Rect p = to_points((SDL_Rect){ g_dst.x + x * g_dst.w / w, g_dst.y + y * g_dst.h / h, 0, 0 });
     SDL_WarpMouseInWindow(g_win, p.x, p.y);
+    g_warp_w = w, g_warp_h = h;
 }
 
 /* The game drew into the primary. On the window's thread, show it (present
