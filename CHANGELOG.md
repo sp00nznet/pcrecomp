@@ -1139,6 +1139,8 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- present: the thread that turns the pad into keys runs on its caller's desktop. A presenter on another
+  desktop than its process's own had no pad (Road Rash). (#314)
 - native32: in the private registry a REG_SZ whose size stops one or two bytes short of its end is stored
   whole, as on Windows 95. Full Tilt! passes `lstrlen(s + 1)`, and its launcher's path lost two letters.
   `reg32_selftest.c`. (#308)

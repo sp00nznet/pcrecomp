@@ -212,9 +212,12 @@ static float axis(float v) {        /* past the deadzone, rescaled to 0..1 beyon
     return (v > 0 ? 1 : -1) * fminf(1.0f, (m - s_dead) / (1 - s_dead));
 }
 
-static DWORD WINAPI keys_thread(LPVOID unused) {
+static DWORD WINAPI keys_thread(LPVOID desk) {
     int was[IN_COUNT] = { 0 };
-    (void)unused;
+    /* The caller's desktop: a new thread starts on the process's, and the
+     * window in front is looked for on the thread's (Road Rash's game runs on
+     * a private desktop, its presenter's window on the player's). */
+    SetThreadDesktop((HDESK)desk);
     for (;;) {
         Sleep(8);
         present_pad g;
@@ -256,7 +259,7 @@ void present_pad_keys(const char* defaults) {
     strcpy(sl ? sl + 1 : s_path, "controller.ini");
     present_pad_load(s_path, defaults);
     s_running = 1;
-    CloseHandle(CreateThread(NULL, 0, keys_thread, NULL, 0, NULL));
+    CloseHandle(CreateThread(NULL, 0, keys_thread, GetThreadDesktop(GetCurrentThreadId()), 0, NULL));
     fprintf(stderr, "[pad] Xbox controller as keys %s (%s)\n", present_pad_on ? "on" : "off", s_path);
 }
 
