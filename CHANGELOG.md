@@ -1156,6 +1156,9 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- win32hle: a C++ exception handler that checks the frame's `/GS` cookies first (VC8 and later) is
+  recognised, as native32 and `eh32.py` do; a throw past such a frame was fatal. Reported by @ostoich
+  in #290. `eh32_selftest` has the case, and passes in the 32-bit build again. (#340)
 - win32hle: a cursor the game sets between `SetDisplayMode` and the new mode's first frame lands where
   it was set (after #329 it was placed by the old picture: 400,300 came back as 500,375), with
   `screen_selftest.c`, which covers #329 too; and an object a DirectInput data format puts past the

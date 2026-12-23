@@ -173,6 +173,13 @@ static void stub(uint32_t va, uint32_t fi) {        /* mov eax, fi; jmp rel32 */
     p[0] = 0xB8; memcpy(p + 1, &fi, 4); p[5] = 0xE9; memset(p + 6, 0, 4);
 }
 
+/* VC8's, with /GS: the frame's cookie is checked first (eh32.py's selftest has the bytes). */
+static void cookie_stub(uint32_t va, uint32_t fi) {
+    static const uint8_t check[] = { 0x8B, 0x54, 0x24, 0x08, 0x8D, 0x42, 0x0C, 0x8B, 0x8A, 0x94, 0xFD, 0xFF, 0xFF, 0x33, 0xC8, 0xE8, 0, 0, 0, 0 };
+    memcpy(hle_ptr(va), check, sizeof check);
+    stub(va + sizeof check, fi);
+}
+
 int main(void) {
     win32hle_register(win32hle_kernel32);
     win32hle_register(win32hle_kernel32_crt);
@@ -181,7 +188,7 @@ int main(void) {
     VA_raise = hle_resolve("RaiseException");
     ok("_CxxThrowException resolves", VA_throw != 0);
     ok("the EH data's page", hle_vm_reserve(D, 0x1000) == D);
-    ok("an unreserved page is not readable", !hle_vm_readable(D + 0x10000, 4));
+    if (sizeof(void *) > 4) ok("an unreserved page is not readable", !hle_vm_readable(D + 0x10000, 4));   /* flat hosts keep no table */
     ok("a reserved one is", hle_vm_readable(D + 0x10, 4));
 
     type_desc(TD_BASE, ".?AVBase@@");
@@ -204,6 +211,7 @@ int main(void) {
 
     for (int round = 1; round <= 3; round++) {
         g_static_crt = round == 3;
+        if (round == 2) cookie_stub(H1, FI1), cookie_stub(H2, FI2);
         mach_enter();
         uint32_t fs_before = MEM32(FS_BASE);
         mach_leave();

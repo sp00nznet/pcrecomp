@@ -117,16 +117,20 @@ static recomp_ehframe_t *eh_frame_at(uint32_t ebp, uint32_t va) {
     return any;
 }
 
-/* The FuncInfo a C++ frame's handler stub names, or 0 if it is not one. */
+/* The FuncInfo a C++ frame's handler stub names, or 0 if it is not one. With
+ * /GS the stub checks the frame's cookies before its `mov eax, FuncInfo; jmp`
+ * (VC8 and later), so the mov is looked for in its first 40 bytes. */
 static uint32_t funcinfo(uint32_t handler) {
-    if (handler < 0x10000u || !hle_vm_readable(handler, 11)) return 0;
-    const uint8_t *h = (const uint8_t *)hle_ptr(handler);
-    if (h[0] != 0xB8) return 0;
-    if (h[5] != 0xE9 && !(h[5] == 0xFF && h[6] == 0x25)) return 0;
-    uint32_t fi = (uint32_t)h[1] | (uint32_t)h[2] << 8 | (uint32_t)h[3] << 16 | (uint32_t)h[4] << 24;
-    if (!hle_vm_readable(fi, 20)) return 0;
-    uint32_t magic = MEM32(fi);
-    return magic == EH_MAGIC_VC6 || magic == EH_MAGIC_VC7 || magic == EH_MAGIC_VC8 ? fi : 0;
+    if (handler < 0x10000u) return 0;
+    for (uint32_t k = 0; k < 40 && hle_vm_readable(handler + k, 11); k++) {
+        const uint8_t *h = (const uint8_t *)hle_ptr(handler + k);
+        if (h[0] != 0xB8 || (h[5] != 0xE9 && !(h[5] == 0xFF && h[6] == 0x25))) continue;
+        uint32_t fi = (uint32_t)h[1] | (uint32_t)h[2] << 8 | (uint32_t)h[3] << 16 | (uint32_t)h[4] << 24;
+        if (!hle_vm_readable(fi, 20)) continue;
+        uint32_t magic = MEM32(fi);
+        if (magic == EH_MAGIC_VC6 || magic == EH_MAGIC_VC7 || magic == EH_MAGIC_VC8) return fi;
+    }
+    return 0;
 }
 
 /* Run guest code at va as MSVC's _CallSettingFrame does: ebp = the frame's,
