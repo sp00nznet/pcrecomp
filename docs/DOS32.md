@@ -142,7 +142,8 @@ That grain is coarser than hardware's and is what makes it safe.
   else into the BIOS buffer for int 16h and DOS input.
 - Mouse: int 33h, including the `0Ch` event handler. `dos32_mouse` is an
   absolute pointer: the window position maps onto the range the program set
-  with `07h`/`08h`. `dos32_mouse_move` is relative, as a real driver moves:
+  with `07h`/`08h`, or, with `cfg.mouse_confine`, is kept inside it (Jagged Alliance holds
+  the pointer in part of the screen that way). `dos32_mouse_move` is relative, as a real driver moves:
   from wherever the cursor is, including where the program put it with `04h`,
   and on past the edge of the window. A game that reads motion and puts the
   cursor back itself (Theme Park) needs it; the host captures the pointer to
