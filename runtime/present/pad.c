@@ -86,6 +86,10 @@ int present_pad_pointer;            /* the stick that is the mouse pointer: 0 no
 static float s_pointer_speed = 1.0f;
 static char s_path[MAX_PATH];
 static int s_running;
+enum { VK_JOY = 0x100, NJOY = 16 };  /* JOY1..JOY16: past the keys */
+static unsigned s_joy;              /* the JOYn buttons down */
+void (*present_pad_joystick)(const present_pad* p, unsigned buttons);
+int present_pad_sendinput;
 
 /* A key's name in controller.ini: a letter or digit, F1-F12, or one of these. */
 int present_pad_key_vk(const char* v) {
@@ -101,6 +105,7 @@ int present_pad_key_vk(const char* v) {
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
         if (!_stricmp(v, names[i].n)) return names[i].vk;
     if (v[0] && !v[1] && isalnum((unsigned char)v[0])) return toupper((unsigned char)v[0]);
+    if (!_strnicmp(v, "JOY", 3) && atoi(v + 3) >= 1 && atoi(v + 3) <= NJOY) return VK_JOY + atoi(v + 3) - 1;
     if ((v[0] == 'F' || v[0] == 'f') && atoi(v + 1) >= 1 && atoi(v + 1) <= 12) return VK_F1 + atoi(v + 1) - 1;
     return -1;
 }
@@ -167,15 +172,19 @@ void present_pad_load(const char* path, const char* defaults) {
 
 /* Several inputs can press one key (the stick and the d-pad are both the
  * arrows): it goes down with the first and up with the last (GTA's). */
-static int s_held[256];
+static int s_held[VK_JOY + NJOY];
 
 int present_pad_press(int vk, int down) {   /* 1 if the key changes */
-    if (vk <= 0 || vk > 255) return 0;
+    if (vk <= 0 || vk >= VK_JOY + NJOY) return 0;
     int c = (s_held[vk] += down ? 1 : -1);
     return (down && c == 1) || (!down && c == 0);
 }
 
 static void post(int vk, int down) {
+    if (vk >= VK_JOY) {             /* a joystick button: the title's hook has it */
+        if (down) s_joy |= 1u << (vk - VK_JOY); else s_joy &= ~(1u << (vk - VK_JOY));
+        return;
+    }
     if (vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON) {   /* the mouse's buttons */
         if (present_window())
             PostMessageA((HWND)present_window(), PRESENT_WM_PAD_BUTTON, vk == VK_LBUTTON ? 1 : vk == VK_RBUTTON ? 2 : 4, down);
@@ -186,6 +195,14 @@ static void post(int vk, int down) {
     if (vk == VK_UP || vk == VK_DOWN || vk == VK_LEFT || vk == VK_RIGHT || vk == VK_INSERT || vk == VK_DELETE ||
         vk == VK_HOME || vk == VK_END || vk == VK_PRIOR || vk == VK_NEXT)
         lp |= 1 << 24;              /* extended: a game that reads the scan code needs it */
+    if (present_pad_sendinput) {    /* a DirectInput game never sees a posted key */
+        INPUT k = { INPUT_KEYBOARD };
+        k.ki.wVk = (WORD)vk;
+        k.ki.wScan = (WORD)sc;
+        k.ki.dwFlags = KEYEVENTF_SCANCODE | (lp >> 24 & 1 ? KEYEVENTF_EXTENDEDKEY : 0) | (down ? 0 : KEYEVENTF_KEYUP);
+        SendInput(1, &k, sizeof k);
+        return;
+    }
     if (present_window()) PostMessageA((HWND)present_window(), down ? WM_KEYDOWN : WM_KEYUP, (WPARAM)vk, lp);
 }
 
@@ -226,6 +243,8 @@ static DWORD WINAPI keys_thread(LPVOID unused) {
                 if (present_pad_press(s_vk[i], in[i])) post(s_vk[i], in[i]);
                 was[i] = in[i];
             }
+        if (!present_pad_on) memset(&g, 0, sizeof g);
+        if (present_pad_joystick) present_pad_joystick(&g, s_joy);
     }
 }
 

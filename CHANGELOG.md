@@ -6,6 +6,9 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- present: the pad for games that read DirectInput. `controller.ini` takes `JOY1` to `JOY16`, handed to the
+  title with the sticks and triggers by `present_pad_joystick`; `present_pad_sendinput` sends the mapped
+  keys with SendInput, as DirectInput never sees a posted one. (#311)
 - gpu3d: `gpu3d_depth`, the 3D's depth read back a frame or two late so nothing waits for the card, and
   d3d6 puts it in a depth buffer the game locks. Episode I Racer tests its suns against its own, and they
   shone through the rock. (#310)
