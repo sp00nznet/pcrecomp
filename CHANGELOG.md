@@ -1183,6 +1183,9 @@ From #6. Found running SimCity 2000
 From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
+- present: opening the settings menu lets go the keys and mouse buttons the game holds, in its own window
+  too and on SDL. The menu takes their releases, so Ctrl and Shift of Ctrl+Shift+F10 (Red Baron) or a held
+  flipper (Full Tilt!) stayed down. (#347)
 - win32hle: `SetCursorPos` places the host's pointer by the size of the picture shown, the way the mouse
   maps back, not by the DirectDraw mode, which a Direct3D game never sets: at 1024x768 the middle came
   back as 819,614. (Star Trek: Legacy; by @cpressland) (#329)

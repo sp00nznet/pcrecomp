@@ -295,9 +295,32 @@ static void next_scale(void) {
     fprintf(stderr, "[present] scaling: %s\n", present_scale_name(g_present.scale));
 }
 
+/* What is down in the game's own window: its keys reach its procedure without
+ * present_key (and an attached one's mouse without s_buttons), so they are let
+ * go here (by WM_KEYUP: an Alt's WM_SYSKEYUP is
+ * the window's menu). A game that takes its keys off the queue itself is not
+ * seen. */
+static LPARAM s_game_down[256];
+static void game_key(WPARAM vk, LPARAM lp, int down) { if (vk < 256) s_game_down[vk] = down ? lp | 1 : 0; }
+static void release_game_keys(void) {
+    POINT p;
+    GetCursorPos(&p);
+    ScreenToClient(s_wnd, &p);
+    for (int vk = 0; vk < 256; vk++) {
+        LPARAM lp = s_game_down[vk];
+        s_game_down[vk] = 0;
+        if (!lp || !s_adopted) continue;
+        if (vk > VK_MBUTTON) CallWindowProcA(s_game_proc, s_wnd, WM_KEYUP, vk, (lp & 0x01FF0000) | (LPARAM)0xC0000001);
+        else CallWindowProcA(s_game_proc, s_wnd, vk == VK_LBUTTON ? WM_LBUTTONUP : vk == VK_RBUTTON ? WM_RBUTTONUP : WM_MBUTTONUP,
+                             0, MAKELPARAM(p.x, p.y));
+    }
+}
+
 static void menu_at(int sx, int sy) {
     capture(0);
     release_mouse();
+    present_release_held();   /* the menu takes the key-ups: Ctrl and Shift of its own chord stayed down */
+    release_game_keys();
     HMENU m = CreatePopupMenu(), sc = CreatePopupMenu();
     int gk = present_title.game_keys;
     for (int i = 0; i < PRESENT_SCALES; i++)
@@ -575,9 +598,11 @@ static LRESULT CALLBACK adopted_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
         if (our_key(wp, lp, 1)) return 0;
+        game_key(wp, lp, 1);
         break;
     case WM_KEYUP: case WM_SYSKEYUP:
         if (our_key(wp, lp, 0)) return 0;
+        game_key(wp, lp, 0);
         break;
     case WM_SYSCHAR:
         if (wp == VK_RETURN) return 0;                            /* no beep on Alt+Enter */
@@ -596,6 +621,11 @@ static LRESULT CALLBACK adopted_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_SIZE:
         if (s_attached) s_cw = LOWORD(lp), s_ch = HIWORD(lp);   /* present_client's */
         break;
+    }
+    if (s_attached) switch (m) {
+    case WM_LBUTTONDOWN: case WM_LBUTTONUP: game_key(VK_LBUTTON, 0, m == WM_LBUTTONDOWN); break;
+    case WM_RBUTTONDOWN: case WM_RBUTTONUP: game_key(VK_RBUTTON, 0, m == WM_RBUTTONDOWN); break;
+    case WM_MBUTTONDOWN: case WM_MBUTTONUP: game_key(VK_MBUTTON, 0, m == WM_MBUTTONDOWN); break;
     }
     if (!s_attached && m >= WM_MOUSEFIRST && m <= WM_XBUTTONDBLCLK && m != WM_MOUSEWHEEL) {
         if (adopted_mouse(h, m, &lp)) return 0;

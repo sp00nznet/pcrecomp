@@ -236,6 +236,7 @@ static void settings_menu(void) {
     sdl_menu m;
     capture(0);
     release_mouse();
+    present_release_held();   /* the dialog takes the key-ups */
     memset(&m, 0, sizeof m);
     snprintf(m.text, sizeof m.text, "Scaling: %s\nColor: %s%s\n", present_scale_name(g_present.scale),
              g_present.look ? "vivid" : "natural", present_title.mute && g_present.muted ? "\nSound: muted" : "");
