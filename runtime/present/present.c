@@ -195,6 +195,8 @@ void present_key(int sc, int down) {
     if (present_title.key) present_title.key(sc, down);
 }
 
+volatile int present_menu_open;
+
 void present_release_held(void) {
     for (int i = 0; i < 512; i++)
         if (s_held[i]) present_key((i & 0xFF) | (i & 0x100 ? 0xE000 : 0), 0);

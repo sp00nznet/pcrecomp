@@ -27,6 +27,7 @@ void present_save_place(int x, int y, int w, int h);
 extern int present_pad_on;            /* [section] controller (present_pad_keys) */
 void present_toggle_mute(void);        /* the menu's Mute: g_present.muted, the ini, the title's hook */
 void present_key(int sc, int down);    /* a key to the title, remembered while it is down */
+extern volatile int present_menu_open;  /* the settings menu is up: the pads read as let go */
 void present_release_held(void);       /* every key the title holds, let go (the focus went) */
 
 #ifdef _WIN32
@@ -53,4 +54,5 @@ int present_pad_mapped(const char* input);  /* the vk it presses; -1: no such in
 int present_pad_press(int vk, int down);    /* 1 if the key changes (counted) */
 int present_pad_period(int ms);             /* present_pad_ms, 1 to 100 */
 float present_pad_step(double took, int ms);
+unsigned present_pad_joy_buttons(const present_pad* g);   /* the JOYn buttons a pad presses */
 #endif

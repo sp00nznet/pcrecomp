@@ -198,6 +198,10 @@ enum { PRESENT_PAD_UP = 1, PRESENT_PAD_DOWN = 2, PRESENT_PAD_LEFT = 4, PRESENT_P
        PRESENT_PAD_X = 0x4000, PRESENT_PAD_Y = 0x8000 };
 typedef struct { float lx, ly, rx, ry, lt, rt; unsigned buttons; } present_pad;
 int present_pad_read(present_pad* p);
+/* Pad n of up to four (0 is the one above), numbered as they connect; a pad keeps its number until
+ * it is unplugged. For games with several players. */
+enum { PRESENT_PADS = 4 };
+int present_pad_read_n(int n, present_pad* p);
 
 /* Windows: the pad as keys, by controller.ini beside the program, written
  * with `defaults` on the first run: each input presses a key, posted to the
@@ -208,8 +212,14 @@ void present_pad_keys(const char* defaults);
 /* For a game that reads a joystick (native32_input_joy): the sticks and
  * triggers as they are and the inputs controller.ini gives JOY1..JOY16, 125
  * times a second on the mapper's thread; all zero while there is no pad, it is
- * switched off or the window is not in front. Set before present_pad_keys. */
+ * switched off, the window is not in front or the settings menu is open. Set
+ * before present_pad_keys. */
 extern void (*present_pad_joystick)(const present_pad* p, unsigned buttons);
+/* The same for every pad, for a game with several players: pad n (0-3) and the JOY1..JOY16 its
+ * inputs press by the same controller.ini, as often as the other; p is NULL (and buttons 0) while
+ * there is no pad n or the settings menu is open. The keys in controller.ini are pressed by pad 0
+ * alone. */
+extern void (*present_pad_joysticks)(int n, const present_pad* p, unsigned buttons);
 /* 1: the mapper's keys go in by SendInput, for a game that reads the keyboard
  * through DirectInput and would miss a posted one. */
 extern int present_pad_sendinput;
