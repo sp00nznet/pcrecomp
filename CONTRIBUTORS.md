@@ -276,7 +276,8 @@ out. Also worked out that on FFmpeg 7.1 a corrupt file's errors come back from
 **Caesar IV on Apple silicon** (#290): took pcrecomp, unmodified, to a native Mac
 port of Caesar IV (2006), [caesar4-mac](https://github.com/ostoich/caesar4-mac),
 with its first mission played through and saving and loading working, and told us
-about it.
+about it. A second port followed, Pharaoh and Cleopatra (1999),
+[pharaoh-mac](https://github.com/ostoich/pharaoh-mac).
 Then read what the port had cost him back into 18 findings, each with the file and
 the effect. Fixed from his descriptions so far: a `try` inside a catch block, thrown
 objects never destroyed, SSE state lost on a thread switch, `fistp` of values that do

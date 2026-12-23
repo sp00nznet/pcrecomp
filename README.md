@@ -317,6 +317,11 @@ Built with pcrecomp, and not ours:
   [@ostoich](https://github.com/ostoich) -- Caesar IV (2006) as a native app for
   Macs with Apple silicon, built from your own copy of the game. The first
   mission plays through; saving and loading work.
+- **[pharaoh-mac](https://github.com/ostoich/pharaoh-mac)**, also by
+  [@ostoich](https://github.com/ostoich) -- Pharaoh and Cleopatra (1999) as a
+  native app for Macs with Apple silicon, built from your own GOG copy. The
+  first mission, saves, sound and films work, and so do cities of 142,000
+  people.
 
 Using it for something? Open an issue and we'll add it.
 
