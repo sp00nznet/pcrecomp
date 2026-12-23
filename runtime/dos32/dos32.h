@@ -52,6 +52,8 @@ typedef struct {
                             * (MSCDEX's drive), read-only. NULL: D: is root, like every drive */
     int mouse_confine;     /* 1: int 33h 7/8 keep an absolute pointer inside their range, as a real
                             * driver; 0: the screen maps onto the range */
+    const char* env;       /* optional: one more environment string, "BLASTER=A220 I5 D1" (the
+                            * whole environment must fit in 128 bytes) */
 } dos32_config;
 
 /* Map guest memory, load the image, and run the program to its exit on the

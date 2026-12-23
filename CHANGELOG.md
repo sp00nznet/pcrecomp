@@ -7,6 +7,13 @@ versions follow [SemVer](https://semver.org/).
 
 ### Added
 - dos32: mode X: the picture's size and the retrace rate follow the CRTC and the dot clock, and pel
+  panning works. Chained mode 13h is as before. (Micro Machines 2) (#317)
+- dos32: reading the timer's counter 0 gives the low byte first, honours a latch, and counts from when
+  the program set it. (Micro Machines 2 times the retrace with it) (#317)
+- dos32: with `cfg.cd`, `int 21h` 36h reports no free space on D:, as a CD does, and MSCDEX's door lock
+  is accepted. (Micro Machines 2) (#317)
+- dos32: `cfg.env`, one more environment string for the program (`BLASTER=...`). (#317)
+- dos32: mode X: the picture's size and the retrace rate follow the CRTC and the dot clock, and pel
   panning works. Chained mode 13h is as before. (Micro Machines 2) (#316)
 - dos32: reading the timer's counter 0 gives the low byte first, honours a latch, and counts from when
   the program set it. (Micro Machines 2 times the retrace with it) (#316)
