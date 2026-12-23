@@ -471,7 +471,7 @@ def lift_function_linear(lifter, name, instructions, leaders, func_start,
         lines.append('    static const uint32_t _eh_at[] = { %s, 0 };'
                      % ', '.join('0x%08Xu' % a for a in eh))
         lines.append('    RECOMP_EH_FRAME(%s, _eh_at);'
-                     % ('g_esp - g_ebp' if eh_off == 'funclet' else '%du' % eh_off))
+                     % ('g_esp - g_ebp' if eh_off == 'funclet' else eh_off if isinstance(eh_off, str) else '%du' % eh_off))
     elif eh:
         lines.append('    RECOMP_EH_ENTER();')
     if eh:

@@ -37,6 +37,7 @@ import struct
 
 EH_MAGICS = (0x19930520, 0x19930521, 0x19930522)
 PROLOGUE_WINDOW = 12     # instructions: the frame is installed right at entry
+FRAME_WINDOW = 48        # what frame() wants to see: VC8 and later link it after the /GS cookie
 FUNCLET_WINDOW = 0x800   # bytes of a catch funclet scanned for its returns
 # __SEH_prolog: push handler (5 bytes, any); mov eax, fs:[0]; push eax; mov eax, [esp+10h];
 # mov [esp+10h], ebp; lea ebp, [esp+10h] (disasm32.seh_entries looks for the same)
@@ -83,6 +84,14 @@ def continuations(md, read, fi, inner=None):
     return out
 
 
+def _eax_after(ins, eax):
+    """The constant in eax after `ins`, or None. A store keeps it: the compiler
+    may put one between a funclet's `mov eax, imm32` and its `ret`."""
+    if ins.mnemonic == 'mov' and ins.op_str.startswith('eax, 0x'):
+        return int(ins.op_str[5:], 16)
+    return eax if ins.mnemonic == 'mov' and ins.op_str.startswith(('dword ptr [', 'byte ptr [', 'word ptr [')) else None
+
+
 def reached_returns(md, read, va):
     """funclet_returns by following the branches: only the funclet's own."""
     out, seen, todo = set(), set(), [va]
@@ -95,9 +104,7 @@ def reached_returns(md, read, va):
                 if ins is not None and ins.mnemonic == 'ret' and eax is not None:
                     out.add(eax)
                 break
-            m, eax = ins.mnemonic, None
-            if m == 'mov' and ins.op_str.startswith('eax, 0x'):
-                eax = int(ins.op_str[5:], 16)
+            m, eax = ins.mnemonic, _eax_after(ins, eax)
             to = _int(ins.op_str) if m[0] == 'j' else None
             if m == 'jmp':
                 if to is None:          # ponytail: a switch in a catch block is not followed
@@ -111,15 +118,13 @@ def reached_returns(md, read, va):
 
 
 def funclet_returns(md, read, va):
-    """Addresses a catch funclet returns (`mov eax, imm32` just before `ret`)."""
+    """Addresses a catch funclet returns (`mov eax, imm32`, then `ret`)."""
     code = read(va, FUNCLET_WINDOW) or b''
     out, prev = set(), None
     for ins in md.disasm(code, va):
         if ins.mnemonic == 'ret' and prev is not None:
             out.add(prev)
-        prev = None
-        if ins.mnemonic == 'mov' and ins.op_str.startswith('eax, 0x'):
-            prev = int(ins.op_str[5:], 16)
+        prev = _eax_after(ins, prev)
         if ins.mnemonic == 'int3':
             break
     return out
@@ -163,7 +168,9 @@ def try_levels(insns):
 def frame(md, read, insns, inner=None):
     """None if the function installs no MSVC EH frame in its prologue; else
     (resume points, off): the addresses inside it that a handler continues
-    at, and entry esp minus the ebp its handlers use (RECOMP_EH_FRAME).
+    at, and entry esp minus the ebp its handlers use (RECOMP_EH_FRAME), as a
+    number or, on a realigned stack, a C expression. Pass at least the first
+    FRAME_WINDOW instructions.
 
     `inner`, a dict, collects {catch funclet: addresses} for each catch block
     with a `try` of its own: that inner catch continues inside the funclet,
@@ -180,14 +187,27 @@ def frame(md, read, insns, inner=None):
     # fs:[0]; push eax`, then the locals, the /GS cookie and the saved
     # registers, and only then `lea eax, [ebp-0Ch]; mov fs:[0], eax`. The
     # record is at ebp-0Ch, so the handlers' ebp is the function's own.
-    ops = [(i.mnemonic, i.op_str) for i in insns[:4]]
-    if ops[:3] == [('push', 'ebp'), ('mov', 'ebp, esp'), ('push', '-1')] and len(ops) == 4 \
-            and ops[3][0] == 'push' and _int(ops[3][1]) is not None:
-        if any(i.mnemonic == 'mov' and i.op_str == 'dword ptr fs:[0], eax'
-               for i in insns[4:4 + 3 * PROLOGUE_WINDOW]):
-            fi = funcinfo(read, _int(ops[3][1]) & 0xFFFFFFFF)
+    # Two layouts put ebp elsewhere: `push ebp; lea ebp, [esp-N]; sub esp, N`,
+    # and a realigned stack, with the arguments on ebx.
+    ops = [(i.mnemonic, i.op_str) for i in insns[:12]]
+    n = off = 0
+    if ops[:2] == [('push', 'ebp'), ('mov', 'ebp, esp')]:
+        n, off = 2, 4
+    elif ops[:1] == [('push', 'ebp')] and len(ops) > 3 and ops[1][1].startswith('ebp, [esp - ') \
+            and ops[2] == ('sub', 'esp, ' + ops[1][1][len('ebp, [esp - '):-1]):
+        n, off = 3, 4 + _int(ops[2][1][5:])
+    elif ops[:2] == [('push', 'ebx'), ('mov', 'ebx, esp')] and ops[4:9] == [
+            ('add', 'esp, 4'), ('push', 'ebp'), ('mov', 'ebp, dword ptr [ebx + 4]'),
+            ('mov', 'dword ptr [esp + 4], ebp'), ('mov', 'ebp, esp')] and [o[0] for o in ops[2:4]] == ['sub', 'and']:
+        # ebp = (entry esp - 4 - the sub) & the mask
+        n, off = 9, 'g_esp - ((g_esp - %du) & 0x%Xu)' % (4 + _int(ops[2][1][5:]), _int(ops[3][1][5:]) & 0xFFFFFFFF)
+    if n and len(ops) > n + 1 and ops[n] == ('push', '-1') and ops[n + 1][0] == 'push' \
+            and _int(ops[n + 1][1]) is not None:
+        if any(i.mnemonic == 'mov' and i.op_str in ('dword ptr fs:[0], eax', 'dword ptr fs:[0], esp')
+               for i in insns[n + 2:FRAME_WINDOW]):
+            fi = funcinfo(read, _int(ops[n + 1][1]) & 0xFFFFFFFF)
             if fi is not None:
-                return continuations(md, read, fi, inner), 4
+                return continuations(md, read, fi, inner), off
     # `push locals; mov eax, handler; call __EH_prolog3` (and its _catch/_GS
     # forms): the helper builds the same record, with ebp at the caller's
     # entry esp - 4 (where it saved the caller's ebp over `locals`).
@@ -307,6 +327,16 @@ def _selftest():
                               'a100700000' '33c5' '8945ec' '53' '56' '57' '50' '8d45f4' '64a300000000'))
     vc14 = list(md.disasm(read(0x1900, 64), 0x1900))
     assert frame(md, read, vc14) == ({0x1050}, 4), frame(md, read, vc14)
+    # `push ebp; lea ebp, [esp-0x6c]; sub esp, 0x6c` first (Sven Co-op's client.dll).
+    tail = bytes.fromhex('6aff6800200000' '64a100000000' '50' '83ec1c' '53' '56' '57' 'a100700000' '33c5' '50'
+                         '8d45f4' '64a300000000')
+    put(0x1940, bytes.fromhex('55' '8d6c2494' '83ec6c') + tail)
+    lea = list(md.disasm(read(0x1940, 64), 0x1940))
+    assert frame(md, read, lea) == ({0x1050}, 0x70), frame(md, read, lea)
+    # A stack realigned for `__declspec(align(16))` locals (VS 2022, /O2).
+    put(0x1980, bytes.fromhex('53' '8bdc' '83ec08' '83e4f0' '83c404' '55' '8b6b04' '896c2404' '8bec') + tail)
+    ebx = list(md.disasm(read(0x1980, 96), 0x1980))
+    assert frame(md, read, ebx) == ({0x1050}, 'g_esp - ((g_esp - 12u) & 0xFFFFFFF0u)'), frame(md, read, ebx)
     # `push 8; mov eax, handler; call __EH_prolog3` (at 0x6100).
     put(0x6100, bytes.fromhex('5064ff3500000000'))
     put(0x1A00, bytes.fromhex('6a08' 'b800200000' 'e8f4460000'))

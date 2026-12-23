@@ -1156,6 +1156,12 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- win32hle: a C++ throw from a C runtime inside the exe (`RaiseException(0xE06D7363)`) goes to the guest's catch
+  blocks, as `_CxxThrowException` does, where it ended the run. Reported by @ostoich in #290. (#336)
+- drive32, eh32: more functions continue after their catch block. The frame was looked for in the first 12
+  instructions, too few behind a `/GS` cookie (21 of Rise of Nations' 31 such functions were missed); now also found:
+  `push ebp; lea ebp, [esp-N]; sub esp, N`, a stack realigned for 16-byte locals (arguments on `ebx`), and a catch
+  block with a store between its `mov eax, <continuation>` and `ret`. Reported by @ostoich in #290. (#336)
 - eh32 (native32 and win32hle): a `try` inside a catch block no longer breaks the function around it. The inner `try`
   writes its own esp over the frame's at `[ebp-10h]`, which is now put back when the catch ends, as the C runtime does.
   A thrown object is destroyed when the last catch holding it ends; it never was. A throw caught inside a catch block

@@ -484,6 +484,7 @@ static void k_RaiseException(void) {     /* (code, flags, n, arguments) */
      * caught at once by the raiser's own __except. With no debugger there is
      * nothing to name, and the raiser carries on: so here too. */
     if (A32(0) == 0x406D1388u) RETV(4);
+    if (A32(0) == 0xE06D7363u) hle_eh_raise(A32(2), A32(3));
     fprintf(stderr, "[win32hle] RaiseException(0x%08X) from guest 0x%08X: guest exceptions are not handled\n",
             A32(0), g_cur_func);
     hle_exit(3);

@@ -59,7 +59,8 @@ static void ok(const char *w, int c) { if (!c) { printf("FAIL %s\n", w); fails++
     uint32_t _flag_a = 0, _flag_b = 0; uint32_t _itail_tgt = 0; \
     (void)_fpu_cmp; (void)_cf; (void)_df; (void)_flag_a; (void)_flag_b
 
-static uint32_t VA_throw;
+static uint32_t VA_throw, VA_raise;
+static int g_static_crt;                      /* throw as a C runtime in the exe does */
 static int g_dtor_ran, g_obj_dtor, g_obj_alive, g_resumed, g_after_throw, g_after_middle;
 static uint32_t g_caught, g_dtor_ebp, g_middle_ebp, g_resume_eax, g_resume_esp, g_saved_esp;
 
@@ -145,6 +146,12 @@ static void sub_thrower(void) {
     LOCALS;
     RECOMP_ENTER(THROWER);
     MEM32(OBJ) = 0x1234;
+    if (g_static_crt) {
+        PUSH32(esp, TINFO); PUSH32(esp, OBJ); PUSH32(esp, 0x19930520u);
+        eax = esp;
+        PUSH32(esp, eax); PUSH32(esp, 3); PUSH32(esp, 1); PUSH32(esp, 0xE06D7363u);
+        RECOMP_ICALL(VA_raise);
+    }
     PUSH32(esp, TINFO);
     PUSH32(esp, OBJ);
     RECOMP_ICALL(VA_throw);
@@ -168,8 +175,10 @@ static void stub(uint32_t va, uint32_t fi) {        /* mov eax, fi; jmp rel32 */
 
 int main(void) {
     win32hle_register(win32hle_kernel32);
+    win32hle_register(win32hle_kernel32_crt);
     win32hle_register(win32hle_eh32);
     VA_throw = hle_resolve("_CxxThrowException");
+    VA_raise = hle_resolve("RaiseException");
     ok("_CxxThrowException resolves", VA_throw != 0);
     ok("the EH data's page", hle_vm_reserve(D, 0x1000) == D);
     ok("an unreserved page is not readable", !hle_vm_readable(D + 0x10000, 4));
@@ -193,7 +202,8 @@ int main(void) {
     w32(UM2, (uint32_t[]){ 0xFFFFFFFFu, DTOR }, 2);
     stub(H2, FI2);
 
-    for (int round = 1; round <= 2; round++) {
+    for (int round = 1; round <= 3; round++) {
+        g_static_crt = round == 3;
         mach_enter();
         uint32_t fs_before = MEM32(FS_BASE);
         mach_leave();

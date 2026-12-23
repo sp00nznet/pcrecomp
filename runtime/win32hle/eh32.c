@@ -255,19 +255,33 @@ static void dispatch(uint32_t obj, uint32_t info, int owned) {
     }
 }
 
-/* _CxxThrowException(object, ThrowInfo), stdcall. Never returns. */
-void hle_eh_throw(void) {
-    uint32_t obj = A32(0), info = A32(1);
+/* A throw of `obj`, or with no ThrowInfo of the exception in hand. Never returns. */
+static void throw_cxx(uint32_t obj, uint32_t info) {
     if (eh_trace < 0) eh_trace = getenv("HLE_TRACE_EH") != NULL;
     if (eh_trace)
         fprintf(stderr, "[eh32] %s 0x%08X from sub_%08X%s\n", info ? "throw" : "rethrow",
                 info ? obj : t_catch ? t_catch->obj : 0, g_cur_func, !info && !t_catch ? " with no exception active" : "");
     int owned = 1;
     if (!info && t_catch) obj = t_catch->obj, info = t_catch->info, owned = t_catch->owned;   /* `throw;` */
-    g_esp += 4;                                             /* the call's return address */
     if (info) dispatch(obj, info, owned);
     hle_fatal("[eh32] an uncaught C++ exception (%s) from sub_%08X", info ? throw_type(info) : "none active",
               g_cur_func);
+}
+
+/* _CxxThrowException(object, ThrowInfo), stdcall. */
+void hle_eh_throw(void) {
+    uint32_t obj = A32(0), info = A32(1);
+    g_esp += 4;                                             /* the call's return address */
+    throw_cxx(obj, info);
+}
+
+/* RaiseException(0xE06D7363, ...): a throw by a C runtime inside the exe, with
+ * the arguments {magic, object, ThrowInfo}. Returns only if it is not one. */
+void hle_eh_raise(uint32_t n, uint32_t args) {
+    if (n < 3 || !args) return;
+    uint32_t magic = MEM32(args);
+    if (magic == EH_MAGIC_VC6 || magic == EH_MAGIC_VC7 || magic == EH_MAGIC_VC8)
+        throw_cxx(MEM32(args + 4), MEM32(args + 8));
 }
 
 const win32hle_shim win32hle_eh32[] = {
