@@ -81,7 +81,7 @@ extern RECOMP_HOSTDATA uint16_t g_fpu_cw;
 #define RECOMP_WEAK_INIT(v)
 #elif defined(_MSC_VER) && defined(RECOMP_PARTS)
 #define RECOMP_WEAK __declspec(selectany) __declspec(dllexport)
-#elif defined(_MSC_VER)
+#elif defined(_WIN32)   /* mingw too: its weak data is one copy per object file, not one in all */
 #define RECOMP_WEAK __declspec(selectany)
 #else
 #define RECOMP_WEAK __attribute__((weak))
@@ -1106,7 +1106,7 @@ static inline uint32_t sse_cmp_pred(double a, double b, int p) {
  *
  * selectany/weak: one shared instance, defined by the header itself, so no
  * project runtime has to grow a definition for it. */
-#if defined(_MSC_VER)
+#if defined(_WIN32)   /* mingw too, as RECOMP_WEAK */
 #define RECOMP_SHARED_DATA __declspec(selectany)
 #else
 #define RECOMP_SHARED_DATA __attribute__((weak))

@@ -1156,6 +1156,10 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- recomp_types.h: on mingw-w64 the data the header defines (the exact 64 bits behind `fild`, the flags
+  a function hands on) is one copy for the program. `weak` data there is one per object file, so files and guest
+  threads did not share it; win32hle's `host_selftest` failed 37 times in 40. MSVC and Linux builds are
+  unchanged. (#342)
 - win32hle: a C++ exception handler that checks the frame's `/GS` cookies first (VC8 and later) is
   recognised, as native32 and `eh32.py` do; a throw past such a frame was fatal. Reported by @ostoich
   in #290. `eh32_selftest` has the case, and passes in the 32-bit build again. (#340)
