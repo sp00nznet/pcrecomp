@@ -208,6 +208,21 @@ def frame(md, read, insns, inner=None):
             fi = funcinfo(read, _int(ops[n + 1][1]) & 0xFFFFFFFF)
             if fi is not None:
                 return continuations(md, read, fi, inner), off
+    # `mov eax, handler; call __EH_prolog` where the helper is another
+    # module's (msvcr71.dll's, say): `call [iat]`, or a call to a thunk that is
+    # `jmp [iat]`. It pushes -1, the handler and fs:[0], saves the caller's
+    # ebp over its return address and sets ebp = entry esp - 4, the record at
+    # ebp - 0Ch, as the inline prologue does. Told by the handler it is
+    # handed, a stub naming a FuncInfo. (msvcp71.dll opens over 500 functions
+    # so. One in the same image is told by its own bytes, below.)
+    if len(insns) >= 2 and insns[0].mnemonic == 'mov' and insns[0].op_str.startswith('eax, ') \
+            and insns[1].mnemonic == 'call' and _int(insns[0].op_str[5:]) is not None:
+        tgt = _int(insns[1].op_str)
+        imported = insns[1].op_str.startswith('dword ptr [0x') if tgt is None else \
+            (read(tgt, 2) or b'') == b'\xff\x25'
+        fi = funcinfo(read, _int(insns[0].op_str[5:]) & 0xFFFFFFFF) if imported else None
+        if fi is not None:
+            return continuations(md, read, fi, inner), 4
     # `push locals; mov eax, handler; call __EH_prolog3` (and its _catch/_GS
     # forms): the helper builds the same record, with ebp at the caller's
     # entry esp - 4 (where it saved the caller's ebp over `locals`).
@@ -298,6 +313,16 @@ def _selftest():
     # A /GS stub: cookie checks before the mov (Rise of Nations EE, VS2015).
     put(0x2000, bytes.fromhex('8b5424088d420c8b8a94fdffff33c8e800000000' 'b800300000' 'e900000000'))
     assert resume_points(md, read, insns) == {0x1050}, resume_points(md, read, insns)
+    # The same frame through __EH_prolog: mov eax, 0x2000; call [iat].
+    put(0x5000, bytes.fromhex('b800200000' 'ff1500600000' '83ec10'))
+    assert frame(md, read, list(md.disasm(read(0x5000, 14), 0x5000))) == ({0x1050}, 4)
+    # ...and through a thunk, jmp [iat].
+    put(0x5200, bytes.fromhex('b800200000' 'e8f6000000'))
+    put(0x5300, bytes.fromhex('ff2500600000'))
+    assert frame(md, read, list(md.disasm(read(0x5200, 10), 0x5200))) == ({0x1050}, 4)
+    # mov eax, imm; call that is not a handler: no frame.
+    put(0x5100, bytes.fromhex('b800400000' 'e8fa0e0000'))
+    assert frame(md, read, list(md.disasm(read(0x5100, 10), 0x5100))) is None
     # A plain function.
     assert resume_points(md, read, list(md.disasm(bytes.fromhex('558bec33c05dc3'), 0x4000))) is None
     # The same frame, frame-pointer omitted: the handlers' ebp is entry esp.
