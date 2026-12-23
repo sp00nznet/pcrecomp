@@ -309,6 +309,17 @@ Every row above links to a repo that is actually there. See
 including the three fixes One Must Fall: Battlegrounds forced before its
 disc would even open.
 
+### Projects by other people
+
+Built with pcrecomp, and not ours:
+
+- **[caesar4-mac](https://github.com/ostoich/caesar4-mac)** by
+  [@ostoich](https://github.com/ostoich) -- Caesar IV (2006) as a native app for
+  Macs with Apple silicon, built from your own copy of the game. The first
+  mission plays through; saving and loading work.
+
+Using it for something? Open an issue and we'll add it.
+
 ### Sibling toolboxes
 
 Same idea, different instruction set or platform. They are separate repos, not

@@ -224,3 +224,45 @@ rectangle, and Enter presses a dialog's default button, with the calls
 Hellbender's start makes; and `build_selftests.sh` on Ubuntu 24.04's pkgconf,
 which answers depth 1 with nothing. Found and proved with Hellbender on Linux,
 from the title through 22 missions.
+
+**Signed compares on MSVC 19.51** (#291): with Visual Studio 2026's 19.51 at
+`/O1` and `/O2`, a byte or word shifted up to bit 31 and cast to `int32_t` is
+taken for non-negative, so a lifted `cmp ax, 0; jl` never jumped. #127 had taken
+that cast out of the sign-flag tests; `CMP_L`, `CMP_LE`, `CMP_G` and `CMP_GE`
+still had it, and so did `cdq`. From 19.51 on the four compares flip both sign
+bits and compare unsigned, with no change for any other compiler, and `cdq` goes
+through `TEST_S`. `test_signed_cmp.py` checks every byte and word at three
+optimization levels. Traced from Star Wars: Galactic Battlegrounds, where a unit
+id of -1 got past the check for negative ids and the game crashed as a map
+loaded.
+
+### Nicholas Gower ([@nicholasgower](https://github.com/nicholasgower))
+**Computed near `ret` in lift16** (#292): hand-written 16-bit asm jumps by
+pushing an offset and running `ret`; every near `ret` was lifted as a plain
+return, so the pushed continuation was lost and the C function returned early.
+`Lifter(computed_ret=True)`, off by default, pops the IP and, unless it is the
+lifted call's sentinel, dispatches to it in the function's code segment; `ret
+imm16` drops its argument bytes first. It is the 16-bit half of lift32's option
+of the same name, with a test that compiles and runs each case. Found in
+SimEarth (1990), where one routine pushes `0x9D` and returns to it later, while
+building [Lovelock](https://github.com/nicholasgower/Lovelock).
+
+---
+
+## Issue reports and testing
+
+### didslima ([@didslima](https://github.com/didslima))
+**Bink decoder errors in Yuri's Revenge** (#289): reported, from Linux, that a
+persistent decoder error left the game's movie loop spinning and the menu deaf,
+with an injected error at three points of the menu movie and millions of
+`BinkWait` calls counted. Then ran it all again on `main`, 11 runs over three
+builds: the loop is paced there, and the one-line change we had suggested would
+have cost half the remaining frames after a single passing error, so it was left
+out. Also worked out that on FFmpeg 7.1 a corrupt file's errors come back from
+`avcodec_send_packet`, and that such a file still ends as it should.
+
+### ostoich ([@ostoich](https://github.com/ostoich))
+**Caesar IV on Apple silicon** (#290): took pcrecomp, unmodified, to a native Mac
+port of Caesar IV (2006), [caesar4-mac](https://github.com/ostoich/caesar4-mac),
+with its first mission played through and saving and loading working, and told us
+about it.
