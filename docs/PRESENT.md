@@ -150,7 +150,9 @@ A game played with the mouse needs more than keys: `pointer = left_stick` (or `r
 that stick the mouse pointer, faster the further it is pushed (`pointer_speed`, 1 by default), and
 `MOUSE1`, `MOUSE2` and `MOUSE3` are its buttons (`a = MOUSE1`). The pointer starts where the mouse
 left it and is held to the picture; a title with an absolute `mouse` gets it there, one with
-`mouse_move` gets the motion. Its own window only (`present_run`). Windows also sends the window a
+`mouse_move` gets the motion. The game's own window (`present_show`) gets them as its procedure's
+`WM_MOUSEMOVE` and button messages, in frame pixels; not one the game draws itself
+(`present_attach`). Windows also sends the window a
 mouse move where nothing moved (a window above it changed, the focus came back): those are
 ignored, or they took the pad's pointer back to where the mouse was.
 
@@ -177,8 +179,8 @@ cc -I. present_selftest.c present.c present_sdl.c $(sdl2-config --cflags --libs)
 ```
 
 The self-test checks where the picture goes, the pixel formats, the ini, the command line, the
-title bar, held keys let go, mute, `controller.ini`, `present_attach`'s window, and `present_test`'s
-five BMPs of a made-up picture: 32 checks on Windows (Direct3D and WARP), 24 with SDL's software
+title bar, held keys let go, mute, `controller.ini`, the mouse and the pad in `present_show`'s window, `present_attach`'s window, and `present_test`'s
+five BMPs of a made-up picture: 38 checks on Windows (Direct3D and WARP), 24 with SDL's software
 renderer (the pad mapper and `present_attach` are Windows only).
 
 ## Where it came from, and the fixes it collects

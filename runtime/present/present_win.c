@@ -37,11 +37,13 @@ static int s_cw, s_ch;
 static WINDOWPLACEMENT s_placed = { sizeof s_placed };   /* the window before fullscreen */
 static int s_have_placed;                                 /* ... if it was a window then */
 static int s_buttons, s_enter_taken;
+static int s_captured;              /* the game's window: we took the mouse for a held button */
 static POINT s_last;                /* captured: where the pointer was, client pixels */
 static volatile int s_closing;
 
 enum { ID_SCALE = 0x7F00, ID_VIVID = 0x7F10, ID_FULL, ID_PAD, ID_PADINI, ID_MUTE, ID_GAMEMENU };
 static POINT s_at;                  /* not captured: where the game's pointer is, frame pixels */
+static int s_pad_has;               /* the pad moved the pointer last (the game's window) */
 static double s_pad_x, s_pad_y;     /* the pad's pointer (pad.c), frame pixels, to the fraction */
 static LPARAM s_mouse_lp = -1;      /* not captured: the last WM_MOUSEMOVE's client point */
 
@@ -89,8 +91,14 @@ static void capture(int on) {
 }
 
 /* Not captured: the buttons the game holds, let go (the menu, the focus lost). */
+static void game_button(int bit, int down);
 static void release_mouse(void) {
-    if (present_title.mouse_move || !s_buttons) return;
+    if (s_attached || (!s_adopted && present_title.mouse_move) || !s_buttons) return;
+    if (s_adopted) {
+        for (int b = 1; b <= 4; b <<= 1) game_button(b, 0);
+        if (s_captured) s_captured = 0, ReleaseCapture();
+        return;
+    }
     s_buttons = 0;
     ReleaseCapture();
     if (present_title.mouse) present_title.mouse(s_at.x, s_at.y, 0);
@@ -382,19 +390,33 @@ static void key(LPARAM lp, int down) {
     present_key(((lp >> 16) & 0xFF) | ((lp & (1 << 24)) ? 0xE000 : 0), down);
 }
 
+/* The game's window: the mouse as it was handed on last, to its procedure. */
+static LRESULT game_mouse(UINT m) {
+    WPARAM mk = (s_buttons & 1 ? MK_LBUTTON : 0) | (s_buttons & 2 ? MK_RBUTTON : 0) | (s_buttons & 4 ? MK_MBUTTON : 0);
+    return CallWindowProcA(s_game_proc, s_wnd, m, mk, MAKELPARAM(s_at.x, s_at.y));
+}
+static void game_button(int bit, int down) {
+    if (!(s_buttons & bit) == !down) return;
+    s_buttons ^= bit;
+    game_mouse(bit == 1 ? down ? WM_LBUTTONDOWN : WM_LBUTTONUP : bit == 2 ? down ? WM_RBUTTONDOWN : WM_RBUTTONUP
+             : down ? WM_MBUTTONDOWN : WM_MBUTTONUP);
+}
+
 /* The pad as the mouse (pad.c's mapper): a move, in 1/1000 pixel of a
  * 320-wide picture, or a button (bit, down). The pointer starts where the
  * mouse left it. */
 static void pad_mouse(double dx, double dy, int bit, int down) {
     double k = s_frame.w / 320.0 / 1000;
-    if (bit) s_buttons = down ? s_buttons | bit : s_buttons & ~bit;
-    if (present_title.mouse_move) { present_title.mouse_move(dx * k, dy * k, s_buttons); return; }
-    if (!present_title.mouse) return;
+    if (s_adopted ? s_attached || !s_frame.w : !present_title.mouse && !present_title.mouse_move) return;
+    if (bit && !s_adopted) s_buttons = down ? s_buttons | bit : s_buttons & ~bit;
+    if (!s_adopted && present_title.mouse_move) { present_title.mouse_move(dx * k, dy * k, s_buttons); return; }
     if ((int)s_pad_x != s_at.x || (int)s_pad_y != s_at.y) { s_pad_x = s_at.x; s_pad_y = s_at.y; }
     s_pad_x += dx * k; s_pad_y += dy * k;
     s_pad_x = s_pad_x < 0 ? 0 : s_pad_x > s_frame.w - 1 ? s_frame.w - 1 : s_pad_x;
     s_pad_y = s_pad_y < 0 ? 0 : s_pad_y > s_frame.h - 1 ? s_frame.h - 1 : s_pad_y;
     s_at.x = (LONG)s_pad_x; s_at.y = (LONG)s_pad_y;
+    s_pad_has = 1;
+    if (s_adopted) { if (bit) game_button(bit, down); else game_mouse(WM_MOUSEMOVE); return; }
     present_title.mouse(s_at.x, s_at.y, s_buttons);
 }
 
@@ -522,6 +544,31 @@ void present_close(void) {
 
 /* ---- the game's window -------------------------------------------------- */
 
+/* A mouse message of the game's window, before it is handed on: where it is in
+ * frame pixels, a button held keeps the mouse (a drag that leaves the window
+ * still ends), a press on the bars is not the game's. 1 to drop it. */
+static int adopted_mouse(HWND h, UINT m, LPARAM* lp) {
+    int bit = m >= WM_LBUTTONDOWN && m <= WM_LBUTTONDBLCLK ? 1 : m >= WM_RBUTTONDOWN && m <= WM_RBUTTONDBLCLK ? 2
+            : m >= WM_MBUTTONDOWN && m <= WM_MBUTTONDBLCLK ? 4 : 0;
+    int up = m == WM_LBUTTONUP || m == WM_RBUTTONUP || m == WM_MBUTTONUP;
+    if (m == WM_MOUSEMOVE) {
+        int same = *lp == s_mouse_lp;
+        s_mouse_lp = *lp;
+        if (same && s_pad_has) return 1;   /* nothing moved: the pointer stays where the pad has it */
+        s_pad_has = 0;
+    }
+    if (bit && on_bars(*lp) && !(s_buttons & (up ? bit : 7))) return 1;
+    if (bit && !up) {
+        if (!s_buttons && GetCapture() != h) SetCapture(h), s_captured = 1;
+        s_buttons |= bit;
+    } else if (bit) {
+        s_buttons &= ~bit;
+    }
+    s_at = to_frame(GET_X_LPARAM(*lp), GET_Y_LPARAM(*lp));
+    *lp = MAKELPARAM(s_at.x, s_at.y);
+    return 0;
+}
+
 /* Ahead of the game's own procedure: our keys, the menu's right-click, and
  * its mouse in frame pixels. */
 static LRESULT CALLBACK adopted_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
@@ -541,13 +588,21 @@ static LRESULT CALLBACK adopted_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_EXITSIZEMOVE:
         remember_place();
         break;
+    case PRESENT_WM_PAD_POINTER: pad_mouse((int)wp, (int)lp, 0, 0); return 0;
+    case PRESENT_WM_PAD_BUTTON: pad_mouse(0, 0, (int)wp, (int)lp); return 0;
+    case WM_ACTIVATE:   /* Alt+Tab in a drag: the button's release goes elsewhere */
+        if (LOWORD(wp) == WA_INACTIVE) release_mouse();
+        break;
     case WM_SIZE:
         if (s_attached) s_cw = LOWORD(lp), s_ch = HIWORD(lp);   /* present_client's */
         break;
     }
     if (!s_attached && m >= WM_MOUSEFIRST && m <= WM_XBUTTONDBLCLK && m != WM_MOUSEWHEEL) {
-        POINT p = to_frame(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-        lp = MAKELPARAM(p.x, p.y);
+        if (adopted_mouse(h, m, &lp)) return 0;
+        LRESULT r = CallWindowProcA(s_game_proc, h, m, wp, lp);
+        /* after the game has its button's release: losing the capture first cancels a drag */
+        if (!s_buttons && s_captured) s_captured = 0, ReleaseCapture();
+        return r;
     }
     return CallWindowProcA(s_game_proc, h, m, wp, lp);
 }
