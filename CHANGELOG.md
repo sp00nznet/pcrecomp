@@ -13,6 +13,7 @@ versions follow [SemVer](https://semver.org/).
   `ret imm16` pops its argument bytes too. Opt-in, default off (output
   unchanged). `tools/lift/test_lift16_computed_ret.py`. Found in SimEarth's
   hand-written asm, which had a project-side post-pass for it.
+  (#292, by [@nicholasgower](https://github.com/nicholasgower))
 - win32hle dsound: `hle_audio_tap`, the mix as it goes out (16-bit stereo at the device's rate),
   whatever the driver: a test can hear what a headless run played. (#281, by [@cpressland](https://github.com/cpressland))
 - win32hle gdi: 24-bit DCs (a 24bpp DIB section) take `SetPixel`, `GetPixel` and `TextOutA`, three
@@ -1113,7 +1114,7 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
   negative value: `cmp ax, 0; jl` never jumped. From 19.51 on they flip both sign bits and compare
   unsigned; other compilers keep the casts. `cdq` takes the sign through `TEST_S`, which already
   avoided this. Star Wars: Galactic Battlegrounds read entry -1 of a list and crashed as a map loaded.
-  `test_signed_cmp.py`.
+  `test_signed_cmp.py`. (#291, by [@CodaLilitari](https://github.com/CodaLilitari))
 - disasm32: the data scan skips the PE's own tables (the resource directory, the base relocations, the
   imports' descriptors, lookup and address tables and names), which hold RVAs that read as code
   addresses in a large image; and where the image keeps relocations, and they name at least 80% of
