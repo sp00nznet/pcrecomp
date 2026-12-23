@@ -30,6 +30,14 @@ const recomp_dispatch_entry_t recomp_dispatch_table[2] = {
 const uint32_t recomp_dispatch_count = 2;
 recomp_func_t recomp_lookup_manual(uint32_t va) { (void)va; return NULL; }
 
+/* A thread that makes native calls in a row, with work (0.1-0.5 ms) between. */
+static volatile LONG busy_stop, busy_in;
+static DWORD WINAPI busy_thread(LPVOID u) {
+    (void)u;
+    while (!busy_stop) { mach_enter(); busy_in++; for (volatile int i = 0; i < 200000; i++) { } mach_leave(); }
+    return 0;
+}
+
 static int __stdcall add3(int a, int b, int c) { return a + b * 10 + c * 100; }
 static int __cdecl sub2(int a, int b) { return a - b; }
 static int __fastcall this_plus(int self, int unused, int x) { (void)unused; return self + x; }
@@ -301,6 +309,30 @@ int main(void) {
         }
         recomp_eh_pop(&f);
         g_fs_base = fs, g_esp = esp;
+    }
+
+    /* The machine lock takes turns: a thread making native calls in a row does
+     * not keep another waiting. */
+    {
+        int held = mach_release();
+        HANDLE t = CreateThread(NULL, 0, busy_thread, NULL, 0, NULL);
+        LARGE_INTEGER f, t0, t1;
+        LONGLONG all = 0;
+        while (busy_in < 10) Sleep(1);
+        QueryPerformanceFrequency(&f);
+        for (int i = 0; i < 200; i++) {
+            QueryPerformanceCounter(&t0);
+            mach_enter();
+            QueryPerformanceCounter(&t1);
+            mach_leave();
+            all += t1.QuadPart - t0.QuadPart;
+            Sleep(1);
+        }
+        busy_stop = 1;
+        WaitForSingleObject(t, INFINITE);
+        printf("mean wait for the machine lock: %.2f ms\n", all * 5.0 / f.QuadPart);
+        CHECK(all * 5 / f.QuadPart < 3);
+        mach_reacquire(held);
     }
 
     /* An MSVC exception frame's landing pad (RECOMP_EH_FRAME): a guest

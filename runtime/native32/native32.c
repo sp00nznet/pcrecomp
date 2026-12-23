@@ -198,6 +198,48 @@ static void WINAPI tslot_free(void* v) {
     InterlockedExchange(&g_tid[k], 0);
 }
 
+/* Turns. A critical section is not fair: a thread that makes native calls in a
+ * row takes the lock back long before the one it woke is running, for seconds
+ * at a time (LucasArts' Smush player polls its movie clock that way, and its
+ * timer and sound threads stopped behind it). So a thread that has had the
+ * machine for MACH_TURN_US while another waits stands back at its next native
+ * call until that one has had it, 2 ms at most. */
+#define MACH_TURN_US 200
+static volatile LONG g_mach_waiting;           /* threads stopped at the lock */
+static volatile DWORD g_mach_last;             /* who had it last ... */
+static LONGLONG g_mach_since, g_mach_turn;     /* ... and since when; a turn, in the same ticks */
+static __declspec(thread) int t_over;          /* this thread's turn is over */
+
+static void mach_lock(void) {
+    DWORD me = GetCurrentThreadId();
+    /* Held already further out (a call inside a window procedure): standing back would let nobody in. */
+    if (t_over && g_mach.OwningThread != (HANDLE)(uintptr_t)me) {
+        LARGE_INTEGER t0, t;
+        t_over = 0;
+        QueryPerformanceCounter(&t0);
+        while (g_mach_waiting && g_mach_last == me) {
+            SwitchToThread();
+            QueryPerformanceCounter(&t);
+            if (t.QuadPart - t0.QuadPart > g_mach_turn * (2000 / MACH_TURN_US)) break;
+        }
+    }
+    if (!TryEnterCriticalSection(&g_mach)) {
+        InterlockedIncrement(&g_mach_waiting);
+        EnterCriticalSection(&g_mach);
+        InterlockedDecrement(&g_mach_waiting);
+    }
+}
+
+/* The lock is taken from outside (not by a thread that has it already). */
+static void mach_count_turn(void) {
+    DWORD me = GetCurrentThreadId();
+    if (g_mach_last == me && !g_mach_waiting) return;
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    if (g_mach_last != me) g_mach_last = me, g_mach_since = t.QuadPart;
+    else if (t.QuadPart - g_mach_since > g_mach_turn) t_over = 1;
+}
+
 extern void (*native32_on_enter)(void);
 void mach_enter(void) {
     if (!t_slot) {
@@ -209,7 +251,7 @@ void mach_enter(void) {
         InterlockedExchange(&g_tstate[k], T_WAITING);
         if (InterlockedCompareExchange(&g_tdoom[k], 0, 0)) tslot_exit(k, 0);
     }
-    EnterCriticalSection(&g_mach);
+    mach_lock();
     if (k >= 0) {
         InterlockedExchange(&g_tstate[k], T_NATIVE);   /* not waiting; the lock says it runs */
         if (g_tdoom[k]) tslot_exit(k, 1);
@@ -251,7 +293,7 @@ void mach_enter(void) {
         m->r.mxcsr = 0x1F80;              /* exceptions masked, round to nearest */
         TlsSetValue(g_mach_tls, m);
     }
-    if (m->depth++ == 0) { regs_load(&m->r); if (native32_on_enter) native32_on_enter(); }
+    if (m->depth++ == 0) { mach_count_turn(); regs_load(&m->r); if (native32_on_enter) native32_on_enter(); }
 }
 
 void (*native32_on_enter)(void);
@@ -288,7 +330,8 @@ DWORD native32_wait(HANDLE h, DWORD ms) {
     regs_save(&r);
     for (int i = 0; i < depth; i++) LeaveCriticalSection(&g_mach);
     DWORD rc = WaitForSingleObject(h, ms);
-    for (int i = 0; i < depth; i++) EnterCriticalSection(&g_mach);
+    for (int i = 0; i < depth; i++) i ? EnterCriticalSection(&g_mach) : mach_lock();
+    if (depth) mach_count_turn();
     regs_load(&r);
     g_flag_k = fk; g_flag_a = fa; g_flag_b = fb; g_flag_cf = fc;
     return rc;
@@ -299,9 +342,9 @@ DWORD native32_wait(HANDLE h, DWORD ms) {
  * still held further out, and the loop simply runs on. */
 static void native32_yield(void) {
     mstate* m = (mstate*)TlsGetValue(g_mach_tls);
-    if (!m || m->depth != 1) return;
+    if (!m || m->depth != 1 || !g_mach_waiting) return;
+    t_over = 1;
     mach_leave();
-    SwitchToThread();
     mach_enter();
 }
 
@@ -2259,6 +2302,9 @@ void native32_init(void) {
      * the page executable and running the shipping machine code. */
     SetProcessDEPPolicy(PROCESS_DEP_ENABLE);
     InitializeCriticalSection(&g_mach);
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    g_mach_turn = f.QuadPart * MACH_TURN_US / 1000000;
     recomp_yield_hook = native32_yield;
     g_mach_tls = TlsAlloc();
     g_tslot_fls = FlsAlloc(tslot_free);

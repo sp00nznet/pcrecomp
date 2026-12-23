@@ -1125,6 +1125,9 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- native32: the machine lock takes turns. A thread that makes native calls in a row used to keep it from
+  every other guest thread for seconds (Episode I Racer's movie player polls its clock, and the timer
+  and sound threads it was waiting for never ran); after 0.2 ms it stands back for a waiting one. (#306)
 - recomp32: `RECOMP_ITAIL` counts as a back-edge, so a loop the catalog cut into several entries, which
   goes round by tail calls alone, still lets the host in. Jagged Alliance's main menu is one: it got no
   timer, keyboard or mouse. `flags_selftest.c`. `dos32_vga_dump` (a host's `vga` command) also says
