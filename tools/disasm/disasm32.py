@@ -240,6 +240,25 @@ class Function:
         return sum(len(b.instructions) for b in self.blocks.values())
 
 
+# `cmp r32, imm32; ja default` ahead of a jump table's `jmp`
+_TABLE_BOUND = re.compile(rb"(?:\x3D|\x81[\xF8-\xFF])(.{4})(?:\x77.|\x0F\x87.{4})", re.S)
+
+
+def table_limit(read, at):
+    """How many entries to read of the table the `jmp` at `at` uses: 256, or
+    more if the bounds check before it says so (D3DX has a switch of 297 cases,
+    KotOR one of 728). Never without one: where a linker puts all tables in
+    a row, a table reads on into the next."""
+    before = read(at - 32, 32) or b''
+    last = None
+    for last in _TABLE_BOUND.finditer(before):
+        pass
+    # An index first read from a byte table (movzx, or mov r8) has 256 at most.
+    if last is None or b'\x0F\xB6' in before[last.end():] or b'\x8A' in before[last.end():]:
+        return 256
+    return max(256, min(int.from_bytes(last.group(1), 'little') + 1, 0x10000))
+
+
 def table_entries(read, table, is_code, limit=256):
     """The code addresses in a jump table at `table`, read with read(va, n).
 
@@ -552,7 +571,7 @@ class Disassembler:
                           else list(insn.operands)) if insn.operands else [],
             )
 
-    def jump_table_targets(self, insn, limit: int = 256) -> list:
+    def jump_table_targets(self, insn) -> list:
         """Entries of the jump table an indirect `jmp` dispatches through.
 
         MSVC puts the table in .text beside the function. Nothing names the arms
@@ -566,7 +585,7 @@ class Disassembler:
         if op.type != X86_OP_MEM or op.mem.scale != 4 or not op.mem.index:
             return []
         return table_entries(self.read_bytes, op.mem.disp & 0xFFFFFFFF,
-                             self.is_code_address, limit)
+                             self.is_code_address, table_limit(self.read_bytes, insn.address))
 
     def disassemble_function(self, start_va: int, iat_map: dict = None) -> Optional[Function]:
         """
@@ -1609,7 +1628,8 @@ def drop_mid_instruction_entries(read_va, functions, code_start, code_end,
                         sw = _TABLE_JMP.search(op) if m == "jmp" and t is None else None
                         if sw:
                             for arm in table_entries(read_va, table_va(sw),
-                                                     lambda v: code_start <= v < code_end):
+                                                     lambda v: code_start <= v < code_end,
+                                                     table_limit(read_va, ins.address)):
                                 if addr <= arm < code_end and arm - addr < REACH \
                                    and arm not in seen:
                                     pending.append(arm)
@@ -1766,7 +1786,8 @@ def close_dispatch_targets(read_va, functions, code_start, code_end,
                     # A switch arm past a clamp is a dispatch too (MFC's
                     # 0x004A4B70, cut by chunks it calls, lost 0x004A5025).
                     for t in table_entries(read_va, table_va(sw),
-                                           lambda v: code_start <= v < code_end):
+                                           lambda v: code_start <= v < code_end,
+                                           table_limit(read_va, ins.address)):
                         if not (addr <= t < end or t in functions or (inside and inside(t))):
                             wanted.add(t)
                 for op in ins.operands:
@@ -1902,6 +1923,17 @@ def demo():
     on disk. Every assertion below is a decision the probe has to get right for
     the data-pointer scan to stop inventing functions.
     """
+    # A switch of 297 cases, then the next function's table: its bound, not 256.
+    for head, want in (("3d28010000 0f8700010000", 297),                      # cmp eax, 0x128; ja
+                       ("81f928010000 7710 0fb688003000 00", 256),            # the cases of a byte table
+                       ("83f810 7710", 256)):                                 # cmp eax, 0x10; ja
+        code = bytes.fromhex(head.replace(" ", ""))
+        mem = b"\x90" * (64 - len(code)) + code + b"\xff\x24\x85" + struct.pack("<I", 0x401100)
+        mem = mem.ljust(0x100, b"\xcc") + struct.pack("<I", 0x401000) * 400
+        read = lambda va, n: mem[va - 0x401000:va - 0x401000 + n] if va >= 0x401000 else None  # noqa: E731
+        got = table_entries(read, 0x401100, lambda v: 0x401000 <= v < 0x402000, table_limit(read, 0x401040))
+        assert len(got) == want, (head, len(got))
+
     class _Sec:
         def __init__(self, name, va, raw_off, raw_size, is_code):
             self.name, self.virtual_address = name, va

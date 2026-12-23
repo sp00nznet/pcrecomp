@@ -53,7 +53,7 @@ from eh32 import frame as eh_frame
 from pe_analyze import analyze_pe, build_iat_map
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'disasm'))
-from disasm32 import _TABLE_JMP, table_entries, table_va   # noqa: E402  the arms recursive descent follows
+from disasm32 import _TABLE_JMP, table_entries, table_limit, table_va   # noqa: E402  the arms recursive descent follows
 
 
 def write_part_table(out, entries):
@@ -151,7 +151,8 @@ def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=
                 m = _TABLE_JMP.search(i.op_str)
                 if not m:
                     return None
-                arms = table_entries(read, table_va(m), lambda v: cs <= v < ce)
+                arms = table_entries(read, table_va(m), lambda v: cs <= v < ce,
+                                     table_limit(read, i.address))
                 if not arms:
                     return None
                 out |= set(arms)
