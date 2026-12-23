@@ -908,13 +908,19 @@ static int fh[NFILES];        /* host fd, -1 = closed; 0-4 are the DOS std handl
 static char cwd[260];
 static uint32_t dta = 0x180;  /* default DTA: PSP:80h */
 
+#define CD_DRIVE 3                /* D:, MSCDEX's one drive */
+/* A path on the CD drive, when the host gave the disc a folder of its own (cfg.cd). */
+static int on_cd(const char* dos) { return C->cd && (dos[0] | 0x20) == 'a' + CD_DRIVE && dos[1] == ':'; }
+
 static void host_path(const char* dos, char* out, size_t n) {
     char tmp[512];
     const char* p = dos;
+    int cd = on_cd(dos);
     if (p[0] && p[1] == ':') p += 2;
     if (*p == '\\' || *p == '/') snprintf(tmp, sizeof tmp, "%s", p);
+    else if (cd) snprintf(tmp, sizeof tmp, "\\%s", p);   /* the disc's current directory stays its root */
     else snprintf(tmp, sizeof tmp, "%s\\%s", cwd, p);
-    snprintf(out, n, "%s%s", C->root, tmp);
+    snprintf(out, n, "%s%s", cd ? C->cd : C->root, tmp);
 #ifdef _WIN32
     for (char* q = out; *q; q++) if (*q == '/') *q = '\\';
 #else
@@ -1029,6 +1035,7 @@ static void int21(regs_t* r) {
     case 0x33: SET8L(r->edx, 0); break;
     case 0x36: SET16(r->eax, 64); SET16(r->ebx, 0x7FFF); SET16(r->ecx, 512); SET16(r->edx, 0xFFFF); break;
     case 0x3B: guest_str(dsdx(r), name, sizeof name);
+        if (on_cd(name)) { OK(r); break; }   /* D:'s own current directory: always its root */
         if (name[0] && name[1] == ':') memmove(name, name + 2, strlen(name + 2) + 1);
         if (name[0] == '\\' || name[0] == '/') snprintf(cwd, sizeof cwd, "%s", name);
         else { size_t l = strlen(cwd); snprintf(cwd + l, sizeof cwd - l, "\\%s", name); }
@@ -1041,7 +1048,8 @@ static void int21(regs_t* r) {
         int fl = AH(r) == 0x3D ? ((AL(r) & 3) == 0 ? _O_RDONLY : (AL(r) & 3) == 1 ? _O_WRONLY : _O_RDWR)
                               : (_O_RDWR | _O_CREAT | (AH(r) == 0x5B ? _O_EXCL : _O_TRUNC));
         int fd = -1;
-        if (C->overlay && fl == _O_RDONLY) {   /* a mod's copy of the file wins, for reading */
+        if (on_cd(name) && fl != _O_RDONLY) { FAIL(r, 5); break; }   /* a disc is read-only */
+        if (C->overlay && fl == _O_RDONLY && !on_cd(name)) {   /* a mod's copy of the file wins, for reading */
             char opath[600];
             snprintf(opath, sizeof opath, "%s%s", C->overlay, path + strlen(C->root));
 #ifndef _WIN32
@@ -1076,7 +1084,7 @@ static void int21(regs_t* r) {
         if (put < 0) { FAIL(r, 5); break; }
         r->eax = r->rm ? (r->eax & 0xFFFF0000u) | (uint16_t)put : (uint32_t)put; OK(r); break; }
     case 0x41: guest_str(dsdx(r), name, sizeof name); host_path(name, path, sizeof path);
-        if (_unlink(path)) FAIL(r, 2); else OK(r); break;
+        if (on_cd(name) || _unlink(path)) FAIL(r, 2); else OK(r); break;
     case 0x42: { int h = BX(r);
         if (h >= NFILES || fh[h] < 0) { FAIL(r, 6); break; }
         /* The DOS devices (con, aux, prn) seek nowhere. Host fds 3 and 4 are
@@ -1150,7 +1158,7 @@ static void int21(regs_t* r) {
     case 0x56: { char n2[260], p2[600];
         guest_str(dsdx(r), name, sizeof name); host_path(name, path, sizeof path);
         guest_str(es_ptr(r, r->rm ? (uint16_t)r->edi : r->edi), n2, sizeof n2); host_path(n2, p2, sizeof p2);
-        if (rename(path, p2)) FAIL(r, 5); else OK(r); break; }
+        if (on_cd(name) || on_cd(n2) || rename(path, p2)) FAIL(r, 5); else OK(r); break; }
     case 0x57: { int h = BX(r);
         if (h >= NFILES || fh[h] < 0) { FAIL(r, 6); break; }
         if (AL(r) == 0) { SET16(r->ecx, 0); SET16(r->edx, (14 << 9) | (1 << 5) | 1); }
@@ -1384,12 +1392,11 @@ static void int31(regs_t* r) {
     }
 }
 
-/* MSCDEX: one CD drive, D:, whose files are the game folder like every drive (host_path drops the
- * letter). Enough for a game that checks its CD is in before it runs (Warcraft II), and for its CD
+/* MSCDEX: one CD drive, D:, whose files are cfg.cd's, or without one the game folder's like every
+ * drive's (host_path drops the letter). Enough for a game that checks its CD is in before it runs (Warcraft II), and for its CD
  * audio: the host gives the tracks (dos32_cd_tracks) and plays what is asked (dos32_cd_play). The
  * playing position is kept by the guest clock, at 75 sectors a second. Other requests are answered
  * "done" and reported once. */
-#define CD_DRIVE 3
 void (*dos32_cd_play)(int track, uint32_t offset, uint32_t count);
 static uint32_t cd_start[101];   /* each track's first sector; [cd_n + 1] is the lead-out */
 static int cd_n = 1;

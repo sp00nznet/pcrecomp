@@ -6,6 +6,9 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- dos32: `cfg.cd`, a host folder that is the CD drive (D:), read-only and beside the game's own folder,
+  for a game that reads its data from the disc and its saves from the hard disk. Without it every drive
+  is the game's folder, as before. (Jagged Alliance) (#296)
 - `lift16`: `Lifter(computed_ret=True)`: a near `ret` whose popped IP is not the
   lifted call's `0xFFFF` sentinel (or the `0` some hand-written call sites push)
   is a computed jump (`push continuation; ...; ret`), dispatched in the
