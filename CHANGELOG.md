@@ -6,6 +6,9 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- lift32: `fnstenv`, `fstenv` and `fldenv`, as far as they are modelled: the control word and the
+  condition bits C0-C3. MSVC's fprem helpers (its FDIV-bug workaround) store the environment, edit those
+  bits and load it back; the instructions were left out. Found in Road Rash. `difftest.py`. (#312)
 - present: the pad for games that read DirectInput. `controller.ini` takes `JOY1` to `JOY16`, handed to the
   title with the sticks and triggers by `present_pad_joystick`; `present_pad_sendinput` sends the mapped
   keys with SendInput, as DirectInput never sees a posted one. (#311)
