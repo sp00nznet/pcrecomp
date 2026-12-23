@@ -1,0 +1,57 @@
+/*
+ * reg32_selftest.c - the private registry's REG_SZ lengths, with no game.
+ *
+ *   clang-cl reg32_selftest.c advapi32.lib && reg32_selftest
+ *
+ * Writes reg32_selftest.reg in the current folder; the real registry is not touched.
+ */
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#include <windows.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+void native32_redirect(const char* name, void* fn) { (void)name; (void)fn; }
+#include "reg32.c"
+
+static int fails;
+#define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
+
+static HKEY key;
+static int stored(DWORD type, const char* data, DWORD size, const char* want, DWORD want_size) {
+    char got[64];
+    DWORD n = sizeof got, t = 0;
+    reg_SetValueExA(key, "v", 0, type, (const BYTE*)data, size);
+    return reg_QueryValueExA(key, "v", NULL, &t, (LPBYTE)got, &n) == 0 && t == type && n == want_size && !memcmp(got, want, n);
+}
+
+int main(void) {
+    const char* file = "reg32_selftest.reg";
+    FILE* f = fopen(file, "w");
+    if (!f) return 1;
+    fprintf(f, "REGEDIT4\n\n[HKEY_CURRENT_USER\\Software\\pcrecomp selftest]\n");
+    fclose(f);
+    CHECK(native32_registry(file) == 1);
+    CHECK(reg_OpenKeyA(HKEY_CURRENT_USER, "Software\\pcrecomp selftest", &key) == 0);
+
+    CHECK(stored(REG_SZ, "C:\\TILT", 8, "C:\\TILT", 8));      /* the right size */
+    CHECK(stored(REG_SZ, "C:\\TILT", 7, "C:\\TILT", 8));      /* lstrlen(s) */
+    CHECK(stored(REG_SZ, "C:\\TILT", 6, "C:\\TILT", 8));      /* lstrlen(s + 1) */
+    CHECK(stored(REG_SZ, "C:\\TILT", 3, "C:\\", 3));          /* cut on purpose */
+    CHECK(stored(REG_SZ, "ab\0cd", 6, "ab\0cd", 6));           /* an end inside the size: left alone */
+    CHECK(stored(REG_BINARY, "C:\\TILT", 6, "C:\\TIL", 6));    /* not a string */
+    CHECK(stored(REG_EXPAND_SZ, "C:\\TILT", 6, "C:\\TIL", 6));
+
+    /* No end at all, and the page after it not there: stored as given, not read past. */
+    char* p = VirtualAlloc(NULL, 8192, MEM_RESERVE, PAGE_NOACCESS);
+    VirtualAlloc(p, 4096, MEM_COMMIT, PAGE_READWRITE);
+    memcpy(p + 4092, "abcd", 4);
+    CHECK(stored(REG_SZ, p + 4092, 4, "abcd", 4));
+    CHECK(stored(REG_SZ, p + 4092, 3, "abc", 3));
+
+    remove(file);
+    printf("reg32 selftest: %s\n", fails ? "FAILED" : "ok");
+    return fails != 0;
+}

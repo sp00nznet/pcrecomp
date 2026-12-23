@@ -1125,6 +1125,9 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- native32: in the private registry a REG_SZ whose size stops one or two bytes short of its end is stored
+  whole, as on Windows 95. Full Tilt! passes `lstrlen(s + 1)`, and its launcher's path lost two letters.
+  `reg32_selftest.c`. (#308)
 - dos32: bit 0 of port 64h is set with each key byte and cleared when port 60h is read, by the program's
   int 9 or the BIOS's. It followed the host's own queue, empty by the time int 9 runs, so a handler that
   checks it first took no key (Jagged Alliance). FFh to port 60h, a keyboard reset, is answered FAh AAh.

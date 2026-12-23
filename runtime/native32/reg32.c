@@ -265,6 +265,13 @@ static LONG WINAPI reg_QueryValueExA(HKEY h, LPCSTR name, LPDWORD res, LPDWORD t
 
 static LONG WINAPI reg_SetValueExA(HKEY h, LPCSTR name, DWORD res, DWORD type, const BYTE* data, DWORD size) {
     if (!reg_mine(h)) return RegSetValueExA(h, name, res, type, data, size);
+    /* Windows 95 measures a REG_SZ itself, whatever the size says: Full Tilt! passes
+     * lstrlen(s + 1), two short, and lost the end of its paths. So an end one or two
+     * bytes past the size counts; no further, or a length meant to cut the string
+     * would not, and one without an end would be read past its buffer. */
+    if (type == REG_SZ && data && !memchr(data, 0, size))
+        for (DWORD n = 1; n <= 2 && !IsBadReadPtr(data + size, n); n++)
+            if (!data[size + n - 1]) { size += n; break; }
     EnterCriticalSection(&g_reg_lock);
     reg_put(reg_value((int)((uint32_t)(uintptr_t)h - REG_HANDLE0), name, 1), type, data, size);
     reg_save();
