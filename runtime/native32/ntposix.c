@@ -236,6 +236,23 @@ void recomp_eh_resume(recomp_ehframe_t* f, uint32_t resume) {
     g_cur_func = f->func;
     longjmp(f->jb, 1);
 }
+/* A statically linked CRT's longjmp(jmp_buf, value), as eh32.c has it. */
+void recomp_eh_longjmp(void) {
+    uint32_t jb = MEM32(g_esp + 4), val = MEM32(g_esp + 8), esp = MEM32(jb + 16) + 4;
+    recomp_ehframe_t* f = recomp_eh_owner(esp);
+    const uint32_t* r = f ? f->resume_at : NULL;
+    while (r && *r && *r != MEM32(jb + 20)) r++;
+    if (!r || !*r) {
+        fprintf(stderr, "[longjmp] buffer 0x%08X (esp 0x%08X): no lifted frame resumes at 0x%08X\n",
+                jb, esp, MEM32(jb + 20));
+        exit(3);
+    }
+    g_ebp = MEM32(jb), g_ebx = MEM32(jb + 4), g_edi = MEM32(jb + 8), g_esi = MEM32(jb + 12);
+    MEM32(g_fs_base) = MEM32(jb + 24);
+    g_esp = esp;
+    g_eax = val ? val : 1;
+    recomp_eh_resume(f, *r);
+}
 static int eh_jump(uint32_t va) {
     for (recomp_ehframe_t* f = t_frames; f; f = f->prev) {
         if (!f->resume_at || f->entry_esp != g_ebp + f->off) continue;

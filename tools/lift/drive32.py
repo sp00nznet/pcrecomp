@@ -29,7 +29,10 @@ It does what the per-project drivers had grown, in one place:
     rounds, until no target is new.
   - a call to msvcrt's setjmp (`_setjmp3`, `_setjmp`) puts the instruction
     after it in the body's resume list, so the guest's longjmp can continue
-    there (native32 eh32.c; Unreal Tournament 2004's qhull, in Karma).
+    there (native32 eh32.c; Unreal Tournament 2004's qhull, in Karma). A
+    statically linked CRT's pair is known by its code (crt_sjlj): setjmp's
+    call sites get the same pad, and longjmp's body is the runtime's
+    recomp_eh_longjmp (LucasArts' Smush player, in Episode I Racer).
 
 Returns (stats dict, sorted entry VAs). The caller writes the dispatch table
 over all of its modules (one image or several, rebased: tools/pe/rebase.py).
@@ -65,6 +68,27 @@ def write_part_table(out, entries):
                 + '    { 0, 0 }\n};\n'
                 '__declspec(dllexport) const recomp_dispatch_entry_t *recomp_part_dispatch(uint32_t *n)'
                 ' { *n = %d; return part; }\n' % len(entries))
+
+
+# The CRT's _setjmp3 (it fills the jmp_buf from its caller's registers and
+# return address) and longjmp (it loads the jmp_buf and its SEH registration).
+_SETJMP = re.compile(re.escape(bytes.fromhex('8b542404892a895a04897a0889720c8962108b0424894214')))
+_LONGJMP = re.compile(re.escape(bytes.fromhex('8b5c24048b2b8b7318643b3500000000')))
+
+
+def crt_sjlj(code, base):
+    """(setjmp VAs, longjmp VAs) of a CRT linked into the image."""
+    return tuple({base + m.start() for m in p.finditer(code)} for p in (_SETJMP, _LONGJMP))
+
+
+def mark_setjmps(body, setjmps):
+    """The lift pushes no real return addresses, so the buffer's (+20) is
+    written after each call to the image's setjmp, its argument still at esp."""
+    def at(m):
+        if int(m[2], 16) not in setjmps:
+            return m[0]
+        return '%s MEM32(MEM32(esp) + 20) = 0x%08Xu;%s' % (m[1], int(m[4], 16) + 5, m[3])
+    return re.sub(r'(RECOMP_CALL\w*\(sub_([0-9A-F]{8})\b[^;\n]*;)( /\* 0x([0-9A-F]{8}): call )', at, body)
 
 
 def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=True):
@@ -133,12 +157,15 @@ def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=
                 out |= set(arms)
         return out
 
+    local_sj, local_lj = crt_sjlj(code, cs)
     setjmps = {va for va, (_, n) in iat.items() if n in ('_setjmp3', '_setjmp', 'setjmp')}
 
     def setjmp_call(i):
         """`call [IAT]`, or `call thunk` where the thunk is `jmp [IAT]` (MSVC 7.1)."""
         op = i.operands[0] if i.operands else None
         if op is not None and op.type == X86_OP_IMM:
+            if op.imm & 0xFFFFFFFF in local_sj:
+                return True
             t = read(op.imm & 0xFFFFFFFF, 6) or b''
             return t[:2] == bytes((0xFF, 0x25)) and int.from_bytes(t[2:], 'little') in setjmps
         return (op is not None and op.type == X86_OP_MEM and not op.mem.base and not op.mem.index
@@ -157,6 +184,10 @@ def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=
         name = 'sub_%08X' % addr
         end, clean, reached, _ = w
         st['no_terminator'] += not clean
+        if addr in local_lj:
+            bodies[addr] = 'void recomp_eh_longjmp(void);\nvoid %s(void) { recomp_eh_longjmp(); }\n' % name
+            st['lifted'] += 1
+            return
         try:
             lo = min(reached) if reached else addr
             insns, leaders = (linear_disassemble_function(md, code, cs, lo, end, reached=reached)
@@ -183,6 +214,8 @@ def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=
             body = (lift_function_linear(lifter, name, insns, leaders, addr, eh_resume=eh, eh_off=off,
                                          alias_entries=aliases, indirect_targets=ind) if insns
                     else 'void %s(void) { }\n' % name)
+            if local_sj:
+                body = mark_setjmps(body, local_sj)
         except Exception as e:                      # noqa: BLE001 -- counted, not hidden
             body = '/* ERROR %s: %s */\nvoid %s(void) { }\n' % (name, e, name)
             st['errors'] += 1
@@ -238,6 +271,9 @@ def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=
         outside |= arms_out
         todo = sorted(t for t in outside if cs <= t < ce and t not in bodies)
 
+    if local_lj:
+        log('    setjmp %s, longjmp %s in the image'
+            % tuple(' '.join('%08X' % a for a in sorted(x)) or '-' for x in (local_sj, local_lj)))
     entries = sorted(bodies)
     files = 0
     for i in range(0, len(entries), split):
