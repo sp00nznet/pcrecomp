@@ -832,7 +832,9 @@ def _sse_forms():
                      'psrlw.sat': '660f71d011', 'psllw.imm': '660f71f004',
                      'pcmpeqb': '660f74c1', 'pcmpeqw': '660f75c1', 'pcmpeqd': '660f76c1',
                      'pcmpgtb': '660f64c1', 'pcmpgtw': '660f65c1', 'pcmpgtd': '660f66c1',
-                     'pmaxsw': '660feec1', 'pminsw': '660feac1',
+                     'pmaxsw': '660feec1', 'pminsw': '660feac1', 'pmaxub': '660fdec1', 'pminub': '660fdac1',
+                     'packssdw': '660f6bc1', 'packsswb': '660f63c1', 'packuswb': '660f67c1',
+                     'packssdw.self': '660f6bc0', 'packuswb.mem': '660f674610',
                      'pextrw': '660fc5c003', 'pextrw.6': '660fc5c906', 'pinsrw': '660fc4c005',
                      'pinsrw.mem': '660fc44e0802', 'pmovmskb': '660fd7c0', 'cvtdq2pd': 'f30fe6c1',
                      'pshuflw': 'f20f70c11b', 'pshuflw.0': 'f20f70c100', 'pshufhw': 'f30f70c1b1',
@@ -845,6 +847,12 @@ def _sse_forms():
         for tag, data in (('', ps), ('.int', ints)):
             out.append(Case('sse.%s%s' % (name, tag), load + bytes.fromhex(op) + store,
                             regs={'eax': 0xFFFFFF85, 'ecx': 0x12345678}, mem={SCRATCH: data + extra}))
+    # the same on mm: movq mm0, [esi]; movq mm1, [esi+8]; op mm0, mm1; movq [edi], mm0; emms
+    for name, op in {'pmaxsw': '0feec1', 'pminsw': '0feac1', 'pmaxub': '0fdec1', 'pminub': '0fdac1',
+                     'packssdw': '0f6bc1', 'packsswb': '0f63c1', 'packuswb': '0f67c1'}.items():
+        for tag, data in (('', ps), ('.int', ints)):
+            out.append(Case('mmx.%s%s' % (name, tag), bytes.fromhex('0f6f06' '0f6f4e08' + op + '0f7f07' '0f77'),
+                            mem={SCRATCH: data + extra}))
     # double precision on its own data
     for name, op in {'addsd': 'f20f58c1', 'subsd': 'f20f5cc1', 'mulsd': 'f20f59c1', 'divsd': 'f20f5ec1',
                      'minsd': 'f20f5dc1', 'maxsd': 'f20f5fc1', 'comisd': '660f2fc1', 'ucomisd': '660f2ec1',

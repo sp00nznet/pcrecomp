@@ -1003,6 +1003,11 @@ static inline uint64_t mmx_paddusw(uint64_t a, uint64_t b) { uint64_t r = 0; MMX
 static inline uint64_t mmx_psubusw(uint64_t a, uint64_t b) { uint64_t r = 0; MMX_LANES(4, MM_PUT_W, mmx_clamp(MM_UW(a,i) - MM_UW(b,i), 0, 65535)); return r; }
 static inline uint64_t mmx_pcmpeqb(uint64_t a, uint64_t b) { uint64_t r = 0; MMX_LANES(8, MM_PUT_B, MM_UB(a,i) == MM_UB(b,i) ? 0xFF : 0); return r; }
 static inline uint64_t mmx_pcmpgtb(uint64_t a, uint64_t b) { uint64_t r = 0; MMX_LANES(8, MM_PUT_B, MM_B(a,i) > MM_B(b,i) ? 0xFF : 0); return r; }
+/* The four SSE added for mm registers: signed words, unsigned bytes. */
+static inline uint64_t mmx_pmaxsw(uint64_t a, uint64_t b) { uint64_t r = 0; MMX_LANES(4, MM_PUT_W, MM_W(a,i) > MM_W(b,i) ? MM_W(a,i) : MM_W(b,i)); return r; }
+static inline uint64_t mmx_pminsw(uint64_t a, uint64_t b) { uint64_t r = 0; MMX_LANES(4, MM_PUT_W, MM_W(a,i) < MM_W(b,i) ? MM_W(a,i) : MM_W(b,i)); return r; }
+static inline uint64_t mmx_pmaxub(uint64_t a, uint64_t b) { uint64_t r = 0; MMX_LANES(8, MM_PUT_B, MM_UB(a,i) > MM_UB(b,i) ? MM_UB(a,i) : MM_UB(b,i)); return r; }
+static inline uint64_t mmx_pminub(uint64_t a, uint64_t b) { uint64_t r = 0; MMX_LANES(8, MM_PUT_B, MM_UB(a,i) < MM_UB(b,i) ? MM_UB(a,i) : MM_UB(b,i)); return r; }
 /* Signed words to signed bytes with saturation, a's elements low. */
 static inline uint64_t mmx_packsswb(uint64_t a, uint64_t b) {
     uint64_t r = 0;
