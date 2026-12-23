@@ -6,6 +6,8 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- present: `present_title.cursor`, the pointer to show over the picture in `present_run`'s window, for a
+  game that uses Windows' own and draws none (Road Rash's menus). Without it there is none, as before. (#313)
 - lift32: `fnstenv`, `fstenv` and `fldenv`, as far as they are modelled: the control word and the
   condition bits C0-C3. MSVC's fprem helpers (its FDIV-bug workaround) store the environment, edit those
   bits and load it back; the instructions were left out. Found in Road Rash. `difftest.py`. (#312)

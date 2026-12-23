@@ -121,7 +121,8 @@ grille, and vivid on the CPU. Its settings menu is a row of dialogs: Display, th
 
 **Absolute** (`mouse`): the window's pointer in frame pixels, held to the picture (in the bars it is
 the picture's edge, where a game's edge scrolling expects it). The game draws its own pointer, so
-Windows' is hidden over the picture and shown over the bars. A press on the bars is not the
+Windows' is hidden over the picture and shown over the bars; for a game that uses Windows' own
+pointer, `cursor` says which to show over the picture. A press on the bars is not the
 game's. While a button is down the window keeps the mouse, so a drag that leaves the picture still
 ends in the game.
 
