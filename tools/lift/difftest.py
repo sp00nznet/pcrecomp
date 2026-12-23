@@ -248,6 +248,16 @@ CASES = [
     # as a whole number rather than a last-place one.
     Case('fpu.int-roundtrip', bytes.fromhex('db06db1f'),           # fild [esi]; fistp [edi]
          mem={SCRATCH: struct.pack('<i', -12345)}),
+    # A value the integer cannot hold, or NaN, stores the integer indefinite:
+    # 0x8000, 0x80000000, 0x8000000000000000. `edge` crosses the limit by rounding.
+    *[Case('fpu.%s-indefinite-%s' % (name, half), b''.join(
+        bytes([0xDD, 0x46, 8 * i, op, modrm + 0x47, 8 * i]) + (b'' if pops else bytes.fromhex('ddd8')) for i in range(4)),
+           mem={SCRATCH: struct.pack('<4d', *vals)})
+      for name, op, modrm, pops, limit in (('fist16', 0xDF, 0x10, 0, 2.0 ** 15), ('fistp16', 0xDF, 0x18, 1, 2.0 ** 15),
+                                           ('fist32', 0xDB, 0x10, 0, 2.0 ** 31), ('fistp32', 0xDB, 0x18, 1, 2.0 ** 31),
+                                           ('fistp64', 0xDF, 0x38, 1, 2.0 ** 63))
+      for half, vals in (('edge', (-limit, limit, limit - 0.5, -limit - 1)),
+                         ('far', (limit * 2.5 + 7, -1e300, float('inf'), float('nan'))))],
 
     # Single precision in, double out: the model holds everything as a double,
     # so a float load that does not narrow first will disagree here.

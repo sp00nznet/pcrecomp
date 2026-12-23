@@ -1887,9 +1887,9 @@ class Lifter:
                 addr = self._fmt_mem_addr(ops[0].mem)
                 src = 'fp_pop()' if m == 'fistp' else '_st[0]'
                 if ops[0].size == 2:
-                    lines.append(f"MEM16({addr}) = (int16_t)fp_to_int({src}); {comment}")
+                    lines.append(f"MEM16({addr}) = fp_fit16(fp_to_int({src})); {comment}")
                 elif ops[0].size == 4:
-                    lines.append(f"MEM32({addr}) = (uint32_t)(int32_t)fp_to_int({src}); {comment}")
+                    lines.append(f"MEM32({addr}) = fp_fit32(fp_to_int({src})); {comment}")
                 else:
                     pop = ' (void)fp_pop();' if m == 'fistp' else ''
                     lines.append(f"{{ int64_t _q = fp_st0_to_i64(_st[0], g_st_i64[0], _fpu_cw);{pop} "

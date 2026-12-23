@@ -1156,6 +1156,9 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- lift32: `fist`/`fistp` of NaN or of a value the integer cannot hold store the integer indefinite (0x8000,
+  0x80000000, 0x8000000000000000), as the CPU does. A 16-bit store kept the value's low bits on every host, and arm64
+  hosts saturated all three sizes. Reported by @ostoich in #290. (#337)
 - win32hle: a C++ throw from a C runtime inside the exe (`RaiseException(0xE06D7363)`) goes to the guest's catch
   blocks, as `_CxxThrowException` does, where it ended the run. Reported by @ostoich in #290. (#336)
 - drive32, eh32: more functions continue after their catch block. The frame was looked for in the first 12

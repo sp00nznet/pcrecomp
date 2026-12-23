@@ -1197,6 +1197,14 @@ static inline double fp_round_cw(double v, uint16_t cw) {
     }
 }
 #define fp_to_int(v) fp_round_cw((v), _fpu_cw)
+/* A value the integer cannot hold, or NaN, stores the "integer indefinite", the
+ * most negative one. A C cast leaves that case undefined: x86 hosts happened to
+ * get 32 and 64 bits right and 16 bits wrong, arm64 ones saturate. */
+static inline uint16_t fp_fit16(double r) { return r >= -32768.0 && r < 32768.0 ? (uint16_t)(int32_t)r : 0x8000u; }
+static inline uint32_t fp_fit32(double r) { return r >= -2147483648.0 && r < 2147483648.0 ? (uint32_t)(int32_t)r : 0x80000000u; }
+static inline int64_t  fp_fit64(double r) {
+    return r >= -9223372036854775808.0 && r < 9223372036854775808.0 ? (int64_t)r : INT64_MIN;
+}
 
 /* fistp qword: the exact shadow while st0 is still the value fild loaded.
  * The test rounds the shadow through a double in memory, as the push stored
@@ -1208,7 +1216,7 @@ static inline double fp_round_cw(double v, uint16_t cw) {
  * Nocturne's rasterizer read a span 65,535 pixels long. */
 static inline int64_t fp_st0_to_i64(double v0, int64_t shadow, uint16_t cw) {
     volatile double as_pushed = (double)shadow;
-    return (v0 == as_pushed) ? shadow : (int64_t)fp_round_cw(v0, cw);
+    return (v0 == as_pushed) ? shadow : fp_fit64(fp_round_cw(v0, cw));
 }
 
 /* The 80-bit extended format, for `fld/fstp xword`. The model's stack is
