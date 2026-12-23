@@ -6,6 +6,8 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- native32: `native32_session_mute(on)`: this process's sound session muted or not, its level left alone, for
+  a title's own Mute (the presenter's `mute` hook). (SimTunes) (#322)
 - dos32: reading the timer's counter 0 gives the low byte first, honours a latch, and counts from when
   the program set it. (Micro Machines 2 times the retrace with it) (#321)
 - dos32: mode X: the picture's size and the retrace rate follow the CRTC and the dot clock, and pel

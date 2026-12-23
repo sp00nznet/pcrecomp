@@ -204,6 +204,7 @@ unsigned long native32_wait(void *h, unsigned long ms);   /* DWORD/HANDLE: no wi
  * A lifted ntdll's RtlUnwind ends in NtContinue, a resume the lift cannot
  * make; native32_nt_boot puts the seh32 one in its place. */
 void native32_replace(uint32_t va, recomp_func_t fn);
+int native32_session_mute(int on);   /* this process's sound session muted or not, its level left alone; 1 if done */
 void native32_mute_winmm(void);   /* PCRECOMP_MUTE: a lifted winmm opens no device */
 recomp_func_t native32_shim(const char* name);
 /* The VA a plain-named import `name` is bound to when a shim (the host's or a
