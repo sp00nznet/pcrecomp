@@ -1108,6 +1108,8 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- dos32: the default interrupt vectors' offsets are below 64K, as DOS/4GW's are. Jagged Alliance's exit
+  puts int 9 back and keeps only DX; the high half of EDX then ran its atexit list for ever. (#295)
 - disasm32: nothing starts inside the jump table of a switch that recursive descent followed. In
   Star Wars Episode I: Racer the end of the float 2.3 read as a pointer into the table before
   0x00401340; it decoded over that callback's first bytes, and the callback, named only by a `push`,
