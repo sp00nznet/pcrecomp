@@ -44,6 +44,8 @@ typedef struct {
     uint32_t dispatch_count;
     const dos32_module* modules;   /* optional, see dos32_module */
     int module_count;
+    const char* cd;        /* optional: host folder with the game disc's files, seen as D:
+                            * (MSCDEX's drive), read-only. NULL: D: is root, like every drive */
 } dos32_config;
 
 /* Map guest memory, load the image, and run the program to its exit on the
