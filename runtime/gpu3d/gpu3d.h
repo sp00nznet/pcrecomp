@@ -126,6 +126,13 @@ void gpu3d_present(const gpu3d_image* over, int key);
  * draws on its front buffer between flips (a movie in a rectangle). */
 void gpu3d_present_again(const gpu3d_image* over, int key);
 
+/* The 3D's depth so far (the last frame's, before this one's clear), as a w x h depth buffer of the game's view
+ * (0 near to 1 far), for a game that reads its own (is a wall before the sun,
+ * for a lens flare). Asked for here, it is read back by a later call without
+ * waiting for the card, so what comes back is a frame or two old: NULL until
+ * the first is in. Valid until the next call. */
+const float* gpu3d_depth(int w, int h);
+
 /* A point in the client area -> the game's coordinates; 0 if it is outside
  * the picture (then held to its edge). */
 int  gpu3d_to_game(int* x, int* y);

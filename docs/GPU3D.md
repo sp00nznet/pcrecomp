@@ -64,6 +64,12 @@ vertices with x below 0 and above 640, and not cull what lies wholly outside its
 `wide` times wider, and stretches the sky-color fill it draws over exactly 0..640 to the wider edges.
 The game's 2D layers stay 4:3.
 
+**The depth buffer, read back.** Some engines lock their depth buffer to see whether the sun is behind
+something (Episode I Racer's suns and lens flares). `gpu3d_depth(w, h)` gives the 3D's depth in the
+game's coordinates, a frame or two old so nothing waits for the card; `d3d6.c` fills a locked depth
+buffer of the render target's size with it. It costs nothing for a game that never locks one. What the
+game asks about left and right of its own view (Hor+) is not in it.
+
 **The fixed-function state** (`gpu3d_state`, Direct3D's values): `D3DTBLEND_` DECAL, MODULATE,
 DECALALPHA, MODULATEALPHA, COPY and ADD; the color key (a keyed texture without alpha keeps the key
 in its alpha, its keyed texels take their neighbors' color so bilinear filtering draws no fringe);

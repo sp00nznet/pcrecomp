@@ -230,6 +230,24 @@ int main(int argc, char** argv) {
         expect("2D rows: holes again after it", 15, 305, 0xFF0000, 1);
     }
 
+    for (int ms = 1; ms <= 4; ms += 3) {   /* the depth, read back in the game's coordinates, the 3D wider than them */
+        const float* z = NULL;
+        g_gpu3d.msaa = ms;
+        gpu3d_view(640, 480, 1.0f), gpu3d_view(640, 480, 1.5f);   /* the new samples */
+        for (int f = 0; f < 200; f++) {
+            gpu3d_begin(NULL, -1);
+            gpu3d_clear(0, 0, 640, 480, 0, 0, 1, 1.0f);
+            gpu3d_clear(100, 100, 200, 200, 0, 0, 1, 0.25f);
+            z = gpu3d_depth(640, 480);
+            gpu3d_present(NULL, -1);
+            if (z) break;
+            Sleep(5);
+        }
+        check(ms > 1 ? "depth read back, multisampled" : "depth read back",
+              z && z[150 * 640 + 101] == 0.25f && z[150 * 640 + 198] == 0.25f && z[150 * 640 + 98] == 1 &&
+              z[150 * 640 + 201] == 1 && z[98 * 640 + 150] == 1);
+    }
+
     {   /* the mouse: a client point to the game's */
         int x = LEFT + 320, y = 240, x2 = 5, y2 = 240;
         int in = gpu3d_to_game(&x, &y), in2 = gpu3d_to_game(&x2, &y2);

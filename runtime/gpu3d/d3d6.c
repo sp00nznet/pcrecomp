@@ -394,11 +394,27 @@ static HRESULT WINAPI h_fast(IDirectDrawSurface4* s, DWORD x, DWORD y, IDirectDr
     return hr;
 }
 static HRESULT WINAPI h_getdc(IDirectDrawSurface4* s, HDC* dc) { TRACE("GetDC %s %p\n", sname(s), (void*)s); touched(s); return r_getdc(s, dc); }
+/* The game reads its depth buffer (is the sun behind a hill?): gpu3d's depth
+ * goes into the locked one, which nothing else fills. */
+static void depth_in(const DDSURFACEDESC2* d) {
+    DDSURFACEDESC2 t;
+    int bits = (int)d->ddpfPixelFormat.dwZBufferBitDepth, w = (int)d->dwWidth, h = (int)d->dwHeight;
+    if (!g_target || !d->lpSurface || (bits != 16 && bits != 32) || desc_of(g_target, &t) < 0 ||
+        w != (int)t.dwWidth || h != (int)t.dwHeight) return;
+    const float* z = gpu3d_depth(w, h);
+    for (int y = 0; z && y < h; y++, z += w) {
+        void* row = (uint8_t*)d->lpSurface + (size_t)y * d->lPitch;
+        if (bits == 16) for (int x = 0; x < w; x++) ((uint16_t*)row)[x] = (uint16_t)(z[x] * 65535.0f + 0.5f);
+        else for (int x = 0; x < w; x++) ((uint32_t*)row)[x] = (uint32_t)(z[x] * 4294967295.0);
+    }
+}
+
 static HRESULT WINAPI h_lock(IDirectDrawSurface4* s, LPRECT r, LPDDSURFACEDESC2 d, DWORD f, HANDLE h) {
     TRACE("Lock %s %p flags %lX\n", sname(s), (void*)s, f);
     if (s == g_primary && g_back) front_current();   /* the front shows what was flipped */
     if (!(f & DDLOCK_READONLY)) touched(s);
     HRESULT hr = r_lock(s, r, d, f, h);
+    if (hr >= 0 && !r && d->ddpfPixelFormat.dwFlags & DDPF_ZBUFFER) depth_in(d);
     if (hr < 0 && g_d3d6.log) {
         static int n;
         if (n++ < 8) fprintf(stderr, "[d3d6] Lock %s%p: %08lX\n", s == g_primary ? "primary " : s == g_back ? "back " : "", (void*)s, (unsigned long)hr);
