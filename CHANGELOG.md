@@ -1097,6 +1097,8 @@ From #6. Found running SimCity 2000
 
 ### Changed
 
+- disasm32: the decode cache (#338) and `release_operands` keep the same `_LightOp`, in place of two
+  classes alike. Catalogs are the same. (#343)
 - win32hle: room for 8192 shims and import stubs, from 2048. Reported by @ostoich in #290. (#341)
 - `runtime/win32hle/build_selftests.sh` compiles the layer once, in parallel, and links each
   selftest against it, instead of compiling all of it again for each of the 18 tests. A full run
