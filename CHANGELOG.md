@@ -6,6 +6,12 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- drive32, native32: setjmp/longjmp of a CRT linked into the image. drive32 knows MSVC's `_setjmp3` and
+  `longjmp` by their code: each setjmp call gets a landing pad and notes its address in the jmp_buf, and
+  longjmp's body is the runtime's `recomp_eh_longjmp` (native32's `eh32.c`, and `ntposix.c` off Windows).
+  Run literally, longjmp restored the guest's registers but left the host in the wrong body (LucasArts'
+  Smush movie player in Star Wars Episode I: Racer, whose timer leaves its callbacks that way: its thread
+  jumped into data). `test_setjmp.py`, `native32_selftest`. (#300)
 - dos32: `cfg.mouse_confine`: `int 33h` 7/8 confine the absolute pointer, as a real driver, instead of
   mapping the screen onto the range. Jagged Alliance keeps the pointer in the map view that way. (#299)
 - dos32: `dos32_module_at`, for code loaded at run time that no single read brings in: an override of

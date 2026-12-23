@@ -12,6 +12,8 @@
 #include <string.h>
 #include "native32.h"
 
+void recomp_eh_longjmp(void);           /* eh32.c; drive32 names it in the lifted C */
+
 /* Two "lifted" guest SEH handlers at made-up addresses (seh32.c's check). */
 static uint32_t seh_seen, seh_unwinds;
 static void seh_skip(void) {           /* ExceptionContinueSearch; counts unwinds */
@@ -269,6 +271,31 @@ int main(void) {
             CHECK(recomp_eh_owner(0x0E00) == &outer);     /* the inner frame is gone */
         }
         recomp_eh_pop(&outer);
+    }
+
+    /* A statically linked CRT's longjmp (recomp_eh_longjmp): the registers
+     * from the jmp_buf its lifted _setjmp3 filled, at the call's return. */
+    {
+        static const uint32_t at[] = { 0x00404010u, 0x00404020u, 0 };
+        static recomp_ehframe_t f;
+        static uint32_t jb[16], stk[3], tib[1];
+        uint32_t fs = g_fs_base, esp = g_esp;
+        memset(&f, 0, sizeof f);
+        f.entry_esp = 0x3000, f.func = 0x00404000u, f.resume_at = at;
+        jb[0] = 0x2FF0, jb[1] = 11, jb[2] = 12, jb[3] = 13, jb[4] = 0x2F00, jb[5] = 0x00404020u, jb[6] = 0x77;
+        stk[1] = (uint32_t)(uintptr_t)jb, stk[2] = 0;       /* longjmp(jb, 0) returns 1 */
+        g_fs_base = (uint32_t)(uintptr_t)tib;
+        recomp_eh_push(&f);
+        if (!setjmp(f.jb)) {
+            g_esp = (uint32_t)(uintptr_t)stk;
+            recomp_eh_longjmp();
+            CHECK(!"recomp_eh_longjmp returned");
+        } else {
+            CHECK(f.resume == 0x00404020u && g_eax == 1 && g_esp == 0x2F04 && g_ebp == 0x2FF0);
+            CHECK(g_ebx == 11 && g_edi == 12 && g_esi == 13 && tib[0] == 0x77);
+        }
+        recomp_eh_pop(&f);
+        g_fs_base = fs, g_esp = esp;
     }
 
     /* An MSVC exception frame's landing pad (RECOMP_EH_FRAME): a guest
