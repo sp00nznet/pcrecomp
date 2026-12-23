@@ -6,6 +6,8 @@ versions follow [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- dos32: `mss_sequence_position` (`AIL_sequence_position`): the beat and the measure of an XMIDI
+  sequence, by its tempo and time signature. Jagged Alliance waits for a measure to end its music on. (#297)
 - dos32: `cfg.cd`, a host folder that is the CD drive (D:), read-only and beside the game's own folder,
   for a game that reads its data from the disc and its saves from the hard disk. Without it every drive
   is the game's folder, as before. (Jagged Alliance) (#296)
