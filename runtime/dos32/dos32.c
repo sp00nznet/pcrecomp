@@ -531,6 +531,9 @@ static double now_s(void) {
 static uint32_t pit_div = 65536;
 static int pit_latch, pit_lohi, pit_mode_byte;
 static double pit_next, bios_next;
+static double tick_due, joy_fired;   /* when the tick being handled was due; when port 201h was written */
+static double joy_lost;              /* ticks dropped since then, in seconds */
+static int in_tick;
 static double guest_time, last_real;
 
 /* Guest time runs at dos32_speed times real time; everything the program can
@@ -909,13 +912,19 @@ static void dos32_poll(void) {
     if (t >= pit_next) {
         int k = 0;
         while (t >= pit_next && k++ < 4) {
+            tick_due = pit_next;
             pit_next += period;
             if (g_if && !(pic_mask[0] & 1)) {
+                in_tick = 1;
                 if (vec_hooked(8)) irq(8);
                 else if (vec_hooked(0x1C)) irq(0x1C);
+                in_tick = 0;
             }
         }
-        if (t >= pit_next) pit_next = t + period;   /* fell behind: drop, don't storm */
+        if (t >= pit_next) {                        /* fell behind: drop, don't storm */
+            joy_lost += t + period - pit_next;      /* a one-shot timed by the ticks waits for them */
+            pit_next = t + period;
+        }
     }
     poll_input();
     if (dos32_on_poll && g_if) dos32_on_poll();
@@ -1623,6 +1632,31 @@ static uint16_t pit_count(void) {
     return (uint16_t)c;
 }
 
+/* The game port. An axis is timed on the program's clock: in its timer's handler that is when the
+ * tick was due, not when the host came to it (several overdue ticks run at once), so a program that
+ * samples the port on its ticks (Micro Machines 2, every 0.33 ms) reads the same on a busy host.
+ * The host's pad thread writes the sticks while the program reads them, as on the real port: float,
+ * for no axis to be read half written. */
+static struct { volatile int used, on[2], buttons[2]; volatile float x[4]; } joy;   /* x: the four one-shots, seconds */
+void dos32_joystick(int n, int connected, double x, double y, int buttons) {
+    double a[2] = { x, y };
+    n &= 1;
+    for (int i = 0; i < 2; i++) {
+        double v = a[i] < -1 ? -1 : a[i] > 1 ? 1 : a[i];
+        joy.x[n * 2 + i] = (float)(24.2e-6 + 0.011e-6 * 50000.0 * (1.0 + v));
+    }
+    joy.buttons[n] = buttons & 3; joy.on[n] = connected;
+    joy.used = 1;
+}
+static uint8_t joy_read(void) {
+    if (!joy.used) return 0xF0;
+    double t = in_irq && in_tick ? tick_due - joy_fired - joy_lost : gtime() - joy_fired;
+    uint8_t v = 0;
+    for (int i = 0; i < 4; i++) if (!joy.on[i >> 1] || t < joy.x[i]) v |= (uint8_t)(1 << i);
+    for (int i = 0; i < 2; i++) v |= (uint8_t)((joy.on[i] ? ~joy.buttons[i] & 3 : 3) << (4 + 2 * i));
+    return v;
+}
+
 static uint8_t in8(uint32_t port) {
     port_reads[port & 0x3FF]++;
     switch (port) {
@@ -1636,7 +1670,7 @@ static uint8_t in8(uint32_t port) {
     case 0x60: kbc_full = 0; return port60;
     case 0x61: return 0x20;
     case 0x64: return kbc_full ? 0x1D : 0x1C;
-    case 0x201: return 0xF0;
+    case 0x201: return joy_read();
     case 0x3C7: return 3;
     case 0x3C8: return (uint8_t)dac_w;
     case 0x3C9: { uint8_t v = dac[dac_r][dac_rc]; if (++dac_rc == 3) { dac_rc = 0; dac_r = (dac_r + 1) & 255; } return v; }
@@ -1659,6 +1693,10 @@ static uint8_t in8(uint32_t port) {
 
 static void out8(uint32_t port, uint8_t v) {
     switch (port) {
+    case 0x201:                                          /* any value: the one-shots start */
+        joy_fired = gtime(), joy_lost = 0;
+        if (in_tick && joy_fired > pit_next) joy_fired = pit_next;   /* a late tick: not after the next one */
+        return;
     case 0x20: case 0xA0:
         if ((v & 0x1A) == 0x0A) pic_read_isr[port >> 7 & 1] = v & 1;   /* OCW3: what a read gives */
         return;

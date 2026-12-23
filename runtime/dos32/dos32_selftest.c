@@ -73,6 +73,41 @@ int main(void) {
     pit_div = 0;
     pit_count();                       /* comes back */
 
+    /* The game port: nothing until a stick is given; then each axis's one-shot by the clock. */
+    CHECK(in8(0x201) == 0xF0);
+    dos32_joystick(0, 1, -1.0, 1.0, 1);
+    joy_fired = gtime() - 0.0005;      /* half a millisecond in: left is over, down is not; no second stick */
+    CHECK(in8(0x201) == (0xE0 | 0x0E));
+    joy_fired = gtime() - 0.01;
+    CHECK(in8(0x201) == (0xE0 | 0x0C));
+    dos32_joystick(1, 1, 0, 0, 2);
+    CHECK(in8(0x201) == 0x60);
+    out8(0x201, 0);                    /* fired: every axis high at once */
+    CHECK((in8(0x201) & 0x0F) == 0x0F);
+    /* Sampled from the tick, 3 kHz, all run late together: right is high for 3, the middle for 1, left for none. */
+    in_irq = in_tick = 1;
+    for (int p = -1; p <= 1; p++) {
+        int high = 0;
+        dos32_joystick(0, 1, p, 0, 0);
+        joy_fired = 100.0;
+        for (int k = 1; k <= 15; k++) { tick_due = 100.0 + k * 397 / 1193182.0; high += in8(0x201) & 1; }
+        CHECK(high == (p < 0 ? 0 : p ? 3 : 1));
+    }
+    in_irq = in_tick = 0;
+    /* Timed in a plain loop, by the clock: 0.57 ms in the middle, 24 us at the left, whatever ticks were dropped. */
+    for (int p = -1; p <= 1; p++) {
+        double t0, t1, want = 24.2e-6 + 0.55e-3 * (1 + p);
+        dos32_virtual_clock = 1;       /* the clock moves by the reads alone */
+        dos32_joystick(0, 1, p, 0, 0);
+        out8(0x201, 0);
+        joy_lost = 1.0;
+        t0 = guest_time;
+        while (in8(0x201) & 1) {}
+        t1 = guest_time - t0;
+        CHECK(t1 > want - 3e-6 && t1 < want + 3e-6);
+        dos32_virtual_clock = 0;
+    }
+
     printf("dos32 selftest: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
 }

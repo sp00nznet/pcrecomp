@@ -148,6 +148,11 @@ That grain is coarser than hardware's and is what makes it safe.
   and on past the edge of the window. A game that reads motion and puts the
   cursor back itself (Theme Park) needs it; the host captures the pointer to
   feed it.
+- Joysticks: `dos32_joystick` gives a stick's place and buttons, and the game port (201h) answers
+  as two analog sticks do: a write starts the axes' one-shots (24 us to 1.12 ms), and the program
+  times them. In its timer's handler they are timed by when the tick was due, so a program that
+  samples on its ticks reads right on a busy host. The BIOS's joystick calls (int 15h `84h`) are
+  not answered.
 
 ## The CD drive
 
