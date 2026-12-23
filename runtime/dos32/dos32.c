@@ -1987,6 +1987,7 @@ int dos32_run(const dos32_config* cfg) {
     put_str(e, "PATH=C:\\"); e += 9;
     put_str(e, "DOS4G=QUIET"); e += 12;
     put_str(e, "COMSPEC=C:\\COMMAND.COM"); e += 23;   /* system() runs it: dos32_on_exec */
+    if (cfg->env) { put_str(e, cfg->env); e += (uint32_t)strlen(cfg->env) + 1; }
     R8(e++) = 0;
     R16(e) = 1; e += 2;
     put_str(e, cfg->progname); e += (uint32_t)strlen(cfg->progname) + 1;
