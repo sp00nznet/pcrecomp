@@ -1156,6 +1156,9 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- disasm32, drive32: a jump table of more than 256 entries is read whole when the `cmp`/`ja` before its `jmp` gives
+  its size; the cases past 256 were lost (KotOR has a switch of 728, The Movies' D3DX one of 297). Without a bound
+  the limit stays 256. Reported by @ostoich in #290. (#326)
 - difftest: `--pe` tests functions of a gen built with `RECOMP_X87_RING` and `RECOMP_X87_LOCAL` (`-D`): the harness
   had no storage for the ring, so every case failed. `--self-check` covers both. Reported by @ostoich in #290. (#325)
 - present: the mouse is on the frame pixel drawn under it, the one at the middle of the window's pixel. At a scale
