@@ -141,6 +141,10 @@ static LONG WINAPI reg_QueryValueExA(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPD
 static LONG WINAPI reg_SetValueExA(HKEY, LPCSTR, DWORD, DWORD, const BYTE*, DWORD);
 static LONG WINAPI reg_DeleteValueA(HKEY, LPCSTR);
 static LONG WINAPI reg_CloseKey(HKEY);
+/* A game flushes the whole hives after saving its options (Road Rash, every
+ * race). A private subtree is saved on every change already, and Windows
+ * writes the real ones out by itself. */
+static LONG WINAPI reg_FlushKey(HKEY h) { (void)h; return ERROR_SUCCESS; }
 
 int native32_registry(const char* file) {
     char line[4096];
@@ -201,6 +205,7 @@ int native32_registry(const char* file) {
         { "RegCreateKeyA", reg_CreateKeyA }, { "RegCreateKeyExA", reg_CreateKeyExA },
         { "RegQueryValueExA", reg_QueryValueExA }, { "RegSetValueExA", reg_SetValueExA },
         { "RegDeleteValueA", reg_DeleteValueA }, { "RegCloseKey", reg_CloseKey },
+        { "RegFlushKey", reg_FlushKey },
     };
     for (int i = 0; i < (int)(sizeof funcs / sizeof funcs[0]); i++) native32_redirect(funcs[i].name, funcs[i].fn);
     fprintf(stderr, "[native32] registry %s: %d private subtrees, %d values\n", file, g_reg_nroots, g_reg_nvals);

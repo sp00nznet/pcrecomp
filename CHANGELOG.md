@@ -1125,6 +1125,8 @@ From #9. Found bringing Nocturne (Terminal Reality, Watcom C/C++32) in game.
 
 ### Fixed
 
+- native32: with a private registry (`native32_registry`), `RegFlushKey` succeeds without flushing the
+  real hives. Road Rash flushes HKLM, HKCU and the rest at the start of every race. (#304)
 - native32: a host's `native32_redirect` goes ahead of a built-in shim of the same name
   (`DirectDrawCreate`, `GetCursorPos`), at bind and in `GetProcAddress`. It was ignored. (#302)
 - gpu3d d3d6: `IDirectDraw::GetCaps` reports 3D and video memory where the display driver has none (a
