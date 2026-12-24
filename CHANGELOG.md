@@ -28,6 +28,10 @@ versions follow [SemVer](https://semver.org/).
 - `ne_codemap`: MSC's sparse switch on 32-bit values.
 
 ### Added
+- lift32: `tools/lift/flags_plan.py`, an optional pass over generated C: a call or a return stops writing
+  the flags out where nobody can read them. A lifted Borland compiler runs 7-8% faster; other programs may
+  gain nothing. `--trust-abi`, which most of that needs, is an assumption about the program: check it with a
+  run built with `RECOMP_FLAGS_CHECK`. Without the pass nothing changes. (idea by @ostoich, #290)
 - dos32 mss: `mss_set_sample_file`, AIL_set_sample_file: a WAV or VOC image on a handle the program already
   has. (Destruction Derby, #354)
 - lift16: `DIV0_RETRY_FN`, for a game whose INT 0 handler counts on the divide running again, as on a 286

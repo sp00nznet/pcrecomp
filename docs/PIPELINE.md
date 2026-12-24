@@ -225,6 +225,30 @@ first chunk.
 **Fast Generator** (`tools/lift/generate.py`):
 Alternative linear-sweep approach when recursive descent is too slow or gets confused. Trades accuracy for speed.
 
+**Flags nobody reads** (`tools/lift/flags_plan.py`, optional):
+Generated code writes the flags out at every call and return, because a function
+may be read for them. This pass follows the whole program and drops the writes
+nobody can read. Give it every module you lift: all the gen directories, and a
+`--pe` for each image. It edits the gen in place, so run it on a fresh lift:
+
+```bash
+python tools/lift/flags_plan.py src/recomp/gen --pe game.exe                # what it can prove
+python tools/lift/flags_plan.py src/recomp/gen --pe game.exe --trust-abi    # and what it assumes
+```
+
+`--trust-abi` assumes that no flags cross an indirect call. Compilers keep to
+that; hand-written assembly may not, and then a branch goes the wrong way with
+no error. So before shipping, build that gen once with `-DRECOMP_FLAGS_CHECK`,
+run as much of the program as you can, and look for
+`FLAGS: dropped flags read in sub_XXXXXXXX` on stderr. For each, lift afresh and
+name the function whose flags were wanted with `--keep`. A clean run speaks only
+for the code that ran. Do not define `RECOMP_FLAGS_CHECK` in the build you ship.
+
+With `--trust-abi`, a lifted Borland C++ compiler ran 7-8% faster (x86), and nine
+small loops 0-9% (x86-64 and arm64); a game drawing through a GPU may show
+nothing. Without it the gain has not been measured. The idea is
+[@ostoich](https://github.com/ostoich)'s (#290).
+
 ### 16-bit Lifter (`tools/lift/lift16.py`)
 
 **Architecture**:
