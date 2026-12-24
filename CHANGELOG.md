@@ -28,6 +28,8 @@ versions follow [SemVer](https://semver.org/).
 - `ne_codemap`: MSC's sparse switch on 32-bit values.
 
 ### Added
+- dos32 mss: `mss_set_sample_file`, AIL_set_sample_file: a WAV or VOC image on a handle the program already
+  has. (Destruction Derby, #354)
 - lift16: `DIV0_RETRY_FN`, for a game whose INT 0 handler counts on the divide running again, as on a 286
   and later (Red Baron's halves the dividend until the quotient fits). Off by default, and the output is
   then byte for byte the same. (#348)
