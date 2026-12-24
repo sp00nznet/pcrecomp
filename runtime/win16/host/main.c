@@ -408,6 +408,7 @@ int main(int argc, char *argv[])
     }
     extern int recomp_scr_args(int, char **);
     int first = recomp_scr_args(argc, argv);
+    if (argc > 1 && !strncmp(argv[1], "--", 2)) first = argc;   /* the title's own switches: no image among them */
     const char *img = (first < argc) ? argv[first] : RECOMP_IMAGE_PATH;
     /* Installed (a screen saver copied anywhere), the image sits next to the
        executable, and wins over the build tree's path compiled in. */

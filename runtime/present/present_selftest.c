@@ -25,6 +25,7 @@
 #endif
 
 #include "present_int.h"
+#include "scale2x.h"
 
 static int fails;
 static void check(const char* what, int ok) {
@@ -134,6 +135,15 @@ int main(int argc, char** argv) {
     present_rect r;
     present_frame f;
     char dir[1024], path[1100], t[256];
+
+    /* Scale2x: a step's inside corner is cut, and nothing else in its pixel */
+    {
+        static const uint32_t in[9] = { 0, 1, 1,  0, 0, 1,  0, 0, 0 };
+        uint32_t out[36];
+        scale2x(in, 3, 3, out);
+        check("scale2x: the corner between two like neighbours takes their color",
+              out[2 * 6 + 2] == 0 && out[2 * 6 + 3] == 1 && out[3 * 6 + 2] == 0 && out[3 * 6 + 3] == 0);
+    }
 
     /* where the picture goes */
     frame(&f);
