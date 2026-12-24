@@ -203,10 +203,10 @@ banked (the 64 KB window swaps with a host copy on a bank switch) or linear.
 
 A mode 13h program that turns chain-4 off (mode X) gets the picture it sets in the
 CRTC: its size (320x240, 256x224...), start address and pitch, its retrace rate from the
-CRTC totals and the dot clock, and pel panning (written once the retrace has begun, as by
-programs that scroll by the pixel, it is waited for). Take the picture from
-`dos32_on_retrace`, on the guest's thread: from another one it can catch a frame with some
-planes drawn.
+CRTC totals and the dot clock, the split screen (Line Compare), and pel panning (written
+once the retrace has begun, as by programs that scroll by the pixel, it is waited for).
+Take the picture from `dos32_on_retrace`, on the guest's thread: from another one it can
+catch a frame with some planes drawn.
 
 ## Time
 
@@ -301,7 +301,7 @@ Deliberate shortcuts, each with what would lift it:
   save time. That is fine for a game that keeps no files open between frames;
   otherwise record each handle's path and position and reopen them.
 - Implicit es (`stos`, `movs` destination) is flat; only explicit `es:` has a base.
-- No planar EGA, no split screen (line compare) in mode X.
+- No planar EGA.
 - Sound hardware on the bus only with `sb.c` (a Sound Blaster Pro and its FM
   chip); otherwise the Sound Blaster, MPU-401 and AdLib ports read 0xFF. No
   MPU-401, Gravis or 16-bit DMA. A program that calls a sound library is
