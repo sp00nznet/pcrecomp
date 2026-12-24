@@ -1,0 +1,55 @@
+# Times the optional speed defines on arm64 (bench/armspeed). Experimental: it
+# runs only for pushes to the arm-speed branch of this repo, reads the
+# checkout, writes nothing back, and uses no secrets. Everything it builds is
+# the repo's own test guest (bench/armspeed/guest.c).
+name: armspeed
+on:
+  push:
+    branches: [arm-speed]
+    paths: ['bench/armspeed/**', '.github/workflows/armspeed.yml']
+permissions:
+  contents: read
+concurrency:
+  group: armspeed
+  cancel-in-progress: true
+jobs:
+  guest:
+    if: github.ref == 'refs/heads/arm-speed' && github.repository == 'sp00nznet/pcrecomp'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          command -v lld-link || { sudo apt-get update -qq; sudo apt-get install -y -qq clang lld; }
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install capstone==5.0.7 pefile
+          LINK=$(command -v lld-link || ls /usr/bin/lld-link-* | sort -V | tail -1)
+          PYTHON=/tmp/v/bin/python GUEST_LINK=$LINK sh bench/armspeed/build-guest.sh out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: guest, path: out, retention-days: 7 }
+  time:
+    needs: guest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04-arm, cc: clang, run: 1 }
+          - { os: ubuntu-24.04-arm, cc: gcc, run: 1 }
+          - { os: ubuntu-24.04-arm, cc: clang, run: 2 }
+          - { os: macos-15, cc: clang, run: 1 }
+          - { os: macos-15, cc: clang, run: 2 }
+          - { os: macos-15, cc: clang, run: 3 }
+          - { os: ubuntu-24.04, cc: clang, run: 1 }
+          - { os: ubuntu-24.04, cc: gcc, run: 1 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: guest, path: out }
+      - run: |
+          uname -a; (lscpu || sysctl -n machdep.cpu.brand_string hw.ncpu) 2>/dev/null | head -20
+          python3 bench/armspeed/bench.py out/gen out/gen-flags --cc ${{ matrix.cc }} --reps 25 | tee bench.txt
+          { echo '### ${{ matrix.os }} ${{ matrix.cc }} ${{ matrix.run }}'; cat bench.txt; } >> "$GITHUB_STEP_SUMMARY"
+        shell: bash -e -o pipefail {0}
