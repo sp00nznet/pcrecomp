@@ -141,6 +141,9 @@ int dos32_state_load(const char* path, uint32_t where);
 void dos32_cd_tracks(int n, const uint32_t* sectors);
 extern void (*dos32_cd_play)(int track, uint32_t offset, uint32_t count);
 
+/* The CD's volume, 0 to 255 for the left and the right output, when the program sets it. NULL: let be. */
+extern void (*dos32_cd_volume)(int left, int right);
+
 /* Called on the guest thread where interrupts are delivered (interrupts on,
  * none in progress), as often as the timer's: for host work that calls back
  * into the program, as a sound driver's interrupt would. May be NULL. */
