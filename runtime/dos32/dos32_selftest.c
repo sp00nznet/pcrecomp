@@ -1,5 +1,6 @@
 /*
- * dos32_selftest.c - the keyboard controller (ports 60h and 64h) the timer's counter 0 and mode X's CRTC, with no game.
+ * dos32_selftest.c - the keyboard controller (ports 60h and 64h), the timer's counter 0, mode X's CRTC and the CD by
+ * sector, with no game.
  *
  *   clang-cl /I. /I..\recomp32 dos32_selftest.c user32.lib winmm.lib
  *
@@ -106,6 +107,45 @@ int main(void) {
         t1 = guest_time - t0;
         CHECK(t1 > want - 3e-6 && t1 < want + 3e-6);
         dos32_virtual_clock = 0;
+    }
+
+    /* The CD by sector: a file's directory entry (150Fh), then its second sector (request 80h). */
+    {
+        FILE* f = fopen("cdtest.tmp", "wb");
+        for (int i = 0; i < 3000; i++) fputc(i / 2048 + 1, f);
+        fclose(f);
+        cfg.cd = "."; cfg.root = "nowhere";
+        regs_t r = { 0 };
+        strcpy((char*)LIN(0x3000), "\\cdtest.tmp");
+        r.rm = 1; r.eax = 0x150F; r.ecx = CD_DRIVE; r.es = 0x300; r.esi = 0x310; r.edi = 0;
+        int2f_cd(&r);
+        CHECK(!(r.flags & CF) && R32(0x3100 + 10) == 3000 && R8(0x3100 + 32) == 10);
+        uint32_t lba = R32(0x3100 + 2);
+        memset(LIN(0x3200), 0, 32);
+        R8(0x3202) = 0x80; R32(0x320E) = 0x04000000; R16(0x3212) = 1; R32(0x3214) = lba + 1;
+        r.eax = 0x1510; r.es = 0x320;
+        int2f_cd(&r);
+        CHECK(R16(0x3203) == 0x0100 && R8(0x4000) == 2 && R8(0x4000 + 951) == 2 && R8(0x4000 + 952) == 0);
+        R32(0x3214) = lba + 2;             /* past its end */
+        int2f_cd(&r);
+        CHECK(R16(0x3203) & 0x8000);
+        /* more than guest memory holds: refused, nothing written */
+        CHECK(!cd_read(lba, 65535, COMMIT_SIZE - 4096) && !cd_read(lba, 1, 0xFFFFF800) && !cd_read(lba, 1, LFB_VA - 1));
+        f = fopen("cdtest2.tmp", "wb");    /* and on into the next file */
+        fputc(7, f);
+        fclose(f);
+        strcpy((char*)LIN(0x3000), "\\cdtest2.tmp");
+        r.eax = 0x150F; r.es = 0x300;
+        int2f_cd(&r);
+        CHECK(!(r.flags & CF) && R32(0x3100 + 2) == lba + 2);
+        memset(LIN(0x5000), 9, 4 * 2048);
+        CHECK(cd_read(lba + 1, 3, 0x5000) && R8(0x5000) == 2 && R8(0x5000 + 952) == 0 && R8(0x5800) == 7 && R8(0x5801) == 0 &&
+              R8(0x6000) == 0 && R8(0x6800) == 9);
+        r.eax = 0x150F; r.es = 0x300; R8(0x3001) = 'x';
+        int2f_cd(&r);
+        CHECK(r.flags & CF);
+        if (cd_fd >= 0) _close(cd_fd);
+        remove("cdtest.tmp"); remove("cdtest2.tmp");
     }
 
     printf("dos32 selftest: %s\n", fails ? "FAILED" : "ok");

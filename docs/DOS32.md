@@ -159,6 +159,10 @@ That grain is coarser than hardware's and is what makes it safe.
 D: is MSCDEX's one drive. Its files are the game folder's, like every drive's, unless the host
 sets `cfg.cd`: then D: is that folder, read-only, and the rest stays the game's own.
 
+A program can also read the disc by sector: a file's directory entry (int 2Fh `150Fh`), then the
+device's read (request `80h`). There is no disc image behind it, so each file asked for gets sectors
+of its own, in the order asked; only those sectors read, and the volume descriptors do not.
+
 ## Sound
 
 Two ways, by what the program does:
