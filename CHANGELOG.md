@@ -34,6 +34,8 @@ versions follow [SemVer](https://semver.org/).
   run built with `RECOMP_FLAGS_CHECK`. Without the pass nothing changes. (idea by @ostoich, #290)
 - dos32 mss: `mss_set_sample_file`, AIL_set_sample_file: a WAV or VOC image on a handle the program already
   has. (Destruction Derby, #354)
+- dos32: `cfg.cd_label`, the CD's volume label, found by a search for one on D: (`int 21h` 4Eh, CX=8). Without it
+  such a search finds the first file, as before. (Earthworm Jim checks its disc's, #357)
 - lift16: `DIV0_RETRY_FN`, for a game whose INT 0 handler counts on the divide running again, as on a 286
   and later (Red Baron's halves the dividend until the quotient fits). Off by default, and the output is
   then byte for byte the same. (#348)

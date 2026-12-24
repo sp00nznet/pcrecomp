@@ -147,6 +147,21 @@ int main(void) {
         if (cd_fd >= 0) _close(cd_fd);
         remove("cdtest.tmp"); remove("cdtest2.tmp");
     }
+    /* The disc's volume label: found by a search for one on D:, and only there. */
+    regs_t r = { 0 };
+    cfg.root = cfg.cd = "."; cfg.cd_label = "EWJ1";
+    dta = 0x6000;
+    strcpy((char*)M + 0x7000, "D:\\*.*");
+    r.eax = 0x4E00; r.ecx = 8; r.edx = 0x7000;
+    int21(&r);
+    CHECK(!(r.flags & CF) && M[0x6015] == 8 && !strcmp((char*)M + 0x601E, "EWJ1"));
+    r.eax = 0x4F00;                    /* one, and no more */
+    int21(&r);
+    CHECK(r.flags & CF);
+    cfg.cd_label = "ELEVENCHARS";
+    r.eax = 0x4E00;
+    int21(&r);
+    CHECK(!strcmp((char*)M + 0x601E, "ELEVENCH.ARS"));
 
     printf("dos32 selftest: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;

@@ -1202,6 +1202,18 @@ static void int21(regs_t* r) {
             guest_str(dsdx(r), name, sizeof name); host_path(name, path, sizeof path);
             if (fhandle != -1) _findclose(fhandle);
             fattr = CX(r);
+            if (fattr == 8 && C->cd_label && on_cd(name)) {   /* the volume label: one entry, no files */
+                memset(LIN(dta + 0x15), 0, 22);
+                R8(dta + 0x15) = 8;
+                size_t i = 0, o = 0;
+                for (; C->cd_label[i] && i < 11; i++) {       /* as a file's name: 8, a point, 3 */
+                    if (i == 8) R8(dta + 0x1E + o++) = '.';
+                    R8(dta + 0x1E + o++) = (uint8_t)toupper((uint8_t)C->cd_label[i]);
+                }
+                R8(dta + 0x1E + o) = 0;
+                fhandle = -1;
+                OK(r); break;
+            }
             fhandle = _findfirst(path, &fd);
             rc = fhandle == -1 ? -1 : 0;
         } else rc = fhandle == -1 ? -1 : _findnext(fhandle, &fd);
