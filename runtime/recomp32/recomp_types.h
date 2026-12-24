@@ -91,6 +91,29 @@ extern RECOMP_HOSTDATA uint16_t g_fpu_cw;
 #endif
 RECOMP_WEAK uint32_t g_flag_k, g_flag_a, g_flag_b, g_flag_cf;
 #define RECOMP_FLAGS_OUT() (g_flag_k = _flag_k, g_flag_a = _flag_a, g_flag_b = _flag_b, g_flag_cf = _cf)
+/* tools/lift/flags_plan.py, run over a gen, puts RECOMP_FLAGS_DROP where nobody
+ * reads the flags handed over, and RECOMP_CF round a plain read of the carry.
+ * Both are nothing, unless RECOMP_FLAGS_CHECK is defined: a dropped hand-over
+ * then leaves marks in place of the flags, and a read of one is reported. The
+ * _CHECKED macros carry their own semicolon, so a normal build has no trace. */
+#ifdef RECOMP_FLAGS_CHECK
+#define FK_DROPPED 0xBDu
+#define RECOMP_CF_DROPPED 0xBDBDBDBDu
+extern RECOMP_HOSTDATA uint32_t g_cur_func;
+static inline void recomp_flags_dropped(int read) {
+    static int n;
+    if (read && n++ < 20) fprintf(stderr, "FLAGS: dropped flags read in sub_%08X\n", g_cur_func);
+}
+#define RECOMP_FLAGS_DROP() (g_flag_k = FK_DROPPED, g_flag_cf = RECOMP_CF_DROPPED)
+#define RECOMP_KIND_CHECKED(kind) recomp_flags_dropped(((kind) & 0xFFu) == FK_DROPPED);
+#define RECOMP_CF_CHECKED(cf) recomp_flags_dropped((cf) == RECOMP_CF_DROPPED);
+static inline uint32_t RECOMP_CF(uint32_t cf) { RECOMP_CF_CHECKED(cf) return cf; }
+#else
+#define RECOMP_FLAGS_DROP() ((void)0)
+#define RECOMP_KIND_CHECKED(kind)
+#define RECOMP_CF_CHECKED(cf)
+#define RECOMP_CF(cf) (cf)
+#endif
 #define RECOMP_FLAGS_IN()  (_flag_k = g_flag_k, _flag_a = g_flag_a, _flag_b = g_flag_b, _cf = g_flag_cf)
 
 /* Segment registers (flat mode Win32 - effectively unused) */
@@ -543,6 +566,7 @@ static inline int recomp_cond(uint32_t kind, uint32_t a, uint32_t b, int cc) {
     uint32_t r, sh = FK_SHIFT(kind);
     int zf, sf, cf, of, pf;
 
+    RECOMP_KIND_CHECKED(kind)
     kind = FK_KIND(kind);
     if (kind == FK_EFLAGS) {
         cf = (int)(a & 1u);
@@ -635,6 +659,7 @@ static inline int recomp_cond_cf(uint32_t kind, uint32_t a, uint32_t b, int cc,
     if ((FK_KIND(kind) == FK_INC || FK_KIND(kind) == FK_DEC) &&
         (cc == CC_B || cc == CC_AE || cc == CC_A || cc == CC_BE)) {
         int zf = recomp_cond(kind, a, b, CC_E);
+        RECOMP_CF_CHECKED(cf)
         switch (cc) {
         case CC_B:  return cf != 0;
         case CC_AE: return cf == 0;
@@ -652,7 +677,7 @@ static inline uint32_t recomp_carry(uint32_t kind, uint32_t a, uint32_t b, uint3
     switch (FK_KIND(kind)) {
     case FK_ADD: return a + b < a;
     case FK_CMP: return a < b;
-    default:     return cf;
+    default:     RECOMP_CF_CHECKED(cf) return cf;
     }
 }
 
@@ -704,6 +729,7 @@ static inline uint32_t recomp_eflags(uint32_t kind, uint32_t a, uint32_t b,
     uint32_t r, e, sh = FK_SHIFT(kind);
     uint32_t cf = cf_in & 1u, of = 0, af = 0;
 
+    RECOMP_KIND_CHECKED(kind)
     kind = FK_KIND(kind);
 
     if (kind == FK_EFLAGS) {
@@ -726,6 +752,7 @@ static inline uint32_t recomp_eflags(uint32_t kind, uint32_t a, uint32_t b,
     case FK_ADD: case FK_INC:
         r  = a + b;
         if (kind == FK_ADD) cf = (r < a);
+        RECOMP_CF_CHECKED(kind == FK_ADD ? 0 : cf_in)
         of = (~(a ^ b) & (a ^ r)) >> 31;
         af = ((a ^ b ^ r) >> (sh + 4)) & 1u;
         break;
@@ -748,6 +775,7 @@ static inline uint32_t recomp_eflags(uint32_t kind, uint32_t a, uint32_t b,
     default:                              /* FK_CMP, FK_DEC */
         r  = a - b;
         if (kind == FK_CMP) cf = (a < b);
+        RECOMP_CF_CHECKED(kind == FK_CMP ? 0 : cf_in)
         of = ((a ^ b) & (a ^ r)) >> 31;
         af = ((a ^ b ^ r) >> (sh + 4)) & 1u;
         break;
@@ -1466,6 +1494,17 @@ void recomp_abi_violation(uint32_t caller, uint32_t mask);
     uint32_t _caller = g_cur_func; \
     PUSH32(esp, RECOMP_RETADDR); \
     RECOMP_FLAGS_OUT(); \
+    RECOMP_REGS_OUT(); \
+    func(); \
+    RECOMP_REGS_IN_K(k); \
+    g_cur_func = _caller; \
+} while(0)
+/* The same to a callee that reads no flags of its caller's, so none are handed
+ * over (tools/lift/flags_plan.py). k is 0 for what was a plain RECOMP_CALL. */
+#define RECOMP_CALL_F(func, k) do { \
+    uint32_t _caller = g_cur_func; \
+    PUSH32(esp, RECOMP_RETADDR); \
+    RECOMP_FLAGS_DROP(); \
     RECOMP_REGS_OUT(); \
     func(); \
     RECOMP_REGS_IN_K(k); \
