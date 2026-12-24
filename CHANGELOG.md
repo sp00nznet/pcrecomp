@@ -13,6 +13,12 @@ versions follow [SemVer](https://semver.org/).
   lost its stack that way and the intro crashed. Since #305, for any title with
   threads. `flags_selftest.c`.
 
+### dos32: real-mode code beside the program
+- `dos32_on_real_int` gets the interrupts a program simulates in real mode (DPMI
+  `0300h`) and the device interrupts it has no handler for; `dos32_real_int` is
+  DOS and the BIOS for that code. Extreme Pinball's sound system is a 16-bit
+  resident program, lifted with lift16 and run beside the game this way (#362).
+
 ### dos32: conventional memory starts at 32 KB
 - DPMI `0100h` gave blocks from 4 KB up, where DOS itself is. The Need for
   Speed takes such a block for a broken one and stops ("INVALID DOS SEGMENT") (#353).

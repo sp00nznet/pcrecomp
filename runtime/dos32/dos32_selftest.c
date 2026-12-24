@@ -26,6 +26,13 @@ static uint32_t asked;
 static void own_code(void) { }
 static recomp_func_t code_at(uint32_t va) { asked = va; return va == 0x9000 ? own_code : NULL; }
 
+static int real_n, real_takes, real_irq;
+static int real_int(int n, dos32_rmregs* q) {
+    real_n = n; real_irq = !q && in_irq && !g_if && pic_isr[0] == 0x20;
+    if (real_takes && q) q->eax = 0x1234;
+    return real_takes;
+}
+
 static int cd_l, cd_r;
 static void cd_vol(int l, int r) { cd_l = l; cd_r = r; }
 static int pics, pic_pan;
@@ -178,6 +185,27 @@ int main(void) {
     CHECK(recomp_lookup_manual(0x9000) == own_code && !recomp_lookup_manual(0x9001) && asked == 0x9001);
     asked = 0;
     CHECK(recomp_lookup_manual(HOSTVEC_VA + 9) == hostvec_default && !asked);
+
+    /* Real-mode code beside the program: without it nothing changes; with it, it is asked first. */
+    pmvec[13].off = HOSTVEC_VA + 13; pic_mask[0] = 0; pic_isr[0] = 0; g_if = 1;   /* IRQ 5, no handler */
+    CHECK(dos32_irq(5) == -1);
+    regs_t d = { 0 };
+    memset(M + 0x7300, 0, 0x32); R32(0x7300 + 28) = 0x3000;                       /* int 21h 30h: DOS's version */
+    d.edi = 0x7300; d.eax = 0x300; d.ebx = 0x21; int31(&d);
+    CHECK(!(d.flags & CF) && R16(0x7300 + 28) == 6);
+    dos32_on_real_int = real_int;
+    CHECK(dos32_irq(5) == -1 && real_n == 13 && real_irq);
+    real_takes = 1;
+    CHECK(dos32_irq(5) == 1 && !in_irq && g_if && !pic_isr[0]);
+    g_if = 0; CHECK(dos32_irq(5) == 0); g_if = 1;
+    d.eax = 0x300; int31(&d);
+    CHECK(!(d.flags & CF) && real_n == 0x21 && R16(0x7300 + 28) == 0x1234);
+    real_takes = 0; R32(0x7300 + 28) = 0x3000; d.eax = 0x300; int31(&d);          /* left to DOS */
+    CHECK(R16(0x7300 + 28) == 6);
+    dos32_on_real_int = NULL;
+    dos32_rmregs q = { 0 };
+    q.eax = 0x3000; dos32_real_int(0x21, &q);
+    CHECK((q.eax & 0xFFFF) == 6);
 
     /* The CD's volume: MSCDEX IOCTL output 3 reaches the host. */
     dos32_cd_volume = cd_vol;

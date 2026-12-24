@@ -192,6 +192,7 @@ volatile int dos32_quit;
 void (*dos32_on_retrace)(void);
 void (*dos32_on_poll)(void);
 void (*(*dos32_code_at)(uint32_t va))(void);
+int (*dos32_on_real_int)(int n, dos32_rmregs* r);
 int (*dos32_port_in)(uint32_t port, uint8_t* v);
 int (*dos32_port_out)(uint32_t port, uint8_t v);
 
@@ -489,10 +490,17 @@ static void irq(int v) {
 
 int dos32_irq(int n) {
     int v = n < 8 ? 8 + n : 0x70 + (n - 8);
-    if (!vec_hooked(v)) return -1;
+    if (!vec_hooked(v) && !dos32_on_real_int) return -1;
     if (!g_if || in_irq || (pic_mask[n >> 3] >> (n & 7) & 1) || (n >= 8 && (pic_mask[0] & 4))) return 0;
-    irq(v);
-    return 1;
+    if (vec_hooked(v)) { irq(v); return 1; }
+    /* The extender passes what the program did not hook on to real mode. */
+    int is = pic_isr[n >> 3], f = g_if;
+    pic_isr[n >> 3] |= (uint8_t)(1 << (n & 7));
+    in_irq++; g_if = 0;
+    int done = dos32_on_real_int(v, NULL);
+    in_irq--; g_if = f;
+    pic_isr[n >> 3] = (uint8_t)is;
+    return done ? 1 : -1;
 }
 
 /* A cdecl call into the guest from host code on the guest thread (an override, or
@@ -1440,6 +1448,7 @@ static void int31(regs_t* r) {
         rr.edi = R32(p); rr.esi = R32(p + 4); rr.ebp = R32(p + 8); rr.ebx = R32(p + 16);
         rr.edx = R32(p + 20); rr.ecx = R32(p + 24); rr.eax = R32(p + 28); rr.flags = R16(p + 32);
         rr.es = R16(p + 34); rr.ds = R16(p + 36); rr.rm = 1;
+        if (AX(r) == 0x0300 && dos32_on_real_int && dos32_on_real_int(BL(r), (dos32_rmregs*)LIN(p))) { OK(r); break; }
         if (AX(r) == 0x0300) run_int(BL(r), &rr);
         else once("DPMI real-mode far call", AX(r), R32(p + 44));
         R32(p) = rr.edi; R32(p + 4) = rr.esi; R32(p + 8) = rr.ebp; R32(p + 16) = rr.ebx;
@@ -1718,6 +1727,15 @@ static void run_int(int n, regs_t* r) {
     case 0x20: exit_code = 0; longjmp(exit_jmp, 1);
     default: once("int", n, AX(r)); break;
     }
+}
+
+void dos32_real_int(int n, dos32_rmregs* q) {
+    regs_t r = { 0 };
+    r.eax = q->eax; r.ebx = q->ebx; r.ecx = q->ecx; r.edx = q->edx; r.esi = q->esi; r.edi = q->edi; r.ebp = q->ebp;
+    r.flags = q->flags; r.ds = q->ds; r.es = q->es; r.rm = 1;
+    run_int(n, &r);
+    q->eax = r.eax; q->ebx = r.ebx; q->ecx = r.ecx; q->edx = r.edx; q->esi = r.esi; q->edi = r.edi; q->ebp = r.ebp;
+    q->flags = (uint16_t)r.flags; q->ds = r.ds; q->es = r.es;
 }
 
 void recomp_int(int n) {

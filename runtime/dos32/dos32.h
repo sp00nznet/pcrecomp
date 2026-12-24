@@ -160,6 +160,23 @@ int dos32_irq(int n);
  * registers in g_*, with the return address on the guest stack, and runs the bytes as it can. */
 extern void (*(*dos32_code_at)(uint32_t va))(void);
 
+/* Real-mode code beside the program: a loader or a sound driver that stays resident and is called
+ * through an interrupt (Extreme Pinball's, lifted with lift16). The host runs it on a 16-bit CPU of
+ * its own over the same low memory (dos32_mem(0)); these are the two ways across.
+ * dos32_rmregs is DPMI's real-mode call structure. */
+#pragma pack(push, 1)
+typedef struct {
+    uint32_t edi, esi, ebp, reserved, ebx, edx, ecx, eax;
+    uint16_t flags, es, ds, fs, gs, ip, cs, sp, ss;
+} dos32_rmregs;
+#pragma pack(pop)
+/* int n from real mode: DOS and the BIOS answer it here (segment:offset pointers). */
+void dos32_real_int(int n, dos32_rmregs* r);
+/* The program simulates real-mode int n (int 31h 0300h; r is its structure, in guest memory), or
+ * a device's interrupt came that it has no handler for (r NULL, n its vector). 1 if real-mode code
+ * took it; 0 leaves it to DOS and the BIOS. May be NULL. */
+extern int (*dos32_on_real_int)(int n, dos32_rmregs* r);
+
 /* Ports an emulated device takes (sb.c): called for every port dos32 does not
  * answer itself; 1 if the port was the device's. May be NULL. */
 extern int (*dos32_port_in)(uint32_t port, uint8_t* v);
