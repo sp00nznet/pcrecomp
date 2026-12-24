@@ -109,8 +109,15 @@ static inline uint32_t seg_off(uint16_t seg, uint16_t off)
  * through a pair the project supplies; returning 0 from the write hook means
  * `not mine, store it normally`. Everything else, including every lifted
  * mem_read16, is unchanged. Costs one predictable branch per byte access, and
- * only when a project asks for it. */
+ * only when a project asks for it.
+ *
+ * A project whose hooked memory is one range can also define
+ * RECOMP_MEM_HOOKED(addr), true inside it: the test is then made inline and
+ * only those accesses call the hook. On a small CPU the calls add up. */
 #ifdef RECOMP_MEM_HOOK
+#ifndef RECOMP_MEM_HOOKED
+#define RECOMP_MEM_HOOKED(addr) 1
+#endif
 int recomp_mem_write8(CPU *cpu, uint32_t addr, uint8_t val);   /* 1 = handled */
 int recomp_mem_read8(CPU *cpu, uint32_t addr, uint8_t *out);   /* 1 = handled */
 #endif
@@ -120,7 +127,7 @@ static inline uint8_t mem_read8(CPU *cpu, uint16_t seg, uint16_t off)
 {
 #ifdef RECOMP_MEM_HOOK
     uint8_t v;
-    if (recomp_mem_read8(cpu, seg_off(seg, off), &v)) return v;
+    if (RECOMP_MEM_HOOKED(seg_off(seg, off)) && recomp_mem_read8(cpu, seg_off(seg, off), &v)) return v;
 #endif
     return cpu->mem[seg_off(seg, off)];
 }
@@ -139,7 +146,7 @@ static inline uint16_t mem_read16(CPU *cpu, uint16_t seg, uint16_t off)
 static inline void mem_write8(CPU *cpu, uint16_t seg, uint16_t off, uint8_t val)
 {
 #ifdef RECOMP_MEM_HOOK
-    if (recomp_mem_write8(cpu, seg_off(seg, off), val)) return;
+    if (RECOMP_MEM_HOOKED(seg_off(seg, off)) && recomp_mem_write8(cpu, seg_off(seg, off), val)) return;
 #endif
     cpu->mem[seg_off(seg, off)] = val;
 }

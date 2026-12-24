@@ -41,6 +41,37 @@ int  recomp_scr_owns(HWND h);
    instead of reading their messages. Host screen coordinates. */
 static volatile LONG g_sim_on, g_sim_x, g_sim_y, g_sim_btn;   /* btn: bit0 left, bit1 right */
 
+/* ---- the player's window is another one (runtime/win16/present) ---- */
+#include "../present/win16_remote.h"
+Win16Remote win16_remote;
+void win16_pointer(int x, int y, int buttons) { g_sim_x = x; g_sim_y = y; g_sim_btn = buttons; g_sim_on = 1; }
+/* As the mouse finds it: the deepest child, and a disabled one's clicks go to its parent. */
+HWND win16_window_at(HWND top, int x, int y) {
+    HWND w = top, c;
+    for (;;) {
+        POINT q = { x, y };
+        if (w != top) MapWindowPoints(top, w, &q, 1);
+        c = RealChildWindowFromPoint(w, q);
+        if (!c || c == w) break;
+        w = c;
+    }
+    while (w != top && !IsWindowEnabled(w)) w = GetAncestor(w, GA_PARENT);
+    return w;
+}
+/* Posted keys leave this thread's key state as it was: Shift has to be put
+   there before a key becomes a character. */
+static void remote_keys(void) {
+    BYTE ks[256];
+    if (!win16_remote.on || !GetKeyboardState(ks)) return;
+    LONG m = win16_remote.mods;
+    ks[VK_SHIFT]   = ks[VK_LSHIFT]   = m & REMOTE_SHIFT ? 0x80 : 0;
+    ks[VK_CONTROL] = ks[VK_LCONTROL] = m & REMOTE_CTRL ? 0x80 : 0;
+    ks[VK_MENU]    = ks[VK_LMENU]    = m & REMOTE_ALT ? 0x80 : 0;
+    ks[VK_CAPITAL] = m & REMOTE_CAPS ? 1 : 0;
+    ks[VK_NUMLOCK] = m & REMOTE_NUM ? 1 : 0;
+    SetKeyboardState(ks);
+}
+
 /* ---- guest HWND/HDC handle tables (16-bit guest handle <-> real) ---- */
 #define MAXH 256
 static HWND g_hwnd[MAXH];
@@ -429,7 +460,7 @@ static void popup_activate(HWND h, int how) {
     if (old && IsWindow(old)) popup_tell(old, WA_INACTIVE, h);
     if (g_popup_active == h) popup_tell(h, how, old);
     /* The focus, unless the guest placed it itself; never from another program. */
-    if (g_popup_active == h && GetActiveWindow() == g_main_hwnd && GetFocus() != h && !IsChild(h, GetFocus()))
+    if (g_popup_active == h && (win16_remote.on || GetActiveWindow() == g_main_hwnd) && GetFocus() != h && !IsChild(h, GetFocus()))
         SetFocus(h);
 }
 /* Where "the top" is for h: a window of the frame's own stays below the pop-ups. */
@@ -452,6 +483,8 @@ static LRESULT CALLBACK host_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
     LRESULT nr;
     if (recomp_game.real_windows && native_notify(hWnd, msg, wParam, lParam, &nr)) return nr;
     if (hWnd == g_main_hwnd && frame_deaf(msg, wParam)) return 0;
+    /* Alt would open the system menu of a frame nobody can see, and wait in it. */
+    if (win16_remote.on && msg == WM_SYSCOMMAND && (wParam & 0xFFF0) == SC_KEYMENU) return 0;
     if (msg == WM_MOUSEACTIVATE && is_popup(hWnd)) { popup_activate(hWnd, WA_CLICKACTIVE); return MA_ACTIVATE; }
     /* Back from another program: the keyboard goes to the active pop-up. */
     if (msg == WM_SETFOCUS && hWnd == g_main_hwnd && g_popup_active) { SetFocus(g_popup_active); return 0; }
@@ -564,8 +597,9 @@ static LRESULT CALLBACK host_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
         /* The engine runs a shutdown chain on WM_CLOSE but never calls
            DestroyWindow or PostQuitMessage, so the window stayed up and the
            title-bar X did nothing. Let the guest run (it saves the pet), then
-           apply the default: destroy the window. */
-        if (msg == WM_CLOSE) return DefWindowProc(hWnd, msg, wParam, lParam);
+           apply the default: destroy the window. Not for a game
+           that answers for itself (RecompGame.asks_to_close). */
+        if (msg == WM_CLOSE && !recomp_game.asks_to_close) return DefWindowProc(hWnd, msg, wParam, lParam);
         return gr;
     }
     return DefWindowProc(hWnd, msg, wParam, lParam);
@@ -726,6 +760,7 @@ void USER_CREATEWINDOW(CPU *cpu) {
             SetWindowPos(hw, NULL, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
                          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
+        if (win16_remote.on) win16_remote.frame(hw);
     }
     if (hw && !g_screen_hwnd && !recomp_game.real_windows
         && (as_child || ((style & WS_POPUP) && !(style & WS_CHILD))))
@@ -1219,6 +1254,7 @@ void USER_SETCURSOR(CPU *cpu) {                /* (hCursor@0) -> previous */
     uint16_t g = b_a16(cpu, 0);
     HCURSOR h = (g && g < MAXCUR) ? g_cur[g] : NULL;
     HCURSOR prev = SetCursor(h);
+    win16_remote.cursor = h;
     cpu->ax = put_hcur(prev);
     b_ret(cpu, 2);
 }
@@ -2129,6 +2165,7 @@ void USER_DIALOGBOXPARAM(CPU *cpu) {
         }
         MSG m;
         while (!g_dlg_ended[d] && GetMessageA(&m, NULL, 0, 0)) {
+            remote_keys();
             TranslateMessage(&m);
             DispatchMessageA(&m);
         }
@@ -2336,6 +2373,7 @@ void USER_TRANSLATEMESSAGE(CPU *cpu) {
     m.wParam  = mem_read16(cpu, ms, (uint16_t)(mo + 4));
     m.lParam  = (LPARAM)((uint32_t)mem_read16(cpu, ms, (uint16_t)(mo + 6))
               | (uint32_t)mem_read16(cpu, ms, (uint16_t)(mo + 8)) << 16);
+    remote_keys();
     cpu->ax = (uint16_t)(m.hwnd && TranslateMessage(&m));
     b_ret(cpu, 4);
 }
@@ -2647,7 +2685,7 @@ void USER_ENABLEWINDOW(CPU *cpu) {             /* (hwnd@2, enable@0) -> was it d
     HWND h = get_hwnd(b_a16(cpu, 2));
     if (h && h == g_main_hwnd && recomp_game.real_windows) {
         cpu->ax = (uint16_t)g_frame_disabled;
-        g_frame_disabled = !b_a16(cpu, 0);
+        win16_remote.deaf = g_frame_disabled = !b_a16(cpu, 0);
         b_ret(cpu, 4); return;
     }
     cpu->ax = (uint16_t)(h ? EnableWindow(h, b_a16(cpu, 0)) : 0);
@@ -2663,7 +2701,7 @@ void USER_SETFOCUS(CPU *cpu) {
     HWND h = get_hwnd(b_a16(cpu, 0));
     uint16_t old = hwnd_guest(GetFocus());
     b_ret(cpu, 2);                          /* pop first: WM_KILLFOCUS/WM_SETFOCUS re-enter */
-    if (recomp_game.real_windows && h && GetActiveWindow() == GetAncestor(h, GA_ROOT)) SetFocus(h);
+    if (recomp_game.real_windows && h && (win16_remote.on || GetActiveWindow() == GetAncestor(h, GA_ROOT))) SetFocus(h);
     cpu->ax = old;
 }
 void USER_SETACTIVEWINDOW(CPU *cpu)   { cpu->ax = hwnd_guest(GetActiveWindow()); b_ret(cpu, 2); }
@@ -2720,6 +2758,10 @@ void USER_WINDOWFROMPOINT(CPU *cpu) {
     POINT o = vscreen_origin();
     POINT p = { (int16_t)b_a16(cpu, 0) + o.x, (int16_t)b_a16(cpu, 2) + o.y };
     HWND h = WindowFromPoint(p);
+    if (win16_remote.on && g_main_hwnd) {       /* its windows are hidden from the real one */
+        ScreenToClient(g_main_hwnd, &p);
+        h = win16_window_at(g_main_hwnd, p.x, p.y);
+    }
     DWORD pid = 0;
     if (h) GetWindowThreadProcessId(h, &pid);
     cpu->ax = (h && pid == GetCurrentProcessId()) ? put_hwnd(h) : 0;
@@ -2868,10 +2910,21 @@ void USER_CREATEMENU(CPU *cpu)      { cpu->ax = put_hmenu(CreateMenu()); b_ret(c
    the old bookkeeping-only shims gave, which Dogz was built against: calls
    succeed and GetSubMenu is never 0. */
 void USER_DESTROYMENU(CPU *cpu)     { HMENU m = get_hmenu(b_a16(cpu, 0)); cpu->ax = (uint16_t)(m ? DestroyMenu(m) : 1); b_ret(cpu, 2); }
-void USER_GETMENU(CPU *cpu)         { HWND h = get_hwnd(b_a16(cpu, 0)); cpu->ax = h ? put_hmenu(GetMenu(h)) : 0; b_ret(cpu, 2); }
+void USER_GETMENU(CPU *cpu) {
+    HWND h = get_hwnd(b_a16(cpu, 0));
+    HMENU m = !h ? NULL : win16_remote.on && h == g_main_hwnd ? win16_remote.bar : GetMenu(h);
+    cpu->ax = m || h ? put_hmenu(m) : 0;
+    b_ret(cpu, 2);
+}
 void USER_SETMENU(CPU *cpu) {                   /* (hwnd@2, hmenu@0) */
     HWND h = get_hwnd(b_a16(cpu, 2));
     RECT c = { 0 };
+    if (win16_remote.on && h && h == g_main_hwnd) {
+        win16_remote.bar = get_hmenu(b_a16(cpu, 0)); win16_remote.bar_new = 1;
+        cpu->ax = 1;
+        b_ret(cpu, 4);
+        return;
+    }
     if (h) GetClientRect(h, &c);
     cpu->ax = (uint16_t)(h && SetMenu(h, get_hmenu(b_a16(cpu, 0))));
     /* A frame the runtime sized to the virtual screen keeps that client area:
@@ -2885,7 +2938,7 @@ void USER_SETMENU(CPU *cpu) {                   /* (hwnd@2, hmenu@0) */
     }
     b_ret(cpu, 4);
 }
-void USER_DRAWMENUBAR(CPU *cpu)     { HWND h = get_hwnd(b_a16(cpu, 0)); if (h) DrawMenuBar(h); b_ret(cpu, 2); }
+void USER_DRAWMENUBAR(CPU *cpu)     { HWND h = get_hwnd(b_a16(cpu, 0)); if (h) DrawMenuBar(h); win16_remote.bar_new = 1; b_ret(cpu, 2); }
 void USER_GETSUBMENU(CPU *cpu) {                /* (hmenu@2, pos@0) */
     HMENU m = get_hmenu(b_a16(cpu, 2));
     cpu->ax = m ? put_hmenu(GetSubMenu(m, (int16_t)b_a16(cpu, 0))) : put_hmenu(CreatePopupMenu());
@@ -3376,8 +3429,10 @@ void USER_GETKEYSTATE(CPU *cpu) {              /* (nVirtKey@0) */
     int vk = b_a16(cpu, 0);
     if (g_sim_on && (vk == VK_LBUTTON || vk == VK_RBUTTON))
         cpu->ax = (g_sim_btn & (vk == VK_LBUTTON ? 1 : 2)) ? 0xFF80 : 0;
-    else
+    else {
+        remote_keys();
         cpu->ax = (uint16_t)GetKeyState(vk);
+    }
     b_ret(cpu, 2);
 }
 
@@ -3656,6 +3711,13 @@ void USER_DELETEMENU(CPU *cpu) {               /* (hmenu@4, item@2, flags@0) */
 void USER_TRACKPOPUPMENU(CPU *cpu) {           /* (hmenu@14, flags@12, x@10, y@8, 0@6, hwnd@4, lprc@0) */
     HMENU m = get_hmenu(b_a16(cpu, 14));
     HWND h = get_hwnd(b_a16(cpu, 4));
+    if (win16_remote.on) {
+        int cmd = m ? win16_remote.menu(m, (int16_t)b_a16(cpu, 10), (int16_t)b_a16(cpu, 8)) : 0;
+        if (cmd && h) PostMessageA(h, WM_COMMAND, (WPARAM)cmd, 0);
+        cpu->ax = m != NULL;
+        b_ret(cpu, 16);
+        return;
+    }
     POINT o = vscreen_origin();
     cpu->ax = (uint16_t)(m && h && TrackPopupMenu(m, b_a16(cpu, 12) & 0x1F, (int16_t)b_a16(cpu, 10) + o.x,
                                                   (int16_t)b_a16(cpu, 8) + o.y, 0, h, NULL));
@@ -3715,7 +3777,7 @@ static void file_dialog(CPU *cpu, int save) {
         OPENFILENAMEA f = { sizeof f };
         char *leaf = strrchr(file, '\\');
         if (leaf) memmove(file, leaf + 1, strlen(leaf + 1) + 1);
-        f.hwndOwner = g_main_hwnd;
+        f.hwndOwner = win16_remote.on ? win16_remote.window() : g_main_hwnd;
         f.lpstrFilter = filt[0] ? filt : NULL; f.nFilterIndex = OF16(20);
         f.lpstrFile = file; f.nMaxFile = sizeof file;
         f.lpstrInitialDir = dir; f.lpstrTitle = title[0] ? title : NULL; f.lpstrDefExt = ext[0] ? ext : NULL;
@@ -3729,7 +3791,7 @@ static void file_dialog(CPU *cpu, int save) {
         if (ok) {
             size_t n = strlen(dir);
             if (_strnicmp(file, dir, n) || file[n] != '\\' || strchr(file + n + 1, '\\')) {
-                MessageBoxA(g_main_hwnd, "The game can only use files in its own folder.", dir, MB_OK | MB_ICONINFORMATION);
+                MessageBoxA(f.hwndOwner, "The game can only use files in its own folder.", dir, MB_OK | MB_ICONINFORMATION);
                 ok = 0;
             } else memmove(file, file + n + 1, strlen(file + n + 1) + 1);
         }

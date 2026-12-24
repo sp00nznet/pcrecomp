@@ -85,6 +85,12 @@ typedef struct {
      * games brought up without it). */
     int destroy_message;
 
+    /* The guest decides what WM_CLOSE does, as on Windows. CivNet asks "Are you
+     * sure you want to Quit?", and lost its frame under the question. 0: the
+     * window is destroyed once the guest has heard it (the PF Magic engines
+     * never do it themselves). */
+    int asks_to_close;
+
     /* WinG blits to a window go through the game's active palette, not the
      * surface's own colour table: WinG with an identity palette shows the
      * palette realised on screen, which is what CivNet sets and animates (its

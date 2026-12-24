@@ -230,6 +230,17 @@ Virtual Springfield) with Scale2x, glow, dithering, CRT curvature and a menu bar
 filter; the Red Alert 2 family's forwarding of input to invisible game windows, which is a
 presenter model of its own.
 
+## A Win16 game
+
+`runtime/win16/present` is that last model for the Win16 host: the game keeps its own GDI
+windows, cloaked, and its frame's surface is copied into the presenter at every refresh. Keys and
+mouse are posted to the window they would have reached, with the modifier keys, pointer and
+buttons the game polls kept in step. The title compiles `win16_present.c`, points
+`present_title`'s hooks at it and calls `win16_present_start()` from `RecompGame.start`. The
+game's menu bar moves to the presenter's window. The X is passed to the game, which may ask first. CivNet (`runtime/civnet.c`) is the example.
+
+`present/scale2x.h` is Scale2x for a title that wants its pixel art smoothed.
+
 ## Adopting it
 
 `include(${PCRECOMP}/cmake/pcrecomp_present.cmake)` and `pcrecomp_present(<target>)` in CMake;
