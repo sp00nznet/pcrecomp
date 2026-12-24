@@ -26,6 +26,9 @@ static uint32_t asked;
 static void own_code(void) { }
 static recomp_func_t code_at(uint32_t va) { asked = va; return va == 0x9000 ? own_code : NULL; }
 
+static int pics, pic_pan;
+static void a_picture(void) { pics++; pic_pan = attr_pan; }
+
 int main(void) {
     static dos32_config cfg;
     C = &cfg;
@@ -173,6 +176,31 @@ int main(void) {
     CHECK(recomp_lookup_manual(0x9000) == own_code && !recomp_lookup_manual(0x9001) && asked == 0x9001);
     asked = 0;
     CHECK(recomp_lookup_manual(HOSTVEC_VA + 9) == hostvec_default && !asked);
+
+    /* Pel panning written once the retrace has begun belongs to the picture of that retrace. */
+    dos32_virtual_clock = 1; dos32_on_retrace = a_picture;
+    frame_hz = 72.0; pan_late = pic_due = 0; attr_data = 0;
+    for (int k = 0; k < 4; k++) {
+        guest_time = 200.0 + (k + 0.9) / 72.0;
+        in8(0x3DA);
+        pics = 0;
+        while (!(in8(0x3DA) & 8)) {}
+        out8(0x3C0, 0x33); out8(0x3C0, (uint8_t)(k * 2));
+        guest_time = 200.0 + (k + 1.5) / 72.0;
+        in8(0x3DA);
+        CHECK(pics == 1 && (!k || pic_pan == k * 2));   /* the first shows the program does it */
+    }
+    guest_time = 200.0 + 5.01 / 72.0;      /* none this time: at the retrace's end, once */
+    pics = 0; in8(0x3DA); CHECK(!pics);
+    guest_time = 200.0 + 5.06 / 72.0;
+    in8(0x3DA); in8(0x3DA); CHECK(pics == 1);
+    for (int k = 0; k <= PAN_WAIT; k++) {  /* and never again: the picture is back at the retrace's start */
+        guest_time = 201.0 + (k + 0.01) / 72.0; pics = 0;
+        in8(0x3DA); CHECK(pics == (k >= PAN_WAIT - 2));
+        guest_time = 201.0 + (k + 0.5) / 72.0;
+        in8(0x3DA); CHECK(pics == 1);
+    }
+    dos32_on_retrace = NULL; dos32_virtual_clock = 0;
 
     printf("dos32 selftest: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
