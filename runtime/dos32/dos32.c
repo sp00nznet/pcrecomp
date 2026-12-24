@@ -640,6 +640,13 @@ static int dac_w, dac_r, dac_c, dac_rc;
 static uint8_t seq_idx, seq[8], crtc_idx, crtc[32], gc_idx, gc[16];
 static double frame_hz = 70.0;       /* the retrace rate */
 static uint8_t misc_out = 0x63;      /* port 3C2h: bits 2-3 pick the dot clock */
+/* A program that scrolls by the pixel sets the start address before the retrace, which latches it, and the pel
+ * panning after the retrace has begun: both are the next picture's. Once one has done so, the hook waits for the
+ * write, or the retrace's end, so that a picture never has the new start with the old panning. PAN_WAIT retraces
+ * without such a write end the waiting: one from a mode's setup must not cost a program that draws in the retrace
+ * its whole pictures. */
+#define PAN_WAIT 70
+static int pan_late, pic_due;        /* retraces left to wait in; this retrace's picture is still to be taken */
 /* The attribute controller, of which only the pel panning is kept. Not in a save state: a program
  * that pans writes it every frame. */
 static uint8_t attr_idx, attr_pan;
@@ -685,7 +692,7 @@ static void crtc_geometry(void) {
 static void set_mode(int mode, int clear) {
     EnterCriticalSection(&video_lock);
     vmode = mode; vbank = 0; vesa_lfb = 0;
-    frame_hz = 70.0; misc_out = 0x63; attr_pan = 0; attr_data = 0;
+    frame_hz = 70.0; misc_out = 0x63; attr_pan = 0; attr_data = 0; pan_late = pic_due = 0;
     if (mode == 0x13) memcpy(crtc, crtc13, sizeof crtc13);
     if (mode == 0x12) {   /* 640x480, 16 colours: four planes, as mode X (Syndicate's missions) */
         vw = 640; vh = 480; vpitch = 80; seq[2] = 15; gc[5] = 0; crtc[0x0C] = crtc[0x0D] = 0; xw = 0;
@@ -815,14 +822,23 @@ int dos32_frame(uint32_t* out, int maxw, int maxh, int* w, int* h) {
 static int spin;
 static long long last_frame;
 
+static void picture(void) {
+    pic_due = 0;
+    if (dos32_on_retrace) dos32_on_retrace();
+}
+
 /* The frame clock, 70 Hz unless a mode X program set another: dos32_on_retrace runs once per frame of guest time,
  * from the poll, whether or not the program ever looks at port 3DAh. */
 static void frame_clock(double t) {
     long long f = (long long)(t * frame_hz);
+    int over = t * frame_hz - (double)f >= 0.05;
     if (f != last_frame) {
+        if (pic_due) picture();
+        if (pan_late) pan_late--;
         last_frame = f;
-        if (dos32_on_retrace) dos32_on_retrace();
-    }
+        pic_due = 1;
+        if (over || !pan_late) picture();
+    } else if (pic_due && over) picture();
 }
 
 static int retrace(void) {
@@ -1849,7 +1865,13 @@ static void out8(uint32_t port, uint8_t v) {
         if ((crtc_idx & 31) < 0x13 && (crtc_idx & 31) != 0x0C && (crtc_idx & 31) != 0x0D) crtc_geometry();
         return;
     case 0x3C0:
-        if (!attr_data) attr_idx = v & 31; else if (attr_idx == 0x13) attr_pan = v & 15;
+        if (!attr_data) attr_idx = v & 31; else if (attr_idx == 0x13) {
+            attr_pan = v & 15;
+            attr_data = 0;                /* first: the hook may look at the screen */
+            if (retrace()) pan_late = PAN_WAIT;
+            if (pic_due) picture();
+            return;
+        }
         attr_data ^= 1;
         return;
     case 0x3C2: misc_out = v; crtc_geometry(); return;
@@ -2116,7 +2138,7 @@ static void reset_machine(void) {
     vram = NULL;
     g_if = 1; in_irq = 0;
     scq_r = scq_w = 0; kb_r = kb_w = 0; port60 = 0; kbc_full = 0;
-    spin = 0; exit_code = 0; frame_hz = 70.0; misc_out = 0x63; attr_pan = 0; attr_data = 0;
+    spin = 0; exit_code = 0; frame_hz = 70.0; misc_out = 0x63; attr_pan = 0; attr_data = 0; pan_late = pic_due = 0;
     memset(port_reads, 0, sizeof port_reads);
     LeaveCriticalSection(&video_lock);
     LeaveCriticalSection(&input_lock);
