@@ -99,6 +99,13 @@ area here as under DOS/4GW, and the Sound Blaster driver's IRQ handler checks
 the PIC's in-service register for a spurious IRQ 7 (`OCW3 0Bh`), which dos32
 answers.
 
+## Code the program writes
+
+A program may compile its pictures into machine code at run time and call that. Nothing can lift it
+ahead of time. `dos32_code_at` asks the host for a function when a call or jump lands on an address with
+no lifted code; such generators write few kinds of instruction, so the host's function can carry them out
+one by one from the bytes. Earthworm Jim's tiles and sprites are drawn that way (its `src/runtime/blit.c`).
+
 ## Guest memory
 
 One 4 GB reservation; guest linear address = offset into it (`g_mem_base`).

@@ -191,6 +191,7 @@ double dos32_speed = 1.0;
 volatile int dos32_quit;
 void (*dos32_on_retrace)(void);
 void (*dos32_on_poll)(void);
+void (*(*dos32_code_at)(uint32_t va))(void);
 int (*dos32_port_in)(uint32_t port, uint8_t* v);
 int (*dos32_port_out)(uint32_t port, uint8_t v);
 
@@ -341,7 +342,8 @@ static void int_stub(void) { recomp_int(stub_n); g_esp += 4; }
 recomp_func_t recomp_lookup_manual(uint32_t va) {
     if (!g_cs_base && va - HOSTVEC_VA < 256) { hostvec_n = va - HOSTVEC_VA; return hostvec_default; }
     if (va - 0x1000u < COMMIT_SIZE - 0x1000u && R8(va) == 0xCD && R8(va + 2) == 0xC3) { stub_n = R8(va + 1); return int_stub; }
-    return module_lookup(va);
+    recomp_func_t f = module_lookup(va);
+    return f || !dos32_code_at ? f : dos32_code_at(va);
 }
 recomp_func_t recomp_lookup_import(uint32_t va) { (void)va; return NULL; }
 
