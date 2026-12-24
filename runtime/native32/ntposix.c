@@ -62,7 +62,7 @@
 #endif
 
 /* ------------------------------------------------------------ register file */
-uint32_t  g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp;
+RECOMP_DEFINE_REGS;   /* and g_cur_func; under RECOMP_X87_RING g_stp and g_sti64p */
 double    g_st[8];
 int       g_fp_top;
 uint16_t  g_fpu_cw = 0x027F;
@@ -72,12 +72,11 @@ xmm_t     g_xmm[8];
 uint32_t  g_mxcsr = 0x1F80;
 uint32_t  g_fs_base, g_gs_base, g_es_base, g_cs_base;
 ptrdiff_t g_mem_base = 0;
-uint32_t  g_cur_func;
 uint32_t  g_icall_trace[ICALL_TRACE_SIZE], g_icall_from[ICALL_TRACE_SIZE];
 uint32_t  g_icall_trace_idx, g_icall_count;
 #ifdef RECOMP_X87_RING
-double   g_stbuf[X87_RING], *g_stp = g_stbuf + X87_RING / 2;
-int64_t  g_sti64buf[X87_RING], *g_sti64p = g_sti64buf + X87_RING / 2;
+double   g_stbuf[X87_RING];
+int64_t  g_sti64buf[X87_RING];
 void recomp_x87_recentre(void) {
     double v[8];
     int64_t w[8];

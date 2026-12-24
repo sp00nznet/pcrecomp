@@ -23,7 +23,7 @@ static const char* export_name(HMODULE h, unsigned ord);
 
 /* ------------------------------------------------------------ register file */
 
-uint32_t  g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp;
+RECOMP_DEFINE_REGS;   /* and g_cur_func */
 double    g_st[8];
 int       g_fp_top;
 uint16_t  g_fpu_cw = 0x027F;
@@ -33,8 +33,7 @@ xmm_t     g_xmm[8];
 uint32_t  g_mxcsr = 0x1F80;
 uint32_t  g_fs_base, g_gs_base;
 ptrdiff_t g_mem_base = 0;
-uint32_t g_es_base, g_cs_base, g_ds_base, g_ss_base;   /* Win9x segment bases (vxd32.c sets them) */
-uint32_t  g_cur_func;
+uint32_t g_es_base, g_cs_base, g_ds_base, g_ss_base;   /* Win9x segment bases (vxd32.c sets them) */
 uint32_t  g_icall_trace[ICALL_TRACE_SIZE], g_icall_from[ICALL_TRACE_SIZE];
 uint32_t  g_icall_trace_idx, g_icall_count;
 

@@ -26,8 +26,6 @@
 #include "native32.h"
 #include "ntguest.h"
 
-extern uint32_t g_cur_func;
-
 static void ustr(uint8_t* at, const wchar_t* s) {
     size_t n = wcslen(s) * 2;
     wchar_t* copy = (wchar_t*)calloc(1, n + 2);

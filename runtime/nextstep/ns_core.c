@@ -13,7 +13,7 @@
 #endif
 
 /* ---- register file, as recomp_types.h expects ---------------------------- */
-uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp;
+RECOMP_DEFINE_REGS;   /* and g_cur_func */
 uint16_t g_seg_cs, g_seg_ds, g_seg_es, g_seg_fs, g_seg_gs, g_seg_ss;
 uint32_t g_fs_base, g_gs_base;
 double   g_st[8];
@@ -23,7 +23,6 @@ uint64_t g_mm[8];
 xmm_t    g_xmm[8];
 uint32_t g_mxcsr = 0x1F80;
 ptrdiff_t g_mem_base;
-uint32_t g_cur_func;
 uint32_t g_icall_trace[ICALL_TRACE_SIZE], g_icall_from[ICALL_TRACE_SIZE];
 uint32_t g_icall_trace_idx, g_icall_count;
 #ifdef RECOMP_TRACE

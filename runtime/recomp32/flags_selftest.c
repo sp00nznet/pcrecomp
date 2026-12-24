@@ -18,7 +18,7 @@
 #define RECOMP_GENERATED_CODE     /* the register names, as in lifted C */
 #include "recomp_types.h"
 
-uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp, g_cur_func;
+RECOMP_DEFINE_REGS;
 ptrdiff_t g_mem_base;
 uint32_t g_icall_trace[ICALL_TRACE_SIZE], g_icall_from[ICALL_TRACE_SIZE];
 uint32_t g_icall_trace_idx, g_icall_count;

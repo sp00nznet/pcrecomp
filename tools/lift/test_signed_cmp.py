@@ -33,7 +33,7 @@ CONDITIONS = [("CMP_L", "<"), ("CMP_LE", "<="), ("CMP_G", ">"), ("CMP_GE", ">=")
 WIDTHS = [(16, "uint16_t", "int16_t"), (8, "uint8_t", "int8_t")]
 RIGHT = [0, 1, 5, -1, -5, None]     # None: not a constant
 # what the header's inline functions refer to, as in flags_selftest.c
-GLOBALS = """uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp, g_cur_func;
+GLOBALS = """RECOMP_DEFINE_REGS;
 ptrdiff_t g_mem_base;
 uint32_t g_icall_trace[ICALL_TRACE_SIZE], g_icall_from[ICALL_TRACE_SIZE], g_icall_trace_idx, g_icall_count;
 recomp_func_t recomp_lookup_manual(uint32_t va) { (void)va; return NULL; }

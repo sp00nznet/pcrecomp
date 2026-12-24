@@ -14,7 +14,7 @@
 #define RECOMP_HOSTDATA __declspec(dllimport)   /* a part DLL: the data is the host exe's */
 #elif defined(_MSC_VER) && defined(RECOMP_PARTS)
 #define RECOMP_HOSTDATA __declspec(dllexport)   /* the host of part DLLs (uninitialised globals escape export-all) */
-#else
+#elif !defined(RECOMP_HOSTDATA)   /* a build may set it (bench/armspeed tries hidden visibility) */
 #define RECOMP_HOSTDATA
 #endif
 
@@ -47,6 +47,60 @@ static inline uint64_t __rdtsc(void) {
  * since most VC6 code uses FPO (Frame Pointer Omission).
  * ============================================================ */
 
+/* RECOMP_REG_STRUCT (opt-in, the whole build): the registers, the flags and the
+ * counters every call and function entry touches are members of one struct, so
+ * a function finds them all from one address. On arm64 each separate global
+ * costs its own address (adrp + ldr/add, through the GOT on macOS), and two
+ * neighbours can be loaded or stored by one ldp/stp. A host defines either
+ * form with RECOMP_DEFINE_REGS. */
+#ifdef RECOMP_REG_STRUCT
+#if defined(_MSC_VER)
+__declspec(align(64))
+#endif
+struct recomp_regs {
+    uint32_t r_eax, r_ecx, r_edx, r_ebx, r_esp, r_esi, r_edi, r_ebp;
+    uint32_t r_flag_k, r_flag_a, r_flag_b, r_flag_cf;
+    uint32_t r_cur_func, r_backedges, r_alias_entry;
+#ifdef RECOMP_X87_RING
+    double  *r_stp;
+    int64_t *r_sti64p;
+#endif
+}
+#if !defined(_MSC_VER)
+__attribute__((aligned(64)))
+#endif
+;
+extern RECOMP_HOSTDATA struct recomp_regs g_regs;
+#define g_eax g_regs.r_eax
+#define g_ecx g_regs.r_ecx
+#define g_edx g_regs.r_edx
+#define g_ebx g_regs.r_ebx
+#define g_esp g_regs.r_esp
+#define g_esi g_regs.r_esi
+#define g_edi g_regs.r_edi
+#define g_ebp g_regs.r_ebp
+#define g_flag_k g_regs.r_flag_k
+#define g_flag_a g_regs.r_flag_a
+#define g_flag_b g_regs.r_flag_b
+#define g_flag_cf g_regs.r_flag_cf
+#define g_cur_func g_regs.r_cur_func
+#define g_backedges g_regs.r_backedges
+#define g_alias_entry g_regs.r_alias_entry
+#ifdef RECOMP_X87_RING
+#define g_stp g_regs.r_stp
+#define g_sti64p g_regs.r_sti64p
+#define RECOMP_DEFINE_REGS struct recomp_regs g_regs = { .r_stp = g_stbuf + X87_RING / 2, .r_sti64p = g_sti64buf + X87_RING / 2 }
+#else
+#define RECOMP_DEFINE_REGS struct recomp_regs g_regs
+#endif
+#else
+#ifdef RECOMP_X87_RING
+#define RECOMP_DEFINE_REGS uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp, g_cur_func; \
+    double *g_stp = g_stbuf + X87_RING / 2; int64_t *g_sti64p = g_sti64buf + X87_RING / 2
+#else
+#define RECOMP_DEFINE_REGS uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp, g_cur_func
+#endif
+
 /* Volatile (caller-saved) registers */
 extern RECOMP_HOSTDATA uint32_t g_eax, g_ecx, g_edx, g_esp;
 
@@ -57,6 +111,7 @@ extern RECOMP_HOSTDATA uint32_t g_eax, g_ecx, g_edx, g_esp;
  * Real x86 has one ebp; FPO functions that never touch it simply pass the
  * caller's through, which is exactly the behaviour we want. */
 extern RECOMP_HOSTDATA uint32_t g_ebx, g_esi, g_edi, g_ebp;
+#endif /* RECOMP_REG_STRUCT */
 
 /* The x87 FPU stack is GLOBAL (8 shared registers), not per-function: helpers
  * like __ftol receive their argument on the FPU stack from the caller, and the
@@ -89,7 +144,9 @@ extern RECOMP_HOSTDATA uint16_t g_fpu_cw;
 #ifndef RECOMP_WEAK_INIT
 #define RECOMP_WEAK_INIT(v) = v
 #endif
+#ifndef RECOMP_REG_STRUCT
 RECOMP_WEAK uint32_t g_flag_k, g_flag_a, g_flag_b, g_flag_cf;
+#endif
 #define RECOMP_FLAGS_OUT() (g_flag_k = _flag_k, g_flag_a = _flag_a, g_flag_b = _flag_b, g_flag_cf = _cf)
 #define RECOMP_FLAGS_IN()  (_flag_k = g_flag_k, _flag_a = g_flag_a, _flag_b = g_flag_b, _cf = g_flag_cf)
 
@@ -317,20 +374,20 @@ static inline void MEMSET16(void* dst, uint16_t val, uint32_t count) {
 #ifdef RECOMP_DOS32_VGA
 /* runtime/dos32's Mode X: a VGA-to-VGA copy in write mode 1 goes through the
  * latches, all four planes at once. 1 = handled. Projects opt in. */
-int recomp_vga_movs(uint32_t edi, uint32_t esi, uint32_t n, uint32_t esz, int df);
+int recomp_vga_movs(uint32_t to, uint32_t from, uint32_t n, uint32_t esz, int df);
 #endif
-static inline void recomp_rep_movs(uint32_t edi, uint32_t esi, uint32_t n, uint32_t esz, int df) {
+static inline void recomp_rep_movs(uint32_t to, uint32_t from, uint32_t n, uint32_t esz, int df) {
     uint32_t b = n * esz;
 #ifdef RECOMP_DOS32_VGA
-    if (edi - 0xA0000u < 0x10000u && recomp_vga_movs(edi, esi, n, esz, df)) return;
+    if (to - 0xA0000u < 0x10000u && recomp_vga_movs(to, from, n, esz, df)) return;
 #endif
-    if (df > 0 ? edi - esi >= b : esi - edi >= b) {
-        if (df > 0) memmove((void*)ADDR(edi), (void*)ADDR(esi), b);
-        else memmove((void*)ADDR(edi - b + esz), (void*)ADDR(esi - b + esz), b);
+    if (df > 0 ? to - from >= b : from - to >= b) {
+        if (df > 0) memmove((void*)ADDR(to), (void*)ADDR(from), b);
+        else memmove((void*)ADDR(to - b + esz), (void*)ADDR(from - b + esz), b);
         return;
     }
-    for (uint32_t i = 0; i < n; i++, edi += df * esz, esi += df * esz)
-        memcpy((void*)ADDR(edi), (void*)ADDR(esi), esz);
+    for (uint32_t i = 0; i < n; i++, to += df * esz, from += df * esz)
+        memcpy((void*)ADDR(to), (void*)ADDR(from), esz);
 }
 
 /* ============================================================
@@ -1120,8 +1177,12 @@ static inline uint32_t sse_cmp_pred(double a, double b, int p) {
  * it) when it nears an end. Host: g_stbuf/g_sti64buf/g_stp/g_sti64p and
  * recomp_x87_recentre (win32hle host_lite.c). */
 #define X87_RING 4096
-extern RECOMP_HOSTDATA double  g_stbuf[X87_RING], *g_stp;
-extern RECOMP_HOSTDATA int64_t g_sti64buf[X87_RING], *g_sti64p;
+extern RECOMP_HOSTDATA double  g_stbuf[X87_RING];
+extern RECOMP_HOSTDATA int64_t g_sti64buf[X87_RING];
+#ifndef RECOMP_REG_STRUCT
+extern RECOMP_HOSTDATA double  *g_stp;
+extern RECOMP_HOSTDATA int64_t *g_sti64p;
+#endif
 void recomp_x87_recentre(void);
 #define g_st_i64 g_sti64p
 static inline void fp_push_ring(double val, int64_t shadow) {
@@ -1304,7 +1365,9 @@ static inline void CPUID_impl(uint32_t eax_val, uint32_t ebx_val, uint32_t ecx_v
 
 /* The VA of the function currently executing (see RECOMP_ENTER below); an
  * unresolved dispatch is far more useful with its caller named. */
+#ifndef RECOMP_REG_STRUCT
 extern RECOMP_HOSTDATA uint32_t g_cur_func;
+#endif
 
 /* Enter a lifted body at an address inside it, not at its start. An alias
  * entry (a catalog entry inside another function's code) lifts as a stub that
@@ -1313,7 +1376,9 @@ extern RECOMP_HOSTDATA uint32_t g_cur_func;
  * alias_entries). Without it every alias is a second copy of the rest of its
  * parent. One instance is enough: it is set and read with no guest code in
  * between, under the machine lock. */
+#ifndef RECOMP_REG_STRUCT
 RECOMP_WEAK uint32_t g_alias_entry;
+#endif
 
 /* ICALL trace ring buffer for crash diagnostics.
  *
@@ -1571,7 +1636,9 @@ static __attribute__((noinline, cold, unused)) void recomp_itail_miss(uint32_t v
 /* Always-on: the VA of the function currently executing. A plain global store
  * (no call), so unlike the ring tracer below it doesn't force register reloads --
  * useful for pinning a crash to a function without perturbing codegen. */
+#ifndef RECOMP_REG_STRUCT
 extern RECOMP_HOSTDATA uint32_t g_cur_func;
+#endif
 
 #ifdef RECOMP_TRACE
 #define RECOMP_ENTER_SIZE 1024
@@ -1607,7 +1674,7 @@ void recomp_eh_pop(recomp_ehframe_t* f);
 /* A guest longjmp (setjmp's other half): the frame whose body owns guest
  * stack address esp, and the jump back into it at resume, with the guest
  * registers already set. Never returns. */
-recomp_ehframe_t* recomp_eh_owner(uint32_t esp);
+recomp_ehframe_t* recomp_eh_owner(uint32_t sp);
 void recomp_eh_resume(recomp_ehframe_t* f, uint32_t resume);
 #define RECOMP_EH_ENTER() RECOMP_EH_FRAME(4u, NULL)
 /* A body that installs an MSVC exception frame (__try or C++ try): `off` and
@@ -1636,7 +1703,9 @@ void recomp_eh_resume(recomp_ehframe_t* f, uint32_t resume);
  * all a native call does. The counter is global and unsynchronised on purpose:
  * only the thread holding the machine runs lifted code. */
 RECOMP_WEAK void (*recomp_yield_hook)(void);
+#ifndef RECOMP_REG_STRUCT
 RECOMP_WEAK uint32_t g_backedges;
+#endif
 #ifndef RECOMP_YIELD_EVERY
 #define RECOMP_YIELD_EVERY 0x10000u
 #endif

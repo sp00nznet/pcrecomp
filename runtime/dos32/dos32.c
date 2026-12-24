@@ -169,7 +169,7 @@ static intptr_t _findfirst(const char* path, struct _finddata_t* fd) {
 #include "dos32.h"
 
 /* ---- CPU state the lifted code links against --------------------------- */
-uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp;
+RECOMP_DEFINE_REGS;   /* and g_cur_func */
 double   g_st[8];
 int      g_fp_top;
 uint16_t g_fpu_cw = 0x037F;
@@ -182,7 +182,6 @@ uint32_t g_fs_base, g_gs_base, g_es_base, g_cs_base;
  * peek/poke copy through a selector in ds); the rest address flat. */
 uint32_t g_ds_base;
 ptrdiff_t g_mem_base;
-uint32_t g_cur_func;
 uint32_t g_icall_trace[ICALL_TRACE_SIZE], g_icall_from[ICALL_TRACE_SIZE];
 uint32_t g_icall_trace_idx, g_icall_count;
 

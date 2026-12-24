@@ -26,13 +26,13 @@
 /* ------------------------------------------------------------ register file
  * recomp_types.h declares these extern; exactly one translation unit defines
  * them, and for a win32hle host that is here. (Mirrors native32.c.) */
-uint32_t  g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp;
+RECOMP_DEFINE_REGS;   /* and g_cur_func; under RECOMP_X87_RING g_stp and g_sti64p */
 double    g_st[8];
 int       g_fp_top;
 #ifdef RECOMP_X87_RING
 /* the x87 stack, a pointer into a long buffer (recomp_types.h fp_push_ring) */
-double   g_stbuf[X87_RING], *g_stp = g_stbuf + X87_RING / 2;
-int64_t  g_sti64buf[X87_RING], *g_sti64p = g_sti64buf + X87_RING / 2;
+double   g_stbuf[X87_RING];
+int64_t  g_sti64buf[X87_RING];
 void recomp_x87_recentre(void) {
     double v[8];
     int64_t w[8];
@@ -51,7 +51,6 @@ xmm_t     g_xmm[8];
 uint32_t  g_mxcsr = 0x1F80;
 uint32_t  g_fs_base, g_gs_base;
 ptrdiff_t g_mem_base = 0;   /* flat: 0; based: set by hle_mem_init (guest_mem.c) */
-uint32_t  g_cur_func;
 const char *g_cur_import;
 uint32_t  g_icall_trace[ICALL_TRACE_SIZE], g_icall_from[ICALL_TRACE_SIZE];
 uint32_t  g_icall_trace_idx, g_icall_count;
