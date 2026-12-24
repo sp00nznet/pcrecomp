@@ -9,7 +9,7 @@
  *   0x00000080  copy of the command tail
  *   0x00000100  PSP (selector SEL_PSP)
  *   0x00000400  BIOS data area: tick count at 0x46C, shift flags at 0x417
- *   0x00001000  conventional memory for DPMI 0100h, up to 0x9F000
+ *   0x00008000  conventional memory for DPMI 0100h, up to 0x9F000
  *   0x000A0000  VGA window
  *   image_base  the LE objects (0x400000 by convention)
  *   HEAP_LO     DPMI 0501h / int 21h 48h blocks
@@ -196,7 +196,8 @@ int (*dos32_port_out)(uint32_t port, uint8_t v);
 
 /* ---- layout ------------------------------------------------------------- */
 #define HEAP_LO      0x01000000u
-#define CONV_LO      0x00001000u
+#define CONV_LO      0x00008000u   /* DOS and the extender are below: a program may refuse a block
+                                    * under 7C00h (The Need for Speed) */
 #define CONV_HI      0x0009F000u
 #define VRAM_SIZE    0x00400000u   /* 4 MB, 1024x768x8 with room */
 /* The default interrupt handlers' addresses, one per vector: nothing is stored there. Below 64K as

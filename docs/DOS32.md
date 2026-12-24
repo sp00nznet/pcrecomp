@@ -111,7 +111,7 @@ The host may be 64-bit, and no host pointer ever appears in guest memory.
 | `0x00000100` | PSP (selector `0x24`) |
 | `0x00000400` | BIOS data area: tick count at `0x46C`, shift flags at `0x417` |
 | `0x00000E00` | default interrupt handlers (dispatch addresses only; below 64K, as DOS/4GW's) |
-| `0x00001000`..`0x9F000` | conventional memory, DPMI `0100h` |
+| `0x00008000`..`0x9F000` | conventional memory, DPMI `0100h` (604 KB; below it is where DOS and the extender are) |
 | `0x000A0000` | VGA window |
 | image base | the LE objects (Theme Park: `0x400000`) |
 | `0x01000000`..`0x05000000` | DPMI `0501h` / int 21h `48h` heap, 64 MB |

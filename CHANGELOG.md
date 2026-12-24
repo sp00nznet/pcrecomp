@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### dos32: conventional memory starts at 32 KB
+- DPMI `0100h` gave blocks from 4 KB up, where DOS itself is. The Need for
+  Speed takes such a block for a broken one and stops ("INVALID DOS SEGMENT") (#353).
+
 ### dos32: a CD's files, read by sector
 - MSCDEX's directory entry (int 2Fh `150Fh`) and the CD device's read (request
   `80h`), with read ahead and seek: The Need for Speed streams its tracks and
