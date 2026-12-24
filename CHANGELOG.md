@@ -5,6 +5,17 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### dos32: conventional memory starts at 32 KB
+- DPMI `0100h` gave blocks from 4 KB up, where DOS itself is. The Need for
+  Speed takes such a block for a broken one and stops ("INVALID DOS SEGMENT") (#353).
+
+### dos32: a CD's files, read by sector
+- MSCDEX's directory entry (int 2Fh `150Fh`) and the CD device's read (request
+  `80h`), with read ahead and seek: The Need for Speed streams its tracks and
+  films that way. No disc image is needed: each file asked for gets sectors of
+  its own, a read runs on from one into the next, and one that guest memory
+  cannot hold is refused. Covered by `dos32_selftest.c` (#352).
+
 ### Win16 host: CivNet plays
 - Window handles, WinG DCs and surfaces, and memory selectors are recycled;
   long sessions ran out of each.
@@ -17,6 +28,12 @@ versions follow [SemVer](https://semver.org/).
 - `ne_codemap`: MSC's sparse switch on 32-bit values.
 
 ### Added
+- lift32: `tools/lift/flags_plan.py`, an optional pass over generated C: a call or a return stops writing
+  the flags out where nobody can read them. A lifted Borland compiler runs 7-8% faster; other programs may
+  gain nothing. `--trust-abi`, which most of that needs, is an assumption about the program: check it with a
+  run built with `RECOMP_FLAGS_CHECK`. Without the pass nothing changes. (idea by @ostoich, #290)
+- dos32 mss: `mss_set_sample_file`, AIL_set_sample_file: a WAV or VOC image on a handle the program already
+  has. (Destruction Derby, #354)
 - lift16: `DIV0_RETRY_FN`, for a game whose INT 0 handler counts on the divide running again, as on a 286
   and later (Red Baron's halves the dividend until the quotient fits). Off by default, and the output is
   then byte for byte the same. (#348)

@@ -20,7 +20,7 @@ It is a liveness analysis over the C text itself, so it sees what the C reads
   ret[f]  the ones somebody may read after f returns
 
 A `ret` in f loses its FLAGS_OUT when ret[f] is empty; a direct call to f
-becomes RECOMP_CALL_K(f, k | 16), without the hand-over, when in[f] is empty.
+becomes RECOMP_CALL_F(f, k), without the hand-over, when in[f] is empty.
 Indirect calls and jumps keep theirs, and are assumed to reach every function
 whose address is taken: exported, or its VA found in a PE (any four bytes) or
 as a constant in the C. What an indirect call's flags are read for counts for
@@ -30,13 +30,25 @@ exported function that ends in an indirect call. Red Alert 2 keeps half its
 hand-overs that way, and has 8 functions (of 24,953) whose flags a direct
 caller can read.
 
---trust-abi leaves out what no compiler's calling convention does: flags do
-not cross an indirect *call*, in either direction, do not come back from the
-unknown target of a tail jump, and code outside the program reads none from an
-export. Direct calls and jumps are followed as before, and so are flags that
-a callee left and an unknown tail target may read (the CRT's float dispatch). Hand-written assembly can break it, so try it with
-RECOMP_FLAGS_CHECK, and name what it finds with --keep.
-RECOMP_FLAGS_CHECK (recomp_types.h) reports a read of a dropped hand-over.
+--trust-abi ASSUMES that no flags cross an indirect *call*, in either
+direction, that none come back from the unknown target of a tail jump, and that
+code outside the program reads none from an export. No compiler's calling
+convention does any of that, but hand-written assembly can, and then a branch
+goes the wrong way with no error. Nothing here can prove it for a program, so
+check it by running one:
+
+  1. build the rewritten gen with -DRECOMP_FLAGS_CHECK (recomp_types.h)
+  2. play or test as much of the program as you can, and look for
+     "FLAGS: dropped flags read in sub_XXXXXXXX" in its stderr
+  3. for each one, lift afresh and name the function whose flags it wanted
+     (the callee that sub calls just before, as a rule) with --keep
+
+A clean run speaks only for the code that ran. The check sees the reads through
+recomp_types.h's helpers (recomp_cond, recomp_eflags, recomp_carry) and the
+plain reads of the carry, which this pass wraps in RECOMP_CF for it. A report
+may also be a value nobody uses (a rotate saves all the flags). Direct
+calls and jumps are followed as without the option, and so are flags that a
+callee left and an unknown tail target may read (the CRT's float dispatch).
 
 An exported function always writes its flags (without --trust-abi): its caller
 may be code this pass never sees. So may the caller of any other function whose
@@ -60,13 +72,16 @@ _FUNC = re.compile(r'^void (\w+)\(void\) \{')
 _LABEL = re.compile(r'^(L_[0-9A-Fa-f]{8})\s*:(?!:)')
 _GOTO = re.compile(r'\bgoto (\w+);')
 _VAR = re.compile(r'\b(_flag_[kab]|_cf)\b')
-_CALL = re.compile(r'\bRECOMP_CALL(_K|_SS)?\((\w+)')
+_CALL = re.compile(r'\bRECOMP_CALL(_[KF]|_SS)?\((\w+)')
+_DIRECT = re.compile(r'\bRECOMP_CALL(?:_K)?\((\w+)(?:, (\w+))?\)')       # k as lift32 writes it: 0x3u
 _ICALL = re.compile(r'\bRECOMP_ICALL(?:_SS)?\((.*)')
 _ITAIL = re.compile(r'\b(?:RECOMP_ITAIL|RECOMP_RET_JUMP)\((?:0x([0-9A-Fa-f]{8})u\))?')
 _RET = re.compile(r'RECOMP_FLAGS_OUT\(\); (?=esp \+= \d+; (?:\{ [^{}]*)?return;)')
 _ASSIGN = re.compile(r'^(_flag_[kab]|_cf) = (?!=)([^;]*)$')
 _TARGET = re.compile(r'\b(_flag_[kab]|_cf) = (?!=)')
 _ENTER = re.compile(r'\bRECOMP_ENTER\(0x([0-9A-Fa-f]{8})u\)')
+# a plain read of the carry: not `, _cf`, an argument of a helper that checks it itself
+_RAW_CF = re.compile(r'(?<!, )(?<!RECOMP_CF\()\b_cf\b(?! = )')
 _CONST = re.compile(r'0x([0-9A-Fa-f]{5,8})u?\b')
 _ALIAS = re.compile(r'^void (\w+)\(void\) \{ g_alias_entry = 0x([0-9A-Fa-f]{8})u; (\w+)\(\); \}')
 
@@ -358,11 +373,12 @@ class Plan:
         self.inn = {n: self.own[n] | (self.thru[n] & self.ret[n]) for n in names}
 
     def rewrite(self):
-        """Edit the lines; how many rets and calls lost their hand-over, of how many."""
+        """Edit the lines: how many rets and calls lost their hand-over, of how many."""
         rets = calls = rets0 = calls0 = 0
         for f in self.fns.values():
             lines = self.files[f.file]
             for n in f.nodes:
+                lines[n.line] = _RAW_CF.sub('RECOMP_CF(_cf)', lines[n.line])
                 if n.ret:
                     rets0 += 1
                     if not self.ret[f.name]:
@@ -371,12 +387,8 @@ class Plan:
                 if n.call:
                     calls0 += 1
                     if n.call in self.inn and not self.inn[n.call]:
-                        new = re.sub(r'\bRECOMP_CALL\((\w+)\)', r'RECOMP_CALL_K(\1, 16)', lines[n.line], count=1)
-                        if new == lines[n.line]:
-                            new = re.sub(r'\bRECOMP_CALL_K\((\w+), (\d+)\)',
-                                         lambda m: 'RECOMP_CALL_K(%s, %d)' % (m.group(1), int(m.group(2)) | 16),
-                                         new, count=1)
-                        calls += new != lines[n.line] or '_K(' in new
+                        new = _DIRECT.sub(lambda m: 'RECOMP_CALL_F(%s, %s)' % (m.group(1), m.group(2) or 0), lines[n.line], count=1)
+                        calls += 'RECOMP_CALL_F(' in new
                         lines[n.line] = new
         return rets, rets0, calls, calls0
 
@@ -448,7 +460,7 @@ def selftest():
                      '    if (recomp_cond(_flag_k, _flag_a, _flag_b, CC_E)) goto L_00401018;\n'
                      '    RECOMP_CALL(sub_00401020); /* call */\n    RECOMP_FLAGS_IN();\nL_00401018:\n' + cmp_),
         fn(0x401020, cmp_),                                            # its flags die in 401010's cmp
-        fn(0x401030, cmp_ + '    RECOMP_CALL_K(sub_00401040, 3); /* call */\n    RECOMP_FLAGS_IN();\n' + cmp_),
+        fn(0x401030, cmp_ + '    RECOMP_CALL_K(sub_00401040, 0x3u); /* call */\n    RECOMP_FLAGS_IN();\n' + cmp_),
         fn(0x401040, '    if (recomp_cond(_flag_k, _flag_a, _flag_b, CC_E)) goto L_00401044;\n    eax = 0;\nL_00401044:\n'),
         # a tail jump: 401060's flags are 401050's, which 401070 tests
         'void sub_00401050(void) {\n' + head + '    RECOMP_ENTER(0x00401050u);\n'
@@ -468,6 +480,7 @@ def selftest():
         fn(0x4010E0, '    eax = ecx;\n'),
         fn(0x4010F0, cmp_ + '    RECOMP_CALL(sub_004010E0);\n    if (CMP_EQ(_flag_a, _flag_b)) goto L_004010F0;\n'),
         fn(0x401100, '    RECOMP_CALL(sub_00401020);\n    RECOMP_CALL(sub_004010E0);\n' + cmp_),
+        fn(0x401110, '    RECOMP_CALL_K(sub_00401000, 0x5u); /* call */\n    RECOMP_FLAGS_IN();\n' + cmp_),
         fn(0x401090, '    RECOMP_CALL(sub_00401080);\n    RECOMP_FLAGS_IN();\n    RECOMP_CALL(project_hook);\n'),
     ])
     d = tempfile.mkdtemp(prefix='flags-plan-')
@@ -488,10 +501,13 @@ def selftest():
         out = lambda va: 'RECOMP_FLAGS_OUT(); esp' in body(va)
         assert out(0x401000) and out(0x401060) and out(0x401080), text
         assert not any(out(v) for v in (0x401010, 0x401020, 0x401030, 0x401040, 0x401070, 0x401090)), text
-        assert 'RECOMP_CALL_K(sub_00401020, 16)' in text and 'RECOMP_CALL_K(sub_00401000, 16)' in text
-        assert 'RECOMP_CALL_K(sub_00401040, 3)' in text, '401040 reads flags on entry'
+        assert 'RECOMP_CALL_F(sub_00401020, 0)' in text and 'RECOMP_CALL_F(sub_00401000, 0)' in text
+        assert 'RECOMP_CALL_F(sub_00401000, 0x5u)' in text, 'the mask a call already had is kept'
+        assert 'RECOMP_CALL_K(sub_00401040, 0x3u)' in text, '401040 reads flags on entry'
         assert 'RECOMP_CALL(sub_00401080)' in text and 'RECOMP_CALL(project_hook)' in text
-        assert 'RECOMP_CALL_K(sub_004010A0, 16)' in text and 'RECOMP_CALL(sub_004010C0)' in text
+        assert 'RECOMP_CALL_F(sub_004010A0, 0)' in text and 'RECOMP_CALL(sub_004010C0)' in text
+        assert 'eax = (RECOMP_CF(_cf) != 0);' in body(0x401070) and 'uint32_t _cf = 0;' in body(0x401070), text
+        assert 'recomp_flags_pack(eax, _cf, 0, 0)' in body(0x4010A0), text
         assert out(0x4010E0) and 'RECOMP_CALL(sub_004010E0)' in body(0x4010F0) and not out(0x401020), text
         # with nothing known about addresses, everything stays exported
         plan = run([d], [])[0]
@@ -508,7 +524,9 @@ def main():
     ap.add_argument('--pe', action='append', default=[], help='a lifted module (at the base it was lifted at)')
     ap.add_argument('--keep', action='append', default=[], type=lambda v: int(v, 16), help='a function (hex VA) that always writes its flags')
     ap.add_argument('--trust-abi', action='store_true',
-                    help='no flags cross an indirect call, come back from an unknown tail target, or reach code outside the program')
+                    help='ASSUME no flags cross an indirect call, come back from an unknown tail target, or reach code outside '
+                         'the program. Unproven: hand-written assembly breaks it silently. Run the result once built with '
+                         '-DRECOMP_FLAGS_CHECK, and --keep what it reports (see the top of this file)')
     ap.add_argument('-n', '--dry-run', action='store_true', help='report, write nothing')
     ap.add_argument('--selftest', action='store_true')
     a = ap.parse_args()
@@ -529,6 +547,9 @@ def main():
         print('    return: ' + ' '.join(sorted(out)))
     if not a.dry_run:
         plan.write()
+        if a.trust_abi:
+            print('[!] --trust-abi is an assumption about this program. Before you ship it, build with '
+                  '-DRECOMP_FLAGS_CHECK, run it, and look for "FLAGS: dropped flags read" (see --help)')
 
 
 if __name__ == '__main__':

@@ -133,6 +133,7 @@ or IDA, whatever the architecture.
 | `lift64_cpu.py` | x86-64 -> C: 32-bit writes zero-extend, RIP-relative operands rebuilt, 16 GPRs + 16 XMM, SSE2 packed integer, quadword string ops, `cpuid` forwarded. x87 and MMX deliberately emit `RECOMP_TODO` |
 | `translator.py` | `python -m tools`: the default 32-bit pipeline, analyse -> disassemble -> lift -> split into files |
 | `generate.py` | Fast 32-bit generation: one linear sweep, split on known boundaries |
+| `flags_plan.py` | Optional, over a finished 32-bit gen: no flags written out at calls and returns where nobody reads them ([docs/PIPELINE.md](docs/PIPELINE.md)) |
 | `generate64.py` | Whole-PE x86-64 driver: chunked TUs, declarations, dispatch table, import map. It also finishes the catalog (below) |
 | `difftest.py` | Lifted C vs Unicorn for x86-32, every register, flag and byte compared; `--pe` does it a whole function at a time on a game's own code |
 | `difftest16.py` | The same for x86-16, on raw bytes or a real NE segment (`--ne`) |

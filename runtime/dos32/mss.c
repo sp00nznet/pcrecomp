@@ -389,3 +389,15 @@ void mss_allocate_file_sample(void (*lifted)(void)) {
     if (s) s->file = 1;
     ret(s ? s->va : 0);
 }
+
+/* AIL_set_sample_file(S, file_image, block): the same, on a handle the program already has: 1, or 0
+ * for an image it can't play. The handle stays the program's when the sample ends, and what it is
+ * playing goes on until the next AIL_start_sample. */
+void mss_set_sample_file(void (*lifted)(void)) {
+    (void)lifted;
+    smp_t* s = S_of(ARG(0));
+    uint32_t img = ARG(1);
+    int ok = s && parse_file(s, img);
+    if (!ok) fprintf(stderr, "[mss] not a WAV or VOC image at %08X\n", img);
+    ret((uint32_t)ok);
+}
