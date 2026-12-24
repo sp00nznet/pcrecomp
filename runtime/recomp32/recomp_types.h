@@ -153,6 +153,9 @@ RECOMP_WEAK uint32_t g_flag_k, g_flag_a, g_flag_b, g_flag_cf;
  * read of it: a hand-over the plan was wrong to drop. */
 #define FK_DROPPED 0xBDu
 #ifdef RECOMP_FLAGS_CHECK
+#ifndef RECOMP_REG_STRUCT
+extern RECOMP_HOSTDATA uint32_t g_cur_func;
+#endif
 #define RECOMP_FLAGS_DROP() (g_flag_k = FK_DROPPED)
 #define RECOMP_FLAGS_CHECKED(kind) do { static int _n; if (((kind) & 0xFFu) == FK_DROPPED && _n++ < 20) \
     fprintf(stderr, "FLAGS: dropped flags read in sub_%08X\n", g_cur_func); } while (0)
@@ -1590,7 +1593,7 @@ void recomp_abi_violation(uint32_t caller, uint32_t mask);
 #define RECOMP_CALL_K(func, k) do { \
     uint32_t _caller = g_cur_func; \
     PUSH32(esp, RECOMP_RETADDR); \
-    if (!((k) & 16)) RECOMP_FLAGS_OUT(); \
+    if (!((k) & 16)) RECOMP_FLAGS_OUT(); else RECOMP_FLAGS_DROP(); \
     RECOMP_REGS_OUT(); \
     func(); \
     RECOMP_REGS_IN_K(k); \
