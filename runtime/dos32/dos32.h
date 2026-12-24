@@ -54,6 +54,8 @@ typedef struct {
                             * driver; 0: the screen maps onto the range */
     const char* env;       /* optional: one more environment string, "BLASTER=A220 I5 D1" (the
                             * whole environment must fit in 128 bytes) */
+    const char* cd_label;  /* optional: the disc's volume label, which int 21h 4Eh finds on D: when asked
+                            * for one (CX=8). NULL: such a search finds the first file, as before */
 } dos32_config;
 
 /* Map guest memory, load the image, and run the program to its exit on the
