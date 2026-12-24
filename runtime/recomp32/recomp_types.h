@@ -344,12 +344,59 @@ void     recomp_set_if(uint32_t on);   /* popf */
 void     recomp_hlt(void);
 void     recomp_set_seg(int sreg, uint32_t selector);
 
+/* RECOMP_PLAIN_MEMORY (opt-in, lifted code only): guest memory is ordinary
+ * memory to the compiler, which may then merge, reorder and drop accesses
+ * between two points where something else can look: a call, and every loop's
+ * back-edge (RECOMP_LOOP_BARRIER in RECOMP_BACKEDGE), so a spin on another
+ * thread's flag, or on a counter the host moves, still reads it each time
+ * round. A body with an exception frame keeps volatile accesses
+ * (RECOMP_EH_FRAME): in `trylevel = 0; *p = x; trylevel = -1` the first store
+ * is dead unless `*p` can fault, which plain C says it cannot. Accesses may
+ * alias anything and be misaligned, as on x86. With RECOMP_FLAT_MEMORY build
+ * with -fno-delete-null-pointer-checks (gcc, clang), or a deliberate write to
+ * address 0 may take the code after it along. */
+#if defined(RECOMP_PLAIN_MEMORY) && defined(RECOMP_GENERATED_CODE)
+#ifdef _MSC_VER
+#define RECOMP_GUEST_T(t) t
+#if !defined(__clang__)
+#pragma intrinsic(_ReadWriteBarrier)
+#endif
+#ifndef RECOMP_LOOP_BARRIER
+#define RECOMP_LOOP_BARRIER() _ReadWriteBarrier()
+#endif
+#else
+#define RECOMP_GUEST_T(t) __attribute__((may_alias, aligned(1))) t
+#ifndef RECOMP_LOOP_BARRIER
+#define RECOMP_LOOP_BARRIER() __asm__ __volatile__("" ::: "memory")
+#endif
+#endif
+typedef RECOMP_GUEST_T(uint8_t)  recomp_m8;
+typedef RECOMP_GUEST_T(uint16_t) recomp_m16;
+typedef RECOMP_GUEST_T(uint32_t) recomp_m32;
+typedef RECOMP_GUEST_T(uint64_t) recomp_m64;
+typedef RECOMP_GUEST_T(float)    recomp_mf;
+typedef RECOMP_GUEST_T(double)   recomp_md;
+/* in a function: from here to its end, volatile again */
+#define RECOMP_VOLATILE_MEMORY \
+    typedef volatile uint8_t recomp_m8; typedef volatile uint16_t recomp_m16; \
+    typedef volatile uint32_t recomp_m32; typedef volatile uint64_t recomp_m64; \
+    typedef volatile float recomp_mf; typedef volatile double recomp_md;
+#define MEM8(addr)   (*(recomp_m8  *)ADDR(addr))
+#define MEM16(addr)  (*(recomp_m16 *)ADDR(addr))
+#define MEM32(addr)  (*(recomp_m32 *)ADDR(addr))
+#define MEM64(addr)  (*(recomp_m64 *)ADDR(addr))
+#define MEMF(addr)   (*(recomp_mf  *)ADDR(addr))
+#define MEMD(addr)   (*(recomp_md  *)ADDR(addr))
+#else
+#define RECOMP_LOOP_BARRIER() ((void)0)
+#define RECOMP_VOLATILE_MEMORY
 #define MEM8(addr)   (*(volatile uint8_t  *)ADDR(addr))
 #define MEM16(addr)  (*(volatile uint16_t *)ADDR(addr))
 #define MEM32(addr)  (*(volatile uint32_t *)ADDR(addr))
 #define MEM64(addr)  (*(volatile uint64_t *)ADDR(addr))
 #define MEMF(addr)   (*(volatile float    *)ADDR(addr))
 #define MEMD(addr)   (*(volatile double   *)ADDR(addr))
+#endif
 
 /* Set 32-bit values in memory (for rep stosd) */
 static inline void MEMSET32(void* dst, uint32_t val, uint32_t count) {
@@ -1684,6 +1731,7 @@ void recomp_eh_resume(recomp_ehframe_t* f, uint32_t resume);
  * indirect call or jump to an address that has no dispatch entry; the miss
  * goes to recomp_eh_jump_hook, which longjmps here. */
 #define RECOMP_EH_FRAME(off_, list_)                                          \
+    RECOMP_VOLATILE_MEMORY                                                    \
     recomp_ehframe_t _ehf;                                                    \
     _ehf.entry_esp = g_esp;                                                   \
     _ehf.func = g_cur_func;                                                   \
@@ -1710,6 +1758,7 @@ RECOMP_WEAK uint32_t g_backedges;
 #define RECOMP_YIELD_EVERY 0x10000u
 #endif
 #define RECOMP_BACKEDGE() do { \
+    RECOMP_LOOP_BARRIER(); \
     if (++g_backedges >= RECOMP_YIELD_EVERY && recomp_yield_hook) { \
         g_backedges = 0; \
         RECOMP_REGS_OUT_ONLY(); recomp_yield_hook(); RECOMP_REGS_IN(); \
