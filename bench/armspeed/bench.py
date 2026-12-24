@@ -20,6 +20,8 @@ VARIANTS = {                      # defines, uses the flags-planned gen
     'flags': ([], 1),
     'hidden': ([HID], 0),
     'struct+plain': ([S, P], 0),
+    'struct+plain-nobar': ([S, P, 'RECOMP_LOOP_BARRIER()=((void)0)'], 0),
+    'struct+flags': ([S], 1),
     'all': ([S, P], 1),
     'all+hidden': ([S, P, HID], 1),
 }
@@ -51,7 +53,7 @@ def main():
         subprocess.run([a.cc] + objs + ['-o', os.path.join(out, v), '-lm', '-lpthread'], check=True)
         size = len(open(objs[0], 'rb').read())
         r = subprocess.run([os.path.join(out, v), 'spin'], capture_output=True, text=True)
-        want_ok = v != 'plain-nobar'
+        want_ok = 'nobar' not in v
         ok = r.returncode == 0
         fails += want_ok and not ok
         print('%-13s object %7d bytes, spin test: %s%s' % (v, size, 'ok' if ok else r.stdout.strip().split('\n')[-1],

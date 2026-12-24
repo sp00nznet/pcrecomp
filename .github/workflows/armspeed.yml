@@ -50,6 +50,6 @@ jobs:
         with: { name: guest, path: out }
       - run: |
           uname -a; (lscpu || sysctl -n machdep.cpu.brand_string hw.ncpu) 2>/dev/null | head -20
-          python3 bench/armspeed/bench.py out/gen out/gen-flags --cc ${{ matrix.cc }} --reps 25 | tee bench.txt
+          python3 bench/armspeed/bench.py out/gen out/gen-flags --cc ${{ matrix.cc }} --reps 40 --only base,base2,struct,flags,struct+flags,struct+plain-nobar,all | tee bench.txt
           { echo '### ${{ matrix.os }} ${{ matrix.cc }} ${{ matrix.run }}'; cat bench.txt; } >> "$GITHUB_STEP_SUMMARY"
         shell: bash -e -o pipefail {0}
