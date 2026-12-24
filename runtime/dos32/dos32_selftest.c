@@ -22,6 +22,10 @@ static void key_isr(void) {            /* a program's int 9, with or without the
 const recomp_dispatch_entry_t recomp_dispatch_table[] = { { 0x5000, key_isr } };
 const uint32_t recomp_dispatch_count = 1;
 
+static uint32_t asked;
+static void own_code(void) { }
+static recomp_func_t code_at(uint32_t va) { asked = va; return va == 0x9000 ? own_code : NULL; }
+
 int main(void) {
     static dos32_config cfg;
     C = &cfg;
@@ -162,6 +166,13 @@ int main(void) {
     r.eax = 0x4E00;
     int21(&r);
     CHECK(!strcmp((char*)M + 0x601E, "ELEVENCH.ARS"));
+
+    /* Code the program wrote: the host is asked last, for an address nothing else answers. */
+    CHECK(!recomp_lookup_manual(0x9000));
+    dos32_code_at = code_at;
+    CHECK(recomp_lookup_manual(0x9000) == own_code && !recomp_lookup_manual(0x9001) && asked == 0x9001);
+    asked = 0;
+    CHECK(recomp_lookup_manual(HOSTVEC_VA + 9) == hostvec_default && !asked);
 
     printf("dos32 selftest: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;

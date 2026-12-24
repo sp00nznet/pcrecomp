@@ -152,6 +152,11 @@ extern void (*dos32_on_poll)(void);
  * -1 if the program has no handler for it. */
 int dos32_irq(int n);
 
+/* A call or jump to an address with no lifted code: the host may name a function for it (NULL:
+ * there is none). For code the program writes itself (compiled sprites): the function gets the
+ * registers in g_*, with the return address on the guest stack, and runs the bytes as it can. */
+extern void (*(*dos32_code_at)(uint32_t va))(void);
+
 /* Ports an emulated device takes (sb.c): called for every port dos32 does not
  * answer itself; 1 if the port was the device's. May be NULL. */
 extern int (*dos32_port_in)(uint32_t port, uint8_t* v);
