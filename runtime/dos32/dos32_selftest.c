@@ -26,6 +26,8 @@ static uint32_t asked;
 static void own_code(void) { }
 static recomp_func_t code_at(uint32_t va) { asked = va; return va == 0x9000 ? own_code : NULL; }
 
+static int cd_l, cd_r;
+static void cd_vol(int l, int r) { cd_l = l; cd_r = r; }
 static int pics, pic_pan;
 static void a_picture(void) { pics++; pic_pan = attr_pan; }
 
@@ -176,6 +178,14 @@ int main(void) {
     CHECK(recomp_lookup_manual(0x9000) == own_code && !recomp_lookup_manual(0x9001) && asked == 0x9001);
     asked = 0;
     CHECK(recomp_lookup_manual(HOSTVEC_VA + 9) == hostvec_default && !asked);
+
+    /* The CD's volume: MSCDEX IOCTL output 3 reaches the host. */
+    dos32_cd_volume = cd_vol;
+    memcpy(M + 0x7100, "\x18\0\x0C", 3); R32(0x7100 + 14) = 0x07200000u;   /* the block at 0720:0000 */
+    memcpy(M + 0x7200, "\3\0\x40\1\x80", 5);
+    r.eax = 0x1510; r.ebx = 0x7100;
+    int2f_cd(&r);
+    CHECK(cd_l == 0x40 && cd_r == 0x80);
 
     /* Pel panning written once the retrace has begun belongs to the picture of that retrace. */
     dos32_virtual_clock = 1; dos32_on_retrace = a_picture;

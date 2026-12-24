@@ -1489,6 +1489,7 @@ static void int31(regs_t* r) {
  * playing position is kept by the guest clock, at 75 sectors a second. Files are read by sector too
  * (cd_read). Other requests are answered "done" and reported once. */
 void (*dos32_cd_play)(int track, uint32_t offset, uint32_t count);
+void (*dos32_cd_volume)(int left, int right);
 static uint32_t cd_start[101];   /* each track's first sector; [cd_n + 1] is the lead-out */
 static int cd_n = 1;
 static int cd_playing, cd_paused;
@@ -1652,7 +1653,8 @@ static void int2f_cd(regs_t* r) {
         uint32_t xfer = R32(q + 14), cb = (xfer >> 16) * 16u + (xfer & 0xFFFF);   /* real-mode far */
         if (getenv("DOS32_CDLOG")) fprintf(stderr, "[cd] req %#x code %#x\n", cmd, (cmd == 3 || cmd == 12) ? R8(cb) : 0);
         if (cmd == 3) cd_ioctl_input(cb);   /* IOCTL input: the control block says what */
-        else if (cmd == 12) {               /* IOCTL output: 1, the door's lock, and 3, the channels' volume, are let be */
+        else if (cmd == 12) {               /* IOCTL output: 3, the channels' volume, is the host's; 1, the door's lock, is let be */
+            if (R8(cb) == 3 && dos32_cd_volume) dos32_cd_volume(R8(cb + 2), R8(cb + 4));
             if (R8(cb) != 1 && R8(cb) != 3) once("MSCDEX IOCTL output", R8(cb), 0);
         } else if (cmd == 0x84) {           /* play: from a sector (HSG, or Red Book), so many */
             uint32_t s = R32(q + 14), n = R32(q + 18);

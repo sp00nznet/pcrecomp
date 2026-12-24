@@ -34,6 +34,8 @@ versions follow [SemVer](https://semver.org/).
   run built with `RECOMP_FLAGS_CHECK`. Without the pass nothing changes. (idea by @ostoich, #290)
 - dos32 mss: `mss_set_sample_file`, AIL_set_sample_file: a WAV or VOC image on a handle the program already
   has. (Destruction Derby, #354)
+- dos32: `dos32_cd_volume`, the CD volume a program sets (MSCDEX IOCTL output 3), for the host to play at.
+  (Earthworm Jim fades its music, and has a key that turns it off, #360)
 - dos32: a program that writes the pel panning after the retrace has begun gets its picture taken after that write,
   not before: scrolling by the pixel no longer jumps back and forth by up to 4. (Earthworm Jim, #359)
 - dos32: `dos32_code_at`, the host's function for a call to an address with no lifted code, for a program that
