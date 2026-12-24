@@ -57,6 +57,7 @@ typedef struct {
     int perspective;           /* TEXTUREPERSPECTIVE */
     int colorkey;              /* COLORKEYENABLE: a keyed texture's holes are holes */
     int texop;                 /* TEXTUREMAPBLEND, D3DTBLEND_DECAL (1) .. ADD (8); 0 MODULATE */
+    int gain;                  /* the textured color times this: 2 for MODULATE2X, 4 for MODULATE4X; 0 or 1 as is */
     int blend, src, dst;       /* ALPHABLENDENABLE, SRCBLEND, DESTBLEND */
     int atest, afunc, aref;    /* ALPHATESTENABLE, ALPHAFUNC, ALPHAREF (0..255) */
     int ztest, zwrite, zfunc;  /* ZENABLE, ZWRITEENABLE, ZFUNC */

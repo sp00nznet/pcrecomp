@@ -129,7 +129,7 @@ clang-cl /I. gpu3d_selftest.c gpu3d.c d3d11.lib dxgi.lib dxguid.lib user32.lib
 gpu3d_selftest [out.bmp]          (GPU3D_DRIVER=warp: on WARP)
 ```
 
-36 checks, offscreen at 960x480: a solid triangle, a 2x2 texture's four texels through the game's
+38 checks, offscreen at 960x480: a solid triangle, a 2x2 texture's four texels through the game's
 nearest filter, the color key (its hole shows what is under), half-white alpha blending over black,
 vertex fog, flat shading, Gouraud, the 2D over the 3D and its holes, the 2D moving, staying and
 going from frame to frame (only its changed rows go up), the bars outside the picture,
