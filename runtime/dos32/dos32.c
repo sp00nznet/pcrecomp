@@ -92,6 +92,7 @@ typedef int LONG;
 #define SwitchToThread() sched_yield()
 #define _AddressOfReturnAddress() ((char*)__builtin_frame_address(0) + sizeof(void*))
 #define _open open
+#define _strdup strdup
 #define _read read
 #define _write write
 #define _close close
@@ -1454,8 +1455,8 @@ static void int31(regs_t* r) {
 /* MSCDEX: one CD drive, D:, whose files are cfg.cd's, or without one the game folder's like every
  * drive's (host_path drops the letter). Enough for a game that checks its CD is in before it runs (Warcraft II), and for its CD
  * audio: the host gives the tracks (dos32_cd_tracks) and plays what is asked (dos32_cd_play). The
- * playing position is kept by the guest clock, at 75 sectors a second. Other requests are answered
- * "done" and reported once. */
+ * playing position is kept by the guest clock, at 75 sectors a second. Files are read by sector too
+ * (cd_read). Other requests are answered "done" and reported once. */
 void (*dos32_cd_play)(int track, uint32_t offset, uint32_t count);
 static uint32_t cd_start[101];   /* each track's first sector; [cd_n + 1] is the lead-out */
 static int cd_n = 1;
@@ -1517,6 +1518,85 @@ static void cd_ioctl_input(uint32_t cb) {
     }
 }
 
+/* Reads by sector (int 2Fh 150Fh, a file's directory entry, then device request 80h), for a program
+ * that streams its CD's files that way (The Need for Speed). There is no disc image, only its files:
+ * each one asked for gets sectors of its own, in the order they are asked for.
+ * ponytail: the table is not in a save state; a program that both keeps sectors and is restored in a
+ * new process needs it there. */
+static struct { uint32_t lba, bytes; char* path; } *cd_file;
+static int cd_files, cd_fd = -1;
+
+static int cd_file_of(const char* path) {
+    struct stat st;
+    for (int i = 0; i < cd_files; i++) if (!strcmp(cd_file[i].path, path)) return i;
+    if (stat(path, &st) || (st.st_mode & S_IFDIR)) return -1;
+    void* more = cd_files % 256 ? cd_file : realloc(cd_file, (cd_files + 256) * sizeof *cd_file);
+    char* name = _strdup(path);
+    if (!more || !name) { free(name); return -1; }
+    cd_file = more;
+    int i = cd_files++;
+    cd_file[i].lba = i ? cd_file[i - 1].lba + (cd_file[i - 1].bytes + 2047) / 2048 : 32;
+    cd_file[i].bytes = (uint32_t)st.st_size;
+    cd_file[i].path = name;
+    return i;
+}
+
+/* n bytes of guest memory the host has: a request's length and address are the program's word. */
+static int guest_range(uint32_t a, uint32_t n) {
+    return (a <= COMMIT_SIZE && n <= COMMIT_SIZE - a) || (a >= LFB_VA && a - LFB_VA <= VRAM_SIZE && n <= VRAM_SIZE - (a - LFB_VA));
+}
+
+static int cd_read(uint32_t lba, uint32_t n, uint32_t to) {   /* n sectors to guest memory; 0 past the files */
+    static int open_i = -1;
+    int i = 0;
+    while (i < cd_files && lba >= cd_file[i].lba + (cd_file[i].bytes + 2047) / 2048) i++;
+    if (i == cd_files || lba < cd_file[i].lba || !guest_range(to, n * 2048)) return 0;
+    for (; n && i < cd_files; i++) {       /* on into the next files, as on a disc */
+        uint32_t at = lba - cd_file[i].lba, k = (cd_file[i].bytes + 2047) / 2048 - at;
+        if (k > n) k = n;
+        if (!k) continue;
+        if (i != open_i) {
+            if (cd_fd >= 0) _close(cd_fd);
+            cd_fd = _open(cd_file[i].path, _O_RDONLY | _O_BINARY);
+            open_i = cd_fd >= 0 ? i : -1;
+        }
+        int got = cd_fd >= 0 && _lseek(cd_fd, (long)at * 2048, SEEK_SET) >= 0 ? (int)_read(cd_fd, LIN(to), k * 2048) : -1;
+        if (got < 0) return 0;
+        memset(LIN(to + got), 0, k * 2048 - got);   /* the rest of its last sector */
+        lba += k; to += k * 2048; n -= k;
+    }
+    /* Past the last file asked for: a disc has something there, and a program that reads whole buffers
+     * at a file's end takes no notice of it. An error it would. */
+    memset(LIN(to), 0, n * 2048);
+    return 1;
+}
+
+static void cd_dirent(regs_t* r) {         /* CX = drive, CH = 0 (as on the disc); ES:BX path, SI:DI 255 bytes */
+    char dos[128] = "D:", path[600];
+    uint32_t to = r->rm ? (uint32_t)(uint16_t)r->esi * 16 + (uint16_t)r->edi : r->edi;
+    guest_str(es_ptr(r, r->rm ? BX(r) : r->ebx), dos + 2, sizeof dos - 2);
+    host_path(dos, path, sizeof path);
+    int i = (CX(r) >> 8) ? -1 : cd_file_of(path);
+    if (CX(r) >> 8) once("MSCDEX directory entry format", CX(r) >> 8, 0);
+    LOG("dos32: CD entry %s -> %d\n", path, i);
+    if (i < 0) { FAIL(r, 2); return; }
+    uint32_t lba = cd_file[i].lba, len = cd_file[i].bytes;
+    const char* name = dos + 2;
+    for (const char* p = name; *p; p++) if (*p == '\\' || *p == '/') name = p + 1;
+    int nl = (int)strlen(name);
+    memset(LIN(to), 0, 33 + nl);
+    R8(to) = (uint8_t)((33 + nl + 1) & ~1);
+    for (int k = 0; k < 4; k++) {
+        R8(to + 2 + k) = R8(to + 9 - k) = (uint8_t)(lba >> 8 * k);
+        R8(to + 10 + k) = R8(to + 17 - k) = (uint8_t)(len >> 8 * k);
+    }
+    R8(to + 28) = R8(to + 31) = 1;
+    R8(to + 32) = (uint8_t)nl;
+    memcpy(LIN(to + 33), name, nl);
+    SET16(r->eax, 1);                      /* ISO 9660 */
+    OK(r);
+}
+
 static void int2f_cd(regs_t* r) {
     switch (AX(r)) {
     case 0x1500: SET16(r->ebx, 1); SET16(r->ecx, CD_DRIVE); break;
@@ -1534,6 +1614,7 @@ static void int2f_cd(regs_t* r) {
     case 0x150B: SET16(r->eax, CX(r) == CD_DRIVE ? 0x5AD8 : 0); SET16(r->ebx, 0xADAD); break;
     case 0x150C: SET16(r->ebx, 0x0215); break;   /* 2.21: a game sends device requests only from 2.10 */
     case 0x150D: R8(es_ptr(r, r->rm ? BX(r) : r->ebx)) = CD_DRIVE; break;
+    case 0x150F: cd_dirent(r); break;
     case 0x1510: {
         uint32_t q = es_ptr(r, r->rm ? BX(r) : r->ebx);
         uint8_t cmd = R8(q + 2);
@@ -1551,6 +1632,13 @@ static void int2f_cd(regs_t* r) {
             fprintf(stderr, "[cd] play %u +%u (track %d)\n", s, n, cd_track_of(s));
         } else if (cmd == 0x85) cd_stop();
         else if (cmd == 0x88) { if (cd_paused) cd_start_play(); }
+        else if (cmd == 0x80) {             /* read long: sectors of the files 150Fh named */
+            if (R8(q + 13) || R8(q + 24) || !cd_read(R32(q + 20), R16(q + 18), cb)) {
+                once("MSCDEX read", R32(q + 20), R16(q + 18));
+                R16(q + 3) = 0x8108;        /* sector not found */
+                break;
+            }
+        } else if (cmd == 0x82 || cmd == 0x83) {}   /* read ahead, seek: nothing to do */
         else once("MSCDEX device request", cmd, 0);
         R16(q + 3) = cd_pos() < cd_end && cd_playing ? 0x0300 : 0x0100;   /* done; busy while it plays */
         break; }

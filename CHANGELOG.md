@@ -5,6 +5,13 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### dos32: a CD's files, read by sector
+- MSCDEX's directory entry (int 2Fh `150Fh`) and the CD device's read (request
+  `80h`), with read ahead and seek: The Need for Speed streams its tracks and
+  films that way. No disc image is needed: each file asked for gets sectors of
+  its own, a read runs on from one into the next, and one that guest memory
+  cannot hold is refused. Covered by `dos32_selftest.c` (#352).
+
 ### Win16 host: CivNet plays
 - Window handles, WinG DCs and surfaces, and memory selectors are recycled;
   long sessions ran out of each.
