@@ -148,6 +148,18 @@ extern RECOMP_HOSTDATA uint16_t g_fpu_cw;
 RECOMP_WEAK uint32_t g_flag_k, g_flag_a, g_flag_b, g_flag_cf;
 #endif
 #define RECOMP_FLAGS_OUT() (g_flag_k = _flag_k, g_flag_a = _flag_a, g_flag_b = _flag_b, g_flag_cf = _cf)
+/* A `ret` whose flags nobody reads (tools/lift/flags_plan.py). RECOMP_FLAGS_CHECK
+ * leaves a mark instead of nothing, and recomp_cond and recomp_eflags report a
+ * read of it: a hand-over the plan was wrong to drop. */
+#define FK_DROPPED 0xBDu
+#ifdef RECOMP_FLAGS_CHECK
+#define RECOMP_FLAGS_DROP() (g_flag_k = FK_DROPPED)
+#define RECOMP_FLAGS_CHECKED(kind) do { static int _n; if (((kind) & 0xFFu) == FK_DROPPED && _n++ < 20) \
+    fprintf(stderr, "FLAGS: dropped flags read in sub_%08X\n", g_cur_func); } while (0)
+#else
+#define RECOMP_FLAGS_DROP() ((void)0)
+#define RECOMP_FLAGS_CHECKED(kind) ((void)0)
+#endif
 #define RECOMP_FLAGS_IN()  (_flag_k = g_flag_k, _flag_a = g_flag_a, _flag_b = g_flag_b, _cf = g_flag_cf)
 
 /* Segment registers (flat mode Win32 - effectively unused) */
@@ -647,6 +659,7 @@ static inline int recomp_cond(uint32_t kind, uint32_t a, uint32_t b, int cc) {
     uint32_t r, sh = FK_SHIFT(kind);
     int zf, sf, cf, of, pf;
 
+    RECOMP_FLAGS_CHECKED(kind);
     kind = FK_KIND(kind);
     if (kind == FK_EFLAGS) {
         cf = (int)(a & 1u);
@@ -808,6 +821,7 @@ static inline uint32_t recomp_eflags(uint32_t kind, uint32_t a, uint32_t b,
     uint32_t r, e, sh = FK_SHIFT(kind);
     uint32_t cf = cf_in & 1u, of = 0, af = 0;
 
+    RECOMP_FLAGS_CHECKED(kind);
     kind = FK_KIND(kind);
 
     if (kind == FK_EFLAGS) {
@@ -1560,7 +1574,8 @@ static inline recomp_func_t recomp_resolve(uint32_t va) {
  * callee-saved registers in k (1 ebx, 2 esi, 4 edi, 8 ebp; generate.py
  * LIFT32_ABI proves it). Those are not reloaded: the caller's locals still
  * hold them. RECOMP_ABI_CHECK reloads them anyway and reports a callee that
- * broke the claim (recomp_abi_violation, native32.c). */
+ * broke the claim (recomp_abi_violation, native32.c). 16: the callee reads no
+ * flags of its caller's, so none are handed over (tools/lift/flags_plan.py). */
 #if defined(RECOMP_LOCAL_REGS) && !defined(RECOMP_ABI_CHECK)
 #define RECOMP_REGS_IN_K(k) (l_eax = g_eax, l_ecx = g_ecx, l_edx = g_edx, l_esp = g_esp, \
     ((k) & 1 ? 0 : (l_ebx = g_ebx)), ((k) & 2 ? 0 : (l_esi = g_esi)), \
@@ -1577,7 +1592,7 @@ void recomp_abi_violation(uint32_t caller, uint32_t mask);
 #define RECOMP_CALL_K(func, k) do { \
     uint32_t _caller = g_cur_func; \
     PUSH32(esp, RECOMP_RETADDR); \
-    RECOMP_FLAGS_OUT(); \
+    if (!((k) & 16)) RECOMP_FLAGS_OUT(); \
     RECOMP_REGS_OUT(); \
     func(); \
     RECOMP_REGS_IN_K(k); \
