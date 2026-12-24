@@ -368,11 +368,9 @@ void     recomp_set_seg(int sreg, uint32_t selector);
  * with -fno-delete-null-pointer-checks (gcc, clang), or a deliberate write to
  * address 0 may take the code after it along. */
 #if defined(RECOMP_PLAIN_MEMORY) && defined(RECOMP_GENERATED_CODE)
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && !defined(__clang__)
 #define RECOMP_GUEST_T(t) t
-#if !defined(__clang__)
 #pragma intrinsic(_ReadWriteBarrier)
-#endif
 #ifndef RECOMP_LOOP_BARRIER
 #define RECOMP_LOOP_BARRIER() _ReadWriteBarrier()
 #endif

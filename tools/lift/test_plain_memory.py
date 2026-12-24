@@ -96,7 +96,7 @@ def main():
     if not ccs:
         print('note: no C compiler, nothing checked')
         return 0
-    bad = 0
+    bad = ran = 0
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         cfile = os.path.join(d, 't.c')
         with open(cfile, 'w') as f:
@@ -112,10 +112,12 @@ def main():
                     else:
                         cmd = [cc, '-w', opt, '-fno-strict-aliasing', '-I' + HEADERS] + ['-D' + x for x in defs] + [cfile, '-o', exe, '-lm', '-lpthread']
                     r = subprocess.run(cmd, capture_output=True, text=True)
+                    if 'stdlib.h' in r.stdout + r.stderr:
+                        break              # clang-cl or cl outside a Visual Studio prompt
                     if r.returncode:
                         print('FAIL does not compile (%s %s):\n%s' % (cc, opt, (r.stdout + r.stderr)[:800]))
                         return 1
-                    got = {}
+                    got, ran = {}, ran + 1
                     for n in names:
                         try:
                             got[n] = subprocess.run([exe, n], capture_output=True, text=True, timeout=3).stdout.strip()
@@ -128,7 +130,7 @@ def main():
                     print('%s %s %s %s: %s; controls: spin without back-edge %s, faulting store without frame %s'
                           % ('FAIL' if wrong else 'ok', os.path.basename(cc), opt, '+'.join(regs) or '-', wrong or 'all right',
                              got['spin_control'], 'kept' if got['try_control'] == '0' else 'LOST the store before it'))
-    print('%s: %d failed' % ('FAIL' if bad else 'ok', bad))
+    print('%s: %d failed' % ('FAIL' if bad else 'ok', bad) if ran else 'note: no working C compiler, nothing checked')
     return 1 if bad else 0
 
 
