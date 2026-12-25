@@ -5,6 +5,12 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### dos32: a repeated FM note sounds again
+- A key-off and key-on that reach the OPL3 between two of its frames, as a driver
+  repeating a note writes them, were one held note to the chip and died away; a key-on
+  and key-off were nothing. The two now get a frame between them (`opl3.cpp`, for `sb.c` and `mss_xmidi.c`).
+  `opl3_selftest.cpp`. (#367)
+
 ### dos32: a Sound Blaster 16
 - `sb16_init` puts one on the bus: DSP 4.05, 16-bit DMA through the second 8237
   (channels 5-7), the `Bxh` commands, rates in frames (`41h`), the mixer's
