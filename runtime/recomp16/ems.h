@@ -1,8 +1,10 @@
 /*
- * ems.h - EMS 4.0 (LIM) for a real-mode guest, as EMM386 gave it: a 64 KB page frame at E000
- * (four 16 KB windows) over 4 MB of expanded memory. Header-only; mem is the 1 MB guest image.
+ * ems.h - EMS 4.0 (LIM) for a real-mode guest. Four 16 KB windows at E000h over 4 MB by
+ * default. Define EMS_FRAME, EMS_PAGES or EMS_HANDLES before inclusion to override the
+ * segment, page count or handle table size (including reserved handle zero).
  *
  *   ems_int67(mem, &ax, &bx, &dx)   INT 67h functions 40h-4Ch; AH comes back as the status
+ *   ems_physical_pages(pairs)       5800h segment/page pairs, or pass NULL for 5801h
  *
  * The windows are plain guest memory, so DOS reads into the frame and the lifted code's own
  * stores need nothing special: mapping a page copies it into its window. On every INT 67h the
@@ -27,9 +29,34 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define EMS_FRAME   0xE000          /* segment */
-#define EMS_PAGES   256             /* 4 MB */
+#ifndef EMS_FRAME
+#define EMS_FRAME   0xE000
+#endif
+#ifndef EMS_PAGES
+#define EMS_PAGES   256
+#endif
+#ifndef EMS_HANDLES
 #define EMS_HANDLES 32
+#endif
+#if EMS_FRAME < 0 || EMS_FRAME > 0xF000
+#error "EMS frame must fit in the first megabyte"
+#endif
+#if EMS_PAGES < 1 || EMS_PAGES > 32768 || EMS_HANDLES < 2 || EMS_HANDLES > 32768
+#error "EMS page and handle indices must fit in a signed 16-bit word"
+#endif
+
+/* Return CX and optionally fill four (segment, physical page) word pairs.
+ * The caller writes them to ES:DI using the guest's memory accessors. */
+static inline uint16_t ems_physical_pages(uint16_t *pairs)
+{
+    if (pairs) {
+        for (int i = 0; i < 4; ++i) {
+            pairs[2 * i] = (uint16_t)(EMS_FRAME + i * 0x400);
+            pairs[2 * i + 1] = (uint16_t)i;
+        }
+    }
+    return 4;
+}
 
 static struct {
     uint8_t *pool, (*shadow)[0x4000];   /* the pages; each window as last loaded */
@@ -132,10 +159,19 @@ static void ems_call(uint8_t *m, uint16_t ax, uint16_t bx, uint16_t dx, uint16_t
 }
 int main(void)
 {
-    uint8_t *m = (uint8_t *)calloc(1, 0x110000), *w0 = m + 0xE0000, *w1 = m + 0xE4000, *w2 = m + 0xE8000;
-    uint16_t h, f;
-    ems_call(m, 0x4100, 0, 0, &f, NULL); assert(f == 0xE000);
+    uint8_t *m = (uint8_t *)calloc(1, 0x110000);
+    uint8_t *w0 = m + EMS_FRAME * 16, *w1 = w0 + 0x4000, *w2 = w1 + 0x4000;
+    uint16_t h, f, total, pairs[8];
+    ems_call(m, 0x4100, 0, 0, &f, NULL); assert(f == EMS_FRAME);
+    assert(ems_physical_pages(NULL) == 4);
+    assert(ems_physical_pages(pairs) == 4);
+    for (int i = 0; i < 4; ++i) {
+        assert(pairs[2 * i] == f + 0x400 * i);
+        assert(pairs[2 * i + 1] == i);
+    }
+    ems_call(m, 0x4200, 0, 0, &f, &total); assert(f == EMS_PAGES && total == EMS_PAGES);
     ems_call(m, 0x4300, 4, 0, NULL, &h);
+    ems_call(m, 0x4200, 0, 0, &f, &total); assert(f == EMS_PAGES - 4 && total == EMS_PAGES);
     ems_call(m, 0x4401, 1, h, NULL, NULL);          /* page 1 in window 1, written */
     w1[5] = 0xAA;
     ems_call(m, 0x4400, 1, h, NULL, NULL);          /* the same page in window 0: the write is there */
@@ -148,6 +184,20 @@ int main(void)
     assert(w2[5] == 0xAA && w2[6] == 0xBB);
     uint16_t ax = 0x4400, bx = 9, dx = h;           /* past the handle's pages */
     ems_int67(m, &ax, &bx, &dx); assert((ax >> 8) == 0x8A);
+    ems_call(m, 0x4500, 0, h, NULL, NULL);
+    ems_call(m, 0x4200, 0, 0, &f, NULL); assert(f == EMS_PAGES);
+    /* Fill the handle table while pages remain. Handle zero stays reserved. */
+    if (EMS_HANDLES <= EMS_PAGES) {
+        for (int i = 1; i < EMS_HANDLES; ++i) {
+            ems_call(m, 0x4300, 1, 0, NULL, &h);
+            assert(h == i);
+        }
+        ax = 0x4300; bx = 1;
+        ems_int67(m, &ax, &bx, &dx); assert((ax >> 8) == 0x85);
+    }
+    free(ems_s.pool);
+    free(ems_s.shadow);
+    free(m);
     puts("ems selftest: ok");
     return 0;
 }
