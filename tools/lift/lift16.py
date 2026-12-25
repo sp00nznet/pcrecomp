@@ -93,6 +93,9 @@ def _mem_addr(op: Operand) -> tuple:
     else:
         seg = 'cpu->ds'
 
+    if op.disp_ip is not None:
+        return seg, f'mem_read16(cpu, {_cseg()}, 0x{op.disp_ip:X})'
+
     parts = []
     if op.base:
         parts.append(f'cpu->{op.base}')
@@ -196,6 +199,33 @@ def _label(addr: int, prefix: str = '') -> str:
     if prefix:
         return f'L_{prefix}_{addr:06X}'
     return f'L_{addr:06X}'
+
+
+def patch_immediates(inst, smc, segment_base):
+    """Rewrite immediates in place using write sites in inst.offset coordinates."""
+    # Self-modified immediates. Hand-written inner loops patch constants
+    # into their own instructions before running them -- the JAM wall
+    # scaler stores its per-column step into an `add edx, imm32` with
+    # `mov cs:[imm], edx` -- so a constant lifted as a C literal is the
+    # placeholder the programmer typed (often 12345678h), not the value.
+    # `smc_imm` holds the linear addresses something writes to; an
+    # immediate overlapping one is read from guest memory instead. The
+    # immediate is always an instruction's trailing bytes.
+    for op in (inst.op1, inst.op2, inst.op3):
+        if op is None or op.type not in (OpType.IMM8, OpType.IMM16, OpType.IMM32):
+            continue
+        n = {OpType.IMM8: 1, OpType.IMM16: 2, OpType.IMM32: 4}[op.type]
+        opc = inst.raw.lstrip(bytes([0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF2, 0xF3]))[:1]
+        sext = opc in (b'\x83', b'\x6b', b'\x6a')    # imm8, widened by the CPU
+        if sext:
+            n = 1
+        at = inst.offset + inst.length - n
+        if not any(a in smc for a in range(at, at + n)):
+            continue
+        if sext:
+            raise ValueError(f'self-modified sign-extended imm8 at {inst.offset:X}')
+        op.type, op.seg, op.base, op.index = OpType.MEM, 'cs', '', ''
+        op.disp, op.size = (at - segment_base) & 0xFFFF, n
 
 
 class Lifter:
@@ -311,31 +341,9 @@ class Lifter:
                 if op and op.type == OpType.IMM16:
                     op.disp = (op.disp + self.load_seg) & 0xFFFF
 
-        # Self-modified immediates. Hand-written inner loops patch constants
-        # into their own instructions before running them -- the JAM wall
-        # scaler stores its per-column step into an `add edx, imm32` with
-        # `mov cs:[imm], edx` -- so a constant lifted as a C literal is the
-        # placeholder the programmer typed (often 12345678h), not the value.
-        # `smc_imm` holds the linear addresses something writes to; an
-        # immediate overlapping one is read from guest memory instead. The
-        # immediate is always an instruction's trailing bytes.
         smc = getattr(self, 'smc_imm', None)
         if smc and _CODE_SEG is not None:
-            for op in (op1, op2, op3):
-                if op is None or op.type not in (OpType.IMM8, OpType.IMM16, OpType.IMM32):
-                    continue
-                n = {OpType.IMM8: 1, OpType.IMM16: 2, OpType.IMM32: 4}[op.type]
-                opc = inst.raw.lstrip(bytes([0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF2, 0xF3]))[:1]
-                sext = opc in (b'\x83', b'\x6b', b'\x6a')    # imm8, widened by the CPU
-                if sext:
-                    n = 1
-                at = inst.offset + inst.length - n
-                if not any(a in smc for a in range(at, at + n)):
-                    continue
-                if sext:
-                    raise ValueError(f'self-modified sign-extended imm8 at {inst.offset:X}')
-                op.type, op.seg, op.base, op.index = OpType.MEM, 'cs', '', ''
-                op.disp, op.size = (at - int(_CODE_SEG, 16) * 16) & 0xFFFF, n
+            patch_immediates(inst, smc, int(_CODE_SEG, 16) * 16)
 
         # The source operand of a string instruction is DS:SI *by default* and
         # takes a segment override like any other memory reference; the ES:DI
@@ -416,9 +424,10 @@ class Lifter:
                            f'uint16_t _s = mem_read16(cpu, {seg}, (uint16_t)({off} + 4)); '
                            f'{_reg32(op1)} = _o; {sreg} = _s; }}', orig)
                 return
-            self._emit(f'{{ uint16_t _o = mem_read16(cpu, {seg}, {off}); '
-                       f'uint16_t _s = mem_read16(cpu, {seg}, (uint16_t)({off} + 2)); '
-                       f'{_reg16(op1)} = _o; {sreg} = _s; }}', orig)
+            # m16:16 is one contiguous operand even at offset FFFEh.
+            read = _acc('mem_read32', off)
+            self._emit(f'{{ uint32_t _p = {read}(cpu, {seg}, {off}); '
+                       f'{_reg16(op1)} = (uint16_t)_p; {sreg} = _p >> 16; }}', orig)
 
         elif m == 'cbw':
             self._emit('cpu->ax = (uint16_t)(int16_t)(int8_t)cpu->al;', orig)
@@ -447,14 +456,13 @@ class Lifter:
                 self._emit(_write(op1, 'pop16(cpu)'), orig)
 
         elif m == 'pushf':
-            # bit 1 of FLAGS is reserved and always reads 1; the helpers never set it
-            self._emit('push16(cpu, (uint16_t)(cpu->flags | 0x0002));', orig)
+            self._emit('push16(cpu, cpu_flags16(cpu));', orig)
 
         elif m == 'popf':
             self._emit('cpu->flags = pop16(cpu);', orig)
 
         elif m == 'pushfd':
-            self._emit('push32(cpu, cpu->flags);', orig)
+            self._emit('push32(cpu, cpu_flags16(cpu));', orig)
 
         elif m == 'popfd':
             self._emit('cpu->flags = (uint16_t)pop32(cpu);', orig)

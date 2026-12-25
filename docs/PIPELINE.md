@@ -257,6 +257,245 @@ nothing. Without it the gain has not been measured. The idea is
 - Port I/O dispatch for timer/VGA/keyboard
 - DOS INT handler integration
 
+### DOS basic blocks with guest return addresses
+
+For programs that switch stacks or return across function boundaries, a
+dispatcher can run one compiled block at a time. Add `tools/disasm` and
+`tools/lift` to the Python import path. Given MZ bytes and a load segment,
+the driver can start with the DOS entry point.
+
+```python
+from analyze import load_mz
+from blocks16 import discover
+from step16 import lift_blocks
+
+image, ss, sp, cs, ip = load_mz(exe, base)
+code, heads = discover("resident", base, image, [(cs, ip)])
+for segment, offset, body in lift_blocks(code, heads, interrupt="int_handler"):
+    emit_case(segment, offset, body)
+```
+
+The MZ image already includes relocations and excludes appended overlays.
+For a chain of page-aligned MZ overlays, `analyze.load_mz_overlays(raw, base)`
+skips the resident image and yields each relocated image and its relocation
+sites. Each header must follow the preceding module at the next 512-byte
+boundary. The relocation factor can differ from the segment the port
+assigns for static dispatch. For six-byte Microsoft LINK interrupt stubs,
+`analyze.link_overlay_stubs(image, start, count, bias_table=..., number_table=...)`
+reads the resident image and yields the stub offset, overlay number and IP.
+Supply image-relative offsets for the stubs and the two word tables.
+For consecutive one-based overlay numbers, use
+`analyze.link_mz_overlays(raw, base, image, overlay_seg, start, count, bias_table=..., number_table=...)`.
+It assigns paragraph-aligned segments, starting at `overlay_seg`, and
+returns a separate analysis image with far jumps and a list of stub roots.
+When the table refers to MZ header numbers instead of file order, add
+`header_numbers=True`. This accepts gaps and out-of-order numbers and
+rejects zero, duplicate or missing overlay IDs.
+The original image stays intact for guest RAM. Pass `on_overlay(part, sites)`
+to scan the relocated bytes and relocation sites of each overlay for callbacks.
+
+For flat COM programs, `analyze.load_com(raw, base)` returns the same
+five fields as `load_mz`.
+It reserves a zeroed 256-byte PSP at the start of the image and assumes
+a full segment of memory with SP at FFFEh. The host fills in the PSP.
+When the entry point is known, `analyze.load_dos(raw, base, entry=(cs, ip))`
+checks the relocated entry point and returns only the image, SS and SP.
+Pass `com=True` for a flat COM.
+For unpacked code, pass the relocated bytes directly to `discover`.
+
+Add interrupt handlers and callbacks to the roots. For a known callback
+region, `analyze.mz_far_pointers(exe, image, start, end)` yields CS:IP pairs
+whose four bytes fit within `image[start:end]` and whose segment words
+have MZ relocation entries. Choose the bounds carefully because ordinary
+data pointers also have relocations. For callbacks passed as arguments,
+`analyze.mz_pushed_far_pointers(exe, image, callees)` recognizes a relocated
+PUSH segment followed by PUSH offset and a direct far CALL. Supply the
+loaded (CS, IP) pairs of known callback consumers in `callees`.
+`blocks16.near_table` reads near pointers from fixed-size records.
+For tables at segment-relative addresses, use
+`blocks16.near_tables(image, base, tables)`. Each description is
+`(target_cs, table_seg, offset[, count[, stride]])`. A single callback
+needs only the first three fields. The default stride is two bytes.
+The reader checks the table against both the image and the 64 KiB
+source segment. The resulting roots retain the supplied target CS.
+
+When an unpacker supplies the relocation sites, pass image-relative
+offsets of the relocated segment words to
+`analyze.relocated_far_pointers(image, sites, start, end)`. It yields
+`(pointer_offset, (cs, ip))` for each complete 16:16 pointer in the
+half-open range. In a known 16-bit code region,
+`analyze.relocated_far_calls(image, sites, start, end)` looks for a
+preceding 9Ah within the range and yields the opcode offset and target.
+Both offsets are relative to the image. Restrict the range to avoid
+mistaking data for calls.
+
+`analyze.relocated_far_tables(image, sites, start, end, min_count=n)`
+groups adjacent pointers into runs of at least `n` entries. Each result
+contains the first pointer's byte offset and all targets in table order.
+`analyze.relocated_far_immediates(image, sites)` yields
+`(segment_word_offset, form, (cs, ip))` for pairs of PUSH immediates
+(`push`), MOV AX followed by MOV DX (`ax_dx`) and adjacent word stores
+with matching disp8 addressing modes (`store`). Filter candidates using
+the program's memory layout before adding code roots.
+
+For a program that runs its own 8087 emulator, pass `emu87_ints=True`
+to `discover`. This selects the decoder mode for this image. For INT
+34h through 3Ch and the Borland INT 3Eh shortcut, `lift_blocks` calls
+the supplied interrupt handler with IP immediately after the vector
+byte. The guest emulator reads the inline operands there and advances
+the saved IP. Discovery starts the next block after those operands.
+INT 3Dh is treated as WAIT. Supply the emulator entry points as roots.
+For code outside guest RAM, the replacement hook can return
+`step16.staged_emu87(inst, seg, ret_ip, interrupt="trap")` on instructions
+with `inst.emu87_operand_ip is not None`. Add a compiled RETF at
+`(seg, ret_ip)` to the roots. Reserve enough writable bytes immediately
+before it for the longest such instruction. The emulator reads the staged
+operands and returns to the RETF, which resumes the original code.
+
+For direct calls to immutable `CALL r16 / RET` or `CALL r16 / RETF` thunks,
+pass `register_thunks=True` to `discover`. If the preceding instruction
+loads that register with an immediate offset, discovery adds a near
+callback in the thunk's code segment. Supply table and memory-loaded
+callbacks separately.
+
+Use the `indirect` callback for computed targets. For a compiler switch
+that checks AX and jumps through CS:[BX+disp], call
+`blocks16.ax_switch_count(image, base, inst)` inside the callback. It
+returns an entry count for the recognized guard sequence or `None` for
+an unknown pattern. For a doubled index, the comparison accepts both
+the accumulator form of CMP AX,imm16 and the sign-extended CMP AX,imm8
+form with a maximum from 0 to 127. The default branch can use short JA,
+386 near JA (rel16) or JBE over a near JMP. The index may use SHL AX,1 or ADD AX,AX. ADD AX,DX
+requires MOV AX,DX immediately before the comparison. For a shifted index,
+the helper also recognizes TEST AL followed by JNZ, MOV CL,n, SHR AX,CL,
+CMP AX,max, JA and XCHG AX,BX. The mask must test the low n+1 bits and
+both branches must skip to the same default. The resulting AX is an even
+byte offset, so an inclusive maximum of 6 covers four words. The caller
+supplies the table location to `near_table`.
+
+`blocks16.bx_switch_targets(image, base, cs, inst)` combines guard
+recognition and a segment-bounded table read. Direct BX switches can use
+an unsigned guard after `CMP BX,imm8` or `CMP BX,imm16`, or a dense low-bit
+mask in `AND BX,imm8`. Each form doubles the word index with `SHL BX,1`
+or either encoding of `ADD BX,BX` immediately before the jump.
+For a comparison, the default branch can target code before the guard
+or after the indexed jump. Its destination must stay in the segment
+and outside the table.
+For known unguarded tables pass `default_count`. Other indirect transfers
+yield an empty tuple.
+Enqueue each target with `add(*target)`. If the table is immutable and
+absent from RAM, also call `step16.static_bx_jump(inst, targets, invalid="fail")`
+in the indirect hook. This requires even BX offsets and a non-returning
+`fail(CPU *)` for out-of-range indices.
+
+For discovery alone, `blocks16.switch_targets(image, base, cs, inst)`
+also follows a Borland loop over word keys followed by the same number
+of near offsets. Pass a known segment with `ds=...` for DS-relative
+BX tables and REPNE SCASW searches. The targets still use the caller's CS.
+Keep the original indirect jump for a sparse switch. Its register points
+into the keys and cannot index a zero-based array of targets directly.
+
+If every indirect near JMP through CS must resolve to such a table, pass
+`indirect=blocks16.bx_switch_hook(module, base, image)` to `discover`.
+For exceptions, supply `unguarded=callback`. The callback takes the code
+segment and the jump IP minus the table offset. Return the fallback entry
+count for a known layout or `None`. Unresolved switches raise an error.
+
+Pass known non-returning **call sites** as `noreturn_calls={(cs, ip), ...}`
+to `discover` to avoid decoding data after a call. The call still pushes
+its return address. Discovery recognizes INT 21h termination when a MOV
+loads 31h or 4Ch into AH (including via AX), optionally followed by one
+MOV into AL for the return code. Another path entering at MOV AL or at
+the interrupt can still reach the following instruction.
+
+When every direct call to a procedure is non-returning, pass its loaded
+entry in `noreturn_targets={(cs, ip), ...}`. Discovery still visits the
+callee and emits the call. This applies to direct near and far calls.
+Use `noreturn_calls` for indirect calls and runtime-patched targets.
+
+For QuickBASIC modules, pass the loaded code segments and relocated
+far calls to `blocks16.quickbasic_calls`. Supply verified runtime entry
+points for `ON ... GOTO` and termination. The helper collects direct
+targets, reads each inline count and table in the caller's segment,
+and adds the default continuation. It returns the call sites whose
+return addresses must not be followed as instructions.
+
+```python
+calls = analyze.relocated_far_calls(image, sites, 0, code_end)
+targets, stop = blocks16.quickbasic_calls(
+    image, base, segments, calls, on_goto=[dispatcher], exits=[end_program])
+code, heads = blocks16.discover(name, base, image, roots | targets, noreturn_calls=stop)
+```
+
+For known runtime-generated targets, use these helpers inside
+`replace(cs, inst)`. They rewrite the decoded instruction in place.
+Return `None` to keep normal discovery and lifting for that instruction.
+
+- `blocks16.writable_far(inst)` treats a direct 16:16 CALL or JMP as an
+  indirect transfer through its own pointer bytes. This handles interrupt
+  chains where installation fills in a placeholder. Supply possible guest
+  destinations as roots or through `indirect`, including the original
+  destination if it can still be used.
+- `blocks16.writable_disp16(inst)` reads a direct memory operand's trailing
+  16-bit offset from CS at runtime. The operand keeps its own segment.
+  Use this for instructions such as INC [disp16] or CALL CS:[disp16].
+  An indexed address or a trailing immediate is unsupported.
+- `blocks16.writable_interrupt(inst)` reads the vector byte of INT imm8
+  from CS at runtime. The original immediate cannot terminate discovery
+  because the guest can change it before invoking the interrupt.
+- `blocks16.stack_interrupt(inst, vector_offset)` folds a far call through
+  SS:[BP+disp] to a stack-built INT stub. The interrupt handler receives
+  the byte at SS:[BP+vector_offset]. Only use this for stubs equivalent
+  to invoking the interrupt and returning with the stack balanced.
+
+For a processor probe that writes reserved FLAGS bits with POPF, return
+`step16.pushf386(inst)` at the 16-bit PUSHF that reads the result.
+This clears bits 3, 5 and 15 in the pushed word, leaving the internal
+flags and other PUSHF sites alone.
+
+To handle a known service called through a 16:16 memory pointer, return
+`step16.host_far_call(inst, "service")` from the replacement hook.
+The block sets IP to the following instruction, calls `service(cpu)`
+and returns to the dispatcher. The handler implements the complete
+call and return without a guest stack frame. The driver selects the
+call sites and provides the handler.
+
+For a mutable instruction, return
+`step16.opcode_patch(inst, encodings, invalid="bad_opcode")` from the
+replacement hook. Put the original instruction first so the helper can
+check its bytes. Pass all allowed encodings as byte strings of
+the same length, from one to four bytes. Include segment prefixes in every
+encoding. Three-byte slots use a word and a byte read so the following
+byte stays untouched. Use straight-line sequences with no branch into
+the middle. With `short_branches=True` a two-byte slot may also contain a
+single short JMP or Jcc. Discovery follows each taken target and the
+fallthrough. For a slot spanning several original instructions, use
+`step16.opcode_variants(inst.address, encodings, invalid="bad_opcode")`
+and supply any taken targets as discovery roots yourself.
+The lifter compiles each sequence and emits
+a switch reading the current bytes from CS. Unknown values call the host's
+`bad_opcode(CPU *)` with IP set to the slot.
+
+For software floating point on a machine without an x87, a replacement
+hook can return `step16.msem87_probe(image, base, inst)` at a known
+MSEM87 FNINIT probe. It checks the control-word slot, delay loops and
+failed comparison path, preserving the stack scratch word and CMP flags.
+The slot must be ordinary RAM separate from the stack. Unrecognized
+probes raise `ValueError`.
+
+The driver supplies `emit_case`. Give each body its own C scope with a
+`CPU *cpu` from `runtime/recomp16/cpu.h`, then dispatch again at the new
+CS:IP. The named interrupt handler receives the CPU and vector. Calls
+push real guest return addresses. Direct MOV stores through CS mark
+writable immediates. Other self-modifying code needs explicit handling.
+
+To deliver an interrupt to a guest handler, call
+`cpu_interrupt16(cpu, vector, resume_ip)`. It pushes FLAGS with bit 1 set,
+the current CS and the supplied IP, clears IF and TF, and loads the
+target from the real-mode vector table. Use `cpu->ip` for the return IP
+set by the lifter, including for inline 8087 operands. The host decides
+which vectors to deliver and when to dispatch the handler.
+
 ### Differential test (`tools/lift/difftest.py`)
 
 **Goal**: catch a wrong flag before a play session does.
