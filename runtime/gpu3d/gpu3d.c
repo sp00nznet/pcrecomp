@@ -96,7 +96,7 @@ static const char k_hlsl[] =
 "  float4 fogcol; float4 xform;\n"
 "  int texon; int texop; int texalpha; int ckey;\n"
 "  int spec; int fog; int atest; int afunc;\n"
-"  float aref; int flat; int persp; int spad;\n"
+"  float aref; int flat; int persp; int gain;\n"
 "  int op2; int a1_2; int a2_2; int aop2;\n"            /* stage 1: D3DTOP_*, D3DTA_* */
 "  int aa1_2; int aa2_2; int texon2; int tex2alpha;\n"
 "};\n"
@@ -157,6 +157,7 @@ static const char k_hlsl[] =
 "    else if (texop == 8) c = float4(saturate(c.rgb + t.rgb), c.a);\n"  /* ADD */
 "    else c = float4(c.rgb * t.rgb, texalpha ? t.a : c.a);\n"          /* MODULATE */
 "  }\n"
+"  if (gain > 1) c.rgb = saturate(c.rgb * gain);\n"                  /* stage 0's MODULATE2X, 4X */
 "  if (op2 > 1) {\n"                                                   /* stage 1 over stage 0's result */
 "    float4 d = flat ? i.cf : i.c, s1 = flat ? i.sf : i.s;\n"
 "    float4 t2 = texon2 ? tex2.Sample(s_tex2, persp ? i.t2 : i.ta2) : float4(1, 1, 1, 1);\n"
@@ -865,7 +866,7 @@ static void draw(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni, con
     int bv, bi;
     if (!put(v, nv, idx, ni, st->op2 > 1 ? st->uv2 : NULL, &bv, &bi)) return;
     gpu3d_tex* t = st->tex && st->tex->srv ? st->tex : NULL;
-    struct { float fog[4], xform[4]; int texon, texop, texalpha, ckey, spec, fog_on, atest, afunc; float aref; int flat, persp, pad;
+    struct { float fog[4], xform[4]; int texon, texop, texalpha, ckey, spec, fog_on, atest, afunc; float aref; int flat, persp, gain;
              int op2, a1, a2, aop2, aa1, aa2, texon2, tex2alpha; } cb;
     gpu3d_tex* t2 = st->op2 > 1 && st->tex2 && st->tex2->srv ? st->tex2 : NULL;
     cb.fog[0] = (st->fogcolor >> 16 & 255) / 255.0f, cb.fog[1] = (st->fogcolor >> 8 & 255) / 255.0f;
@@ -874,7 +875,7 @@ static void draw(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni, con
     cb.texon = t != NULL, cb.texop = st->texop ? st->texop : 2, cb.texalpha = t && t->alpha;
     cb.ckey = t && st->colorkey && t->keyed;
     cb.spec = st->specular, cb.fog_on = st->fog, cb.atest = st->atest, cb.afunc = st->afunc;
-    cb.aref = (float)st->aref, cb.flat = st->flat, cb.persp = st->perspective, cb.pad = 0;
+    cb.aref = (float)st->aref, cb.flat = st->flat, cb.persp = st->perspective, cb.gain = st->gain;
     cb.op2 = st->op2, cb.a1 = st->arg1_2, cb.a2 = st->arg2_2, cb.aop2 = st->aop2, cb.aa1 = st->aarg1_2, cb.aa2 = st->aarg2_2;
     cb.texon2 = t2 != NULL, cb.tex2alpha = t2 && t2->alpha;
     void* m = map(G.cb_s, D3D11_MAP_WRITE_DISCARD);

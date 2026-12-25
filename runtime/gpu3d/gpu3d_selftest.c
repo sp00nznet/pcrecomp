@@ -209,6 +209,17 @@ int main(int argc, char** argv) {
         gpu3d_texture_free(&lm_t);
     }
 
+    {   /* stage 0's MODULATE2X: a dark vertex color doubled, held at white */
+        gpu3d_state s6 = base();
+        s6.gain = 2;
+        gpu3d_begin(NULL, -1);
+        rect(0, 0, 640, 480, 0xFF204060u, 0xFF204060u, 0, &s6);
+        rect(0, 0, 100, 100, 0xFFC0C0C0u, 0xFFC0C0C0u, 0, &s6);
+        gpu3d_present(NULL, -1);
+        expect("MODULATE2X: doubled", 300, 300, 0x4080C0, 2);
+        expect("MODULATE2X: held at white", 50, 50, 0xFFFFFF, 1);
+    }
+
     {   /* the 2D from frame to frame: only its rows that changed go up */
         for (int f = 0; f < 4; f++) {
             /* the white square at y 10, moved to y 300, left there, gone */

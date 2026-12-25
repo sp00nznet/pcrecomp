@@ -639,7 +639,6 @@ static int texop(const dev_t* o) {
     if (c == D3DTOP_ADD) return D3DTBLEND_ADD;
     if (c == D3DTOP_BLENDTEXTUREALPHA) return D3DTBLEND_DECALALPHA;
     if (c == D3DTOP_MODULATE || c == D3DTOP_MODULATE2X || c == D3DTOP_MODULATE4X) {
-        if (c != D3DTOP_MODULATE) lg("MODULATE2X/4X drawn as MODULATE");
         return a == D3DTOP_MODULATE ? D3DTBLEND_MODULATEALPHA : D3DTBLEND_MODULATE;
     }
     lg("a stage 0 color op drawn as MODULATE");
@@ -655,6 +654,10 @@ static void state_of(dev_t* o, gpu3d_state* st) {
     st->texop = texop(o);
     st->tex = st->texop ? texture_of(o->tex[0]) : NULL;
     if (!st->tex) st->texop = 0;
+    if (!o->texop_legacy) {   /* with no texture bound D3DTA_TEXTURE is white: the gain still counts */
+        DWORD c = o->tss[0][D3DTSS_COLOROP];
+        st->gain = c == D3DTOP_MODULATE2X ? 2 : c == D3DTOP_MODULATE4X ? 4 : 0;
+    }
     DWORD mag = o->tss[0][D3DTSS_MAGFILTER];
     st->linear = mag ? mag >= D3DTFG_LINEAR : rs[D3DRENDERSTATE_TEXTUREMAG] == D3DFILTER_LINEAR;
     DWORD addr = o->tss[0][D3DTSS_ADDRESSU] ? o->tss[0][D3DTSS_ADDRESSU] : rs[D3DRENDERSTATE_TEXTUREADDRESSU];
@@ -804,7 +807,7 @@ static HRESULT draw(dev_t* o, D3DPRIMITIVETYPE t, DWORD fvf, LPVOID v, DWORD nv,
             static int ns;
             const DWORD* s0 = o->tss[0];
             const DWORD* s1 = o->tss[1];
-            uint32_t k = fvf * 2654435761u ^ (uint32_t)st.texop * 97u ^ (uint32_t)st.op2 * 7919u ^
+            uint32_t k = fvf * 2654435761u ^ (uint32_t)st.texop * 97u ^ (uint32_t)st.op2 * 7919u ^ (uint32_t)st.gain * 104729u ^
                          s1[D3DTSS_COLORARG1] * 131u ^ s1[D3DTSS_COLORARG2] * 1031u ^ (uint32_t)st.blend * 3u ^
                          (uint32_t)st.src * 17u ^ (uint32_t)st.dst * 257u ^ (st.tex ? 1u : 0u) << 30 ^
                          (st.tex2 ? 1u : 0u) << 29 ^ (st.uv2 ? 1u : 0u) << 28 ^ s0[D3DTSS_COLOROP] << 20 ^

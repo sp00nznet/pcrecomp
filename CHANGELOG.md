@@ -24,6 +24,11 @@ versions follow [SemVer](https://semver.org/).
   DOS and the BIOS for that code. Extreme Pinball's sound system is a 16-bit
   resident program, lifted with lift16 and run beside the game this way (#362).
 
+### gpu3d, d3d6: MODULATE2X and 4X on the first texture stage
+- They were drawn as `MODULATE`, at half or a quarter of the brightness:
+  Dino Crisis lights its rooms with 2X. `gpu3d_state.gain`; `gpu3d_selftest`
+  has two more checks (#364).
+
 ### dos32: conventional memory starts at 32 KB
 - DPMI `0100h` gave blocks from 4 KB up, where DOS itself is. The Need for
   Speed takes such a block for a broken one and stops ("INVALID DOS SEGMENT") (#353).
