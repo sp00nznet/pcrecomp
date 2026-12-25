@@ -180,13 +180,14 @@ Two ways, by what the program does:
   emulated OPL3), mapped in `run_lift.py` OVERRIDES. The library's real-mode drivers never run.
 - **It drives the card itself, or through drivers lifted with it** (X-COM's own sound code;
   Sierra's SCI drivers, `ADL.DRV` and `DACBLAST.DRV`; Miles' AIL/32 drivers, see "Code loaded
-  at run time"): `sb.c` puts a Sound Blaster Pro on
+  at run time"): `sb.c` puts a Sound Blaster Pro or 16 on
   the bus. Its DSP plays 8-bit DMA (single-cycle, auto-init, high-speed and the SB16's 8-bit
-  commands) through the 8237's channels 0-3 and raises the card's IRQ; its FM chip, an OPL3
+  commands) through the 8237's channels 0-3, on the 16 also 16-bit DMA through 5-7, and raises the card's IRQ; its FM chip, an OPL3
   on ymfm (OPL2 programs see an OPL2's registers), answers at 388h-38Bh, base+0..3 and
   base+8..9. A host links `sb.c`, `opl3.cpp` and ymfm, opens the mixer and calls
   `sb_init(port, irq, dma)` with what the program expects (its setup file, or a driver's
-  defaults). The card plays as the mixer pulls it: a block ends, and its interrupt is raised,
+  defaults), or `sb16_init(port, irq, dma, dma16)` for a Sound Blaster 16 (DSP 4.05; `H5 T6` in
+  `BLASTER`). `sb_selftest.c` checks both. The card plays as the mixer pulls it: a block ends, and its interrupt is raised,
   when the mixer has taken its last byte; FM writes are stamped and played at their place in
   the mix, a block late. `SB_LOG=1` traces the DSP's commands, the interrupts and the FM
   writes a second (`2`: every FM write).
@@ -302,9 +303,9 @@ Deliberate shortcuts, each with what would lift it:
   otherwise record each handle's path and position and reopen them.
 - Implicit es (`stos`, `movs` destination) is flat; only explicit `es:` has a base.
 - No planar EGA.
-- Sound hardware on the bus only with `sb.c` (a Sound Blaster Pro and its FM
+- Sound hardware on the bus only with `sb.c` (a Sound Blaster Pro or 16 and its FM
   chip); otherwise the Sound Blaster, MPU-401 and AdLib ports read 0xFF. No
-  MPU-401, Gravis or 16-bit DMA. A program that calls a sound library is
+  MPU-401 or Gravis. A program that calls a sound library is
   better answered at the library's API (Sound, above).
 - No real-mode code of its own: DPMI `0300h` runs the host's own int handlers in
   real-mode form. When a resident real-mode program is part of the game (a sound

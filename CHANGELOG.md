@@ -5,6 +5,12 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### dos32: a Sound Blaster 16
+- `sb16_init` puts one on the bus: DSP 4.05, 16-bit DMA through the second 8237
+  (channels 5-7), the `Bxh` commands, rates in frames (`41h`), the mixer's
+  interrupt and DMA registers (80h-82h) and the 16-bit acknowledge (base+0Fh).
+  `sb_init` is still a Pro. New `sb_selftest.c`. For The Need for Speed's `SB16`.
+
 ### recomp32: a tail jump to an import calls that import
 - `RECOMP_ITAIL` resolved its target, then let another guest thread run, then
   jumped. All imports resolve to one bridge, which calls the last one looked
