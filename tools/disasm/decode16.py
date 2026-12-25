@@ -53,6 +53,7 @@ class Operand:
     size: int = 0          # Operand size in bytes (1 or 2)
     far_seg: int = 0       # Far pointer segment value
     scale: int = 1         # index multiplier: 2/4/8 only in 32-bit (67h) addressing
+    disp_ip: Optional[int] = None  # CS offset of a runtime-patched disp16 or rel16
 
     def __repr__(self):
         if self.type == OpType.REG8:
@@ -106,13 +107,15 @@ class Instruction:
     prefix: str = ''        # REP/REPZ/REPNZ prefix
     seg_override: str = ''  # Segment override prefix (es/cs/ss/ds)
     fpu: bytes = b''        # x87: ESC opcode + modrm/disp (emulator INTs normalised)
-    emu87_int: int = 0      # 0x34..0x3D when this came from an 8087-emulator INT
+    emu87_int: int = 0      # 0x34..0x3E when this came from an 8087-emulator INT
     addr32: bool = False    # 67h: 32-bit addressing -- ECX/ESI/EDI for loops and strings
     op32: bool = False      # operand size 32 (66h in 16-bit code; the default in a use32 segment)
 
     # For overlay calls (INT 3Fh)
     overlay_num: int = -1
     overlay_off: int = 0
+    emu87_operand_ip: Optional[int] = None  # IP after CD nn, before inline operands
+    image_part: int = 0     # Independent load region within a blocks16 module
 
     def __repr__(self):
         parts = []
@@ -176,10 +179,12 @@ def _near(target: int) -> int:
 class Decoder:
     """16-bit x86 instruction decoder."""
 
-    def __init__(self, data: bytes, base_offset: int = 0, use32: bool = False):
+    def __init__(self, data: bytes, base_offset: int = 0, use32: bool = False, *,
+                 emu87_ints: Optional[bool] = None):
         # use32: a 32-bit code segment (NE segment flag 2000h, Win9x GDI's DIB engine):
         # 32-bit operands and addresses by default, 66h/67h select 16-bit ones
         self.use32 = use32
+        self.emu87_ints = EMU87_INTS if emu87_ints is None else emu87_ints
         self.data = data
         self.base = base_offset
         self.pos = 0
@@ -754,12 +759,14 @@ class Decoder:
             inst.op1 = Operand(type=OpType.IMM8, disp=3, size=1)
 
         # INT imm8
-        elif opcode == 0xCD and EMU87_INTS and 0x34 <= self.data[self.pos] <= 0x3D:
+        elif (opcode == 0xCD and self.emu87_ints and self._safe()
+              and 0x34 <= self.data[self.pos] <= 0x3D):
             int_num = self._u8()
             inst.emu87_int = int_num
             if int_num == 0x3D:
                 inst.mnemonic = 'wait'
             else:
+                inst.emu87_operand_ip = self.pos & 0xFFFF
                 if int_num == 0x3C:
                     b = self._u8()
                     seg_override = _EMU87_SEG[b >> 6]
@@ -777,10 +784,12 @@ class Decoder:
         # a 387 (the 387 path beside it is fsin / fsincos+fdiv / fpatan). The
         # two trailing bytes are not instructions; decoded as such they become
         # `repnz nop` and hide which function was meant.
-        elif opcode == 0xCD and EMU87_INTS and self.data[self.pos] == 0x3E                 and self._safe(3):
+        elif (opcode == 0xCD and self.emu87_ints and self._safe(3)
+              and self.data[self.pos] == 0x3E):
             self.pos += 1
             inst.mnemonic = 'emu3e'
             inst.emu87_int = 0x3E
+            inst.emu87_operand_ip = self.pos & 0xFFFF
             inst.op1 = Operand(type=OpType.IMM8, disp=self._u8(), size=1)
             self.pos += 1
 
