@@ -306,5 +306,8 @@ Deliberate shortcuts, each with what would lift it:
   chip); otherwise the Sound Blaster, MPU-401 and AdLib ports read 0xFF. No
   MPU-401, Gravis or 16-bit DMA. A program that calls a sound library is
   better answered at the library's API (Sound, above).
-- No real-mode code: DPMI `0300h` runs the host's own int handlers in real-mode
-  form; `0301h`/`0302h` far calls are reported, not run.
+- No real-mode code of its own: DPMI `0300h` runs the host's own int handlers in
+  real-mode form. When a resident real-mode program is part of the game (a sound
+  driver behind an interrupt), lift it with lift16, run it on a CPU over
+  `dos32_mem(0)` and set `dos32_on_real_int`; it calls DOS with `dos32_real_int`.
+  `0301h`/`0302h` far calls are reported, not run.
