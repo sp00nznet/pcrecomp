@@ -1,9 +1,16 @@
 # disasm64: x86-64 function recovery, scored against Microsoft's symbols
 
 `tools/disasm/disasm64.py` finds the functions in a PE32+ image and writes the
-catalog `lift/generate64.py` lifts from. Before it, the 64-bit path started from
-an IDA export. `tools/pe/pdb_ref.py` builds the reference it is scored against,
-from the vendor's own PDB.
+catalog `lift/generate64.py` lifts from, with no IDA. `tools/pe/pdb_ref.py` builds
+the reference it is scored against, from the vendor's own PDB. This page says how
+both work and how well they do; to use them, start at
+[TOOLS.md](TOOLS.md#its-a-64-bit-exe):
+
+```bash
+python tools/disasm/disasm64.py some.dll -o funcs.json --funcs-txt funcs.txt
+python tools/pe/pdb_ref.py some.dll -o ref.json
+python tools/disasm/score_recovery.py --reference ref.json --candidate funcs.json
+```
 
 ## Where the starts come from
 
@@ -49,7 +56,7 @@ are from Windows 11 24H2, build 26100.4349.
   That removed 2,304 invented functions.
 - **The kernel keeps string literals in code sections** (PAGE, INIT,
   `.text`). Relocated pointers to them are DIR64s into code, and 2,166 of
-  them had been catalogued as functions. They are now rejected by
+  them had been cataloged as functions. They are now rejected by
   `looks_like_string`: NUL-terminated ASCII or UTF-16LE, or a leading NUL
   for `""`.
 - **C++ code compiled for `__CxxFrameHandler4`** (MSVC 2019 and later) has
@@ -72,7 +79,7 @@ function sizes. pdb_ref works from what is left:
   its own COMDAT, and that COMDAT's range is the function's range. A COMDAT
   with no public is a static function.
 - **Not every unnamed code COMDAT is a function.** Two kinds are dropped:
-  - PGO cold chunks, recognised by their chained `.pdata` entry. These were
+  - PGO cold chunks, recognized by their chained `.pdata` entry. These were
     414 false misses in kernelbase.
   - String literals in the kernel. These were 3,290 false misses, plus 562
     more past a 64-byte window.
@@ -91,7 +98,7 @@ proprietary binary. Both stay in a work directory outside the repo.
 
 ## Current numbers
 
-Windows 11 24H2 26100.4349 (Pro), commands as in the README:
+Windows 11 24H2 26100.4349 (Pro), with the commands above:
 
 | Image | Reference | Precision | Recall | Exact ends | Time |
 |---|---:|---:|---:|---:|---:|
@@ -113,7 +120,6 @@ adds 29 entries over 5 rounds.
   nowhere in the file, as an RVA or as a rel32. They are left over after the
   compiler merged unwind states, and they never run. Counting only functions
   something refers to, diagtrack's recall is 97.83%.
-
 - **Functions reached only by a conditional tail jump**, such as ntdll's
   `Feature_*__private_IsEnabledFallback` stubs, are absorbed into the
   function that jumps to them. That is most of ntdll's 16 misses.
