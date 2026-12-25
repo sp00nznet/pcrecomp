@@ -456,13 +456,15 @@ class Lifter:
                 self._emit(_write(op1, 'pop16(cpu)'), orig)
 
         elif m == 'pushf':
-            self._emit('push16(cpu, cpu_flags16(cpu));', orig)
+            # bit 1 of FLAGS is reserved and always reads 1; the helpers never set it. Spelled out:
+            # runtime/win16/cpu.h, which ne_lift.py's output uses, has no cpu_flags16
+            self._emit('push16(cpu, (uint16_t)(cpu->flags | 0x0002));', orig)
 
         elif m == 'popf':
             self._emit('cpu->flags = pop16(cpu);', orig)
 
         elif m == 'pushfd':
-            self._emit('push32(cpu, cpu_flags16(cpu));', orig)
+            self._emit('push32(cpu, (uint16_t)(cpu->flags | 0x0002));', orig)
 
         elif m == 'popfd':
             self._emit('cpu->flags = (uint16_t)pop32(cpu);', orig)

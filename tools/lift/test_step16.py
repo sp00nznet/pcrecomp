@@ -302,8 +302,8 @@ class Step(unittest.TestCase):
 
     def test_flags_images(self):
         body = lift('9c 66 9c c3')[0x100, 0]
-        self.assertIn('push16(cpu, cpu_flags16(cpu));', body)
-        self.assertIn('push32(cpu, cpu_flags16(cpu));', body)
+        self.assertIn('push16(cpu, (uint16_t)(cpu->flags | 0x0002));', body)
+        self.assertIn('push32(cpu, (uint16_t)(cpu->flags | 0x0002));', body)
 
     def test_interrupt(self):
         blocks = lift('cd 10 cf')
