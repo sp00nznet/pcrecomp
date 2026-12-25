@@ -27,10 +27,13 @@ void recomp_trace_enter(uint32_t va) { (void)va; }
 #endif
 
 static int took_je, yields;
+static uint32_t import_va, import_ran;      /* native32's g_native_target, and what its bridge called */
+static void bridge(void) { import_ran = import_va; g_esp += 4; }
 
-/* A host that runs another guest thread at the yield: it leaves its own flags behind. */
+/* A host that runs another guest thread at the yield: it leaves its own flags behind, and its own import. */
 static void other_thread(void) {
     yields++;
+    recomp_resolve(0x9100u);
     g_flag_k = FK_CMP; g_flag_a = 1; g_flag_b = g_eax == 7 ? 2 : 1; g_flag_cf = 0;
 }
 
@@ -69,9 +72,15 @@ static void caller_nz(void) {
     RECOMP_FLAGS_OUT(); esp += 4; RECOMP_REGS_OUT(); return;
 }
 
+/* 0x5000: an import thunk, jmp [0x9000's slot] */
+static void thunk(void) {
+    LOCALS RECOMP_REGS_LOCALS RECOMP_ENTER(0x5000u);
+    RECOMP_ITAIL(0x9000u); RECOMP_REGS_OUT(); return;
+}
+
 recomp_func_t recomp_lookup_manual(uint32_t va) { (void)va; return NULL; }
 recomp_func_t recomp_lookup(uint32_t va) { return va == 0x2000u ? ci_entry : NULL; }
-recomp_func_t recomp_lookup_import(uint32_t va) { (void)va; return NULL; }
+recomp_func_t recomp_lookup_import(uint32_t va) { import_va = va; return bridge; }
 
 int main(void) {
     static uint32_t stack[256];
@@ -92,6 +101,10 @@ int main(void) {
     }
 
     if (yields != 2) { printf("FAIL a tail jump lets the host in: %d of 2\n", yields); fails++; }
+
+    PUSH32(g_esp, RECOMP_RETADDR);
+    thunk();
+    if (import_ran != 0x9000u) { printf("FAIL a tail jump to import 9000 with a yield ran %X\n", import_ran); fails++; }
 
     g_eax = 0;
     took_je = -1;

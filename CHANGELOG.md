@@ -5,6 +5,14 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### recomp32: a tail jump to an import calls that import
+- `RECOMP_ITAIL` resolved its target, then let another guest thread run, then
+  jumped. All imports resolve to one bridge, which calls the last one looked
+  up, so an import thunk (`jmp [timeGetTime]`) could call the other thread's
+  import instead and pop its arguments. X-Wing vs. TIE Fighter's film decoder
+  lost its stack that way and the intro crashed. Since #305, for any title with
+  threads. `flags_selftest.c`.
+
 ### dos32: conventional memory starts at 32 KB
 - DPMI `0100h` gave blocks from 4 KB up, where DOS itself is. The Need for
   Speed takes such a block for a broken one and stops ("INVALID DOS SEGMENT") (#353).
