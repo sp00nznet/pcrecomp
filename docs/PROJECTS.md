@@ -3,8 +3,8 @@
 **Why each tool in here exists, and which project bled to produce it.**
 
 This is a provenance ledger, not a status board. Statuses and function counts
-move every week and rot in a document; they live in the
-[README table](../README.md#the-projects-that-built-this) and nowhere else.
+move every week and rot in a document; they live in each project's own README,
+and [GAMES.md](GAMES.md) links them all.
 What does not rot is *why* a tool works the way it does, and that is what is
 written down here.
 
