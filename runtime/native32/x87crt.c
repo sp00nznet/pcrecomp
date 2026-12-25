@@ -21,15 +21,13 @@
 #include "recomp_types.h"
 
 /* Included at the end of native32.c, so every host that builds native32.c
- * gets these without a change to its build. */
-#define X87_POP()   fp_pop_impl(g_st, &g_fp_top)
-#define X87_PUSH(v) fp_push_impl(g_st, &g_fp_top, (v))
-
+ * gets these without a change to its build: X87_ST, X87_POP and X87_PUSH are
+ * its own, for either form of the lifted stack. */
 /* _ftol: st(0) to a 64-bit integer, truncating whatever the control word
  * says (that is the C cast), popped, in edx:eax. A value fild loaded exactly
  * keeps its exact integer (g_st_i64 shadow). */
 void native32_shim_ftol(void) {
-    int64_t q = fp_st0_to_i64(g_st[0], g_st_i64[0], 0x0C7F);   /* RC = chop */
+    int64_t q = fp_st0_to_i64(X87_ST[0], g_st_i64[0], 0x0C7F);   /* RC = chop */
     (void)X87_POP();
     g_eax = (uint32_t)q;
     g_edx = (uint32_t)((uint64_t)q >> 32);
@@ -102,7 +100,7 @@ ADJ_M(adj_fdivr_m32, float, 4, m / x)
 ADJ_M(adj_fdivr_m16i, int16_t, 4, m / x)
 ADJ_M(adj_fdivr_m32i, int32_t, 4, m / x)
 
-void native32_shim_adj_fprem(void) { g_st[0] = fmod(g_st[0], g_st[1]); g_esp += 4; }
-void native32_shim_adj_fprem1(void) { g_st[0] = remainder(g_st[0], g_st[1]); g_esp += 4; }
-void native32_shim_adj_fptan(void) { g_st[0] = tan(g_st[0]); X87_PUSH(1.0); g_esp += 4; }
-void native32_shim_adj_fpatan(void) { double x = X87_POP(); g_st[0] = atan2(g_st[0], x); g_esp += 4; }
+void native32_shim_adj_fprem(void) { X87_ST[0] = fmod(X87_ST[0], X87_ST[1]); g_esp += 4; }
+void native32_shim_adj_fprem1(void) { X87_ST[0] = remainder(X87_ST[0], X87_ST[1]); g_esp += 4; }
+void native32_shim_adj_fptan(void) { X87_ST[0] = tan(X87_ST[0]); X87_PUSH(1.0); g_esp += 4; }
+void native32_shim_adj_fpatan(void) { double x = X87_POP(); X87_ST[0] = atan2(X87_ST[0], x); g_esp += 4; }

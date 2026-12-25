@@ -42,6 +42,8 @@ static int __stdcall add3(int a, int b, int c) { return a + b * 10 + c * 100; }
 static int __cdecl sub2(int a, int b) { return a - b; }
 static int __fastcall this_plus(int self, int unused, int x) { (void)unused; return self + x; }
 static double __cdecl half(int a) { return a / 2.0; }
+static void lifted_float(void) { X87_PUSH(2.5); g_esp += 4; }        /* a lifted callback returning a float */
+static double __cdecl twice(double (__cdecl* f)(void)) { return f() * 2; }
 /* What Direct3D does at CreateDevice without FPU_PRESERVE: 24-bit precision */
 static int __stdcall to_single(int unused) {
     unsigned short cw = 0x007F;
@@ -102,11 +104,11 @@ int main(void) {
     CHECK(after == esp0);
 
     g_esp = esp0;
-    int top = g_fp_top;
+    int top = x87_depth();
     uint32_t h[] = {7};
     call(half, 1, h, &after);
-    CHECK(g_fp_top == top + 1);          /* one value pushed on the lifted x87 */
-    CHECK(g_st[0] == 3.5);
+    CHECK(x87_depth() == top + 1);          /* one value pushed on the lifted x87 */
+    CHECK(X87_ST[0] == 3.5);
 
     g_esp = esp0;                        /* the host's control word survives a callee's */
     unsigned short cw0, cw1;
@@ -201,6 +203,23 @@ int main(void) {
         native32_redirect("GetForegroundWindow", (void*)add3);
         native32_bind(0x21000000u, shims, 1);
         CHECK(native32_shim_va("GetForegroundWindow") == 0);
+
+        /* A float out of a lifted callback, for a program that never pops it:
+         * the x87 ring moves back to its middle in the course of this. */
+        shims[0].name = "LiftedFloat", shims[0].fn = lifted_float;
+        native32_bind(0x21000000u, shims, 1);
+        uint32_t f[] = { native32_shim_va("LiftedFloat") };
+        int n = 0;
+        mach_enter();
+        x87_depth_set(0);
+        do g_esp = esp0, X87_ST[0] = 0, call(twice, 1, f, &after);
+        while (X87_ST[0] == 5 && x87_depth() == ++n && n < 5000);
+        CHECK(n == 5000 && X87_ST[0] == 5);
+        for (; n > -5000; n--) (void)X87_POP();
+        CHECK(x87_depth() == n);
+        x87_depth_set(0);
+        g_esp = esp0;
+        mach_leave();
     }
 
     /* A DLL every one of whose imports the host shims is never loaded:
