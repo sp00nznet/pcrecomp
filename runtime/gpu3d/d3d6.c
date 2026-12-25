@@ -1551,6 +1551,7 @@ static HRESULT WINAPI h_edm(void* dd, DWORD f, LPDDSURFACEDESC filt, LPVOID ctx,
     if (!cb) return CALL(K_EDM, edm_t, dd, f, filt, ctx, cb);
     g_edm.cb = cb, g_edm.ctx = ctx, g_edm.stop = 0, g_edm.n = 0;
     HRESULT hr = CALL(K_EDM, edm_t, dd, f, filt, NULL, edm_one);
+    if (g_d3d6.log) fprintf(stderr, "[d3d6] EnumDisplayModes: %d modes, with their 16-bit ones: %08lX\n", g_edm.n, (unsigned long)hr);
     if (g_d3d6.mode_w > 0 && g_d3d6.mode_h > 0) {
         DDSURFACEDESC m;
         mode16(&m, (DWORD)g_d3d6.mode_w, (DWORD)g_d3d6.mode_h);
@@ -1641,6 +1642,7 @@ static HRESULT ddqi(int k, void* self, REFIID r, void** out) {
         hook(K_DDQI1, *out, 0, (void*)d3d6_ddqi1);
         hook(K_CS4, *out, 6, (void*)h_cs4);
         if (g_d3d6.windowed && g_d3d6.gpu) hook_dd(*out, 2);
+        if (g_d3d6.force16) hook(K_EDM, *out, 8, (void*)h_edm);
     } else if (g_d3d6.gpu && !memcmp(r, &IID_IDirect3D3, sizeof(GUID))) {
         make_vtables();
         g_d3d.real = (IDirect3D3*)*out;   /* kept: the devices, their caps, the z formats */
