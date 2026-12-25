@@ -13,6 +13,13 @@ versions follow [SemVer](https://semver.org/).
   new project, moved from the README. The part about running off Windows is brought up to date.
 - `CONTRIBUTORS.md`: links to people's own ports.
 
+### docs: the rest of the folder checked against the code
+- Every other page in `docs/`, and the READMEs in `tools/` and `runtime/`, read against the tree: tools and hosts that
+  were missing, limits that have since been lifted, self-test counts, statuses and links.
+- `docs/PUBLISHING.md` states the rule for our repos: they never include the software, fetch it or link to a copy of it.
+- `docs/CONSOLIDATION.md` says first that its queue is finished. `docs/PIPELINE.md` starts 64-bit from `disasm64` and
+  Win16 from `ne_link`, and its tool list is now the one in `docs/TOOLS.md`.
+
 ### dos32: the palette for a host that draws more
 - `dos32_palette`: the colours `dos32_frame` draws with now. For a host that shows more of a program's own picture
   than the program does (Extreme Pinball composes a whole table and shows a third of it).
