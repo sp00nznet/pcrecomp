@@ -14,6 +14,12 @@ versions follow [SemVer](https://semver.org/).
   a block's interrupt comes at the same point of every run: Extreme Pinball's games are the same to the last
   ball's position, at some twenty times their speed. New `dos32_time`. `sb_selftest.c`.
 
+### native32: RECOMP_X87_RING and RECOMP_X87_LOCAL
+- A native32 title can build with them (`native32.c` had no ring, so it did not link).
+  `X87_ST`, `X87_PUSH`, `X87_POP` and `x87_depth` in `native32.h` are the lifted
+  stack in either form. The depth stays true when the ring moves back to its middle, so a callback
+  that returns a float is still seen to. `native32_selftest.c` passes both ways.
+
 ### dos32: a repeated FM note sounds again
 - A key-off and key-on that reach the OPL3 between two of its frames, as a driver
   repeating a note writes them, were one held note to the chip and died away; a key-on

@@ -38,6 +38,18 @@ uint32_t  g_cur_func;
 uint32_t  g_icall_trace[ICALL_TRACE_SIZE], g_icall_from[ICALL_TRACE_SIZE];
 uint32_t  g_icall_trace_idx, g_icall_count;
 
+#ifdef RECOMP_X87_RING
+double   g_stbuf[X87_RING], *g_stp = g_stbuf + X87_RING / 2;
+int64_t  g_sti64buf[X87_RING], *g_sti64p = g_sti64buf + X87_RING / 2;
+void recomp_x87_recentre(void) {
+    double v[8];
+    int64_t w[8];
+    memcpy(v, g_stp, sizeof v), memcpy(w, g_sti64p, sizeof w);
+    x87_depth_set(x87_depth());          /* the pointer moves, the depth does not: cb_run compares it */
+    memcpy(g_stp, v, sizeof v), memcpy(g_sti64p, w, sizeof w);
+}
+#endif
+
 int native32_trace_native, native32_trace_callbacks;
 /* Calls into [lo, hi) run with the guest's SEH chain on the real fs:[0] (vb6rt.c). */
 uint32_t native32_fs_mirror_lo, native32_fs_mirror_hi;
@@ -63,7 +75,7 @@ static void regs_save(regs_t* r) {
     r->fs = g_fs_base; r->cur = g_cur_func;
     r->seg[0] = g_seg_cs; r->seg[1] = g_seg_ds; r->seg[2] = g_seg_es; r->seg[3] = g_seg_fs; r->seg[4] = g_seg_gs; r->seg[5] = g_seg_ss;
     r->gs = g_gs_base; r->es_b = g_es_base; r->cs_b = g_cs_base; r->ds_b = g_ds_base; r->ss_b = g_ss_base;
-    memcpy(r->st, g_st, sizeof g_st); r->fp_top = g_fp_top; r->fpu_cw = g_fpu_cw;
+    memcpy(r->st, X87_ST, sizeof r->st); r->fp_top = x87_depth(); r->fpu_cw = g_fpu_cw;
     memcpy(r->mm, g_mm, sizeof g_mm); memcpy(r->st_i64, g_st_i64, sizeof r->st_i64);
     memcpy(r->xmm, g_xmm, sizeof g_xmm); r->mxcsr = g_mxcsr;
 }
@@ -74,7 +86,7 @@ static void regs_load(const regs_t* r) {
     g_fs_base = r->fs; g_cur_func = r->cur;
     g_seg_cs = r->seg[0]; g_seg_ds = r->seg[1]; g_seg_es = r->seg[2]; g_seg_fs = r->seg[3]; g_seg_gs = r->seg[4]; g_seg_ss = r->seg[5];
     g_gs_base = r->gs; g_es_base = r->es_b; g_cs_base = r->cs_b; g_ds_base = r->ds_b; g_ss_base = r->ss_b;
-    memcpy(g_st, r->st, sizeof g_st); g_fp_top = r->fp_top; g_fpu_cw = r->fpu_cw;
+    x87_depth_set(r->fp_top); memcpy(X87_ST, r->st, sizeof r->st); g_fpu_cw = r->fpu_cw;
     memcpy(g_mm, r->mm, sizeof g_mm); memcpy(g_st_i64, r->st_i64, sizeof r->st_i64);
     memcpy(g_xmm, r->xmm, sizeof g_xmm); g_mxcsr = r->mxcsr;
 }
@@ -873,7 +885,7 @@ static void native_bridge(void) {
     DWORD last_error = GetLastError();
     mach_enter();
     if (in_place_call) g_esp += IN_PLACE_ROOM;
-    if (st_ret) fp_push_impl(g_st, &g_fp_top, r_st);
+    if (st_ret) X87_PUSH(r_st);
     g_cur_import = saved_import;
     g_eax = r_eax;
     g_edx = r_edx;
@@ -1177,7 +1189,7 @@ static void gen_bridge(void) {
         uint16_t sw0 = (uint16_t)c.sw[0], sw1 = (uint16_t)c.sw[1];
         if ((((sw0 >> 11) - (sw1 >> 11)) & 7) == 1 && (sw1 & 0x4100) != 0x4100) {
             __asm fstp r_st
-            fp_push_impl(g_st, &g_fp_top, r_st);
+            X87_PUSH(r_st);
         }
     }
     g_eax = c.out[0]; g_ecx = c.out[1]; g_edx = c.out[2]; g_ebx = c.out[3];
@@ -1927,8 +1939,8 @@ static uint64_t __cdecl cb_run(uint32_t va, uint32_t* sp, uint32_t ecx, uint32_t
     /* The other half of the st(0) transfer: a lifted function returning a
      * float leaves it on the LIFTED x87 stack, and the native caller is about
      * to fstp its own. */
-    int st_ret = g_fp_top == saved.fp_top + 1;
-    double cb_st = g_st[0];
+    int st_ret = x87_depth() == saved.fp_top + 1;
+    double cb_st = X87_ST[0];
     regs_load(&saved);
     mach_leave();
     if (st_ret) __asm fld cb_st
