@@ -6,17 +6,10 @@ imports itself*, on libc / POSIX / SDL2, so the same lifted program runs on
 Linux (or anywhere SDL2 builds). It is the Win32 counterpart of `nextstep/`,
 which already hosts recomp32 code on a non-Windows libsys HLE.
 
-This is the portable path the OS-agnostic effort is built on; see
-`../../../LINUX_PORT_PLAN.md` (out of tree).
-
-## Disk free space limitations
-
-`GetDiskFreeSpaceExA` reports host `statvfs` values for a mapped guest directory.
-It handles 64-bit byte counts and NULL output pointers, but does not model
-Windows per-user quotas, CD-specific behavior, UNC paths, or Windows ACLs.
-UNC paths are rejected with `ERROR_CALL_NOT_IMPLEMENTED`. Host filesystem errors
-are mapped to the available Windows error codes on a best-effort basis. The
-host does not yet model invalid guest pointer exceptions.
+Use it to run a port on Linux, macOS or in a browser. On Windows, use
+`native32/`; win32hle builds there too, with mingw-w64. A good part of it was
+written by the people in [CONTRIBUTORS.md](../../CONTRIBUTORS.md) for ports of
+their own.
 
 ## Why it needs no inline asm
 
@@ -70,12 +63,12 @@ is written for all of these:
 | `kernel32_crt.c` | what an MSVC CRT asks on its way to `WinMain`: std handles, codepage 1252, locale (the wide calls answer `ERROR_CALL_NOT_IMPLEMENTED`, as on Windows 95), environment, threads |
 | `user32.c` | a window manager without a display: windows, classes, the message queue with `WM_PAINT`/`WM_TIMER` generated, focus/capture/activation, dialogs from templates (modal and not), and the standard controls (button, static, edit, list and combo boxes with owner-draw, trackbar, progress, hotkey) |
 | `gdi32.c`, `gdidc.c` | DIBs and `StretchDIBits` into a framebuffer; device contexts, fonts (TrueType through SDL2_ttf, Liberation for Arial/MS Sans Serif, a game's own through `AddFontResourceA`, smoothed as the font's `gasp` table says, synthetic bold and italic) and `TextOutA` into a surface; DIB sections selected into DCs and blitted between depths, clip rectangles, and the *window surface* a GDI game's window DCs draw into (`hle_gdi_window_surface`) |
-| `ddraw.c`, `ddraw_int.h` | DirectDraw in software: `IDirectDraw`/`2`/`4`, surfaces 1–4 (lock, blit with colour fill, colour key and stretch, flip; each surface's own pixel format, z-buffers attached beside the flip chain, mipmap chains), palettes, clippers, a virtual display mode |
-| `d3d.c`, `d3d_raster.c` | DirectX 6's Direct3D: `IDirect3D3` offering one HAL device, `IDirect3DDevice3`, viewports, materials, textures and vertex buffers, drawn by a software rasteriser (perspective-correct, z-buffered, bilinear, colour key, stage-0 texture ops, alpha test and blend, fog) on a thread per core, each owning a band of the screen |
-| `dinput.c` | DirectInput 3 and 5: the system mouse (relative or absolute axes, three buttons) and keyboard (DIK codes), immediate and buffered, read from the input state the window messages come from; arriving input sets each device's notification event; a game controller the host reports (`hle_input_pad`), as Windows shows an Xbox 360 pad |
-| `d3d_gpu.h`, `d3d_metal.m` | Direct3D on the host's GPU instead (`hle_d3d_metal_enable`, macOS; Objective-C, built without ARC, linked with Metal and Foundation): the same triangles and state, in textures of its own, shaded as `d3d_raster.c` shades; a surface's pixels come back to memory before DirectDraw touches it, and go up again when they changed there; blits with an end on the GPU are done there, and a flip's frame comes down for the presenter without the game waiting |
+| `ddraw.c`, `ddraw_int.h` | DirectDraw in software: `IDirectDraw`/`2`/`4`/`7`, surfaces 1–4 (lock, blit with color fill, color key and stretch, flip; each surface's own pixel format, z-buffers attached beside the flip chain, mipmap chains), palettes, clippers, a virtual display mode |
+| `d3d.c`, `d3d_raster.c` | DirectX 6's Direct3D: `IDirect3D3` offering one HAL device, `IDirect3DDevice3`, viewports, materials, textures and vertex buffers, drawn by a software rasterizer (perspective-correct, z-buffered, bilinear, color key, stage-0 texture ops, alpha test and blend, fog) on a thread per core, each owning a band of the screen |
+| `dinput.c` | DirectInput 3, 5 and 8: the system mouse (relative or absolute axes, three buttons) and keyboard (DIK codes), immediate and buffered, read from the input state the window messages come from; arriving input sets each device's notification event; a game controller the host reports (`hle_input_pad`), as Windows shows an Xbox 360 pad |
+| `d3d_gpu.h`, `d3d_metal.m`, `d3d_vulkan.c` | Direct3D on the host's GPU instead (`hle_d3d_vulkan_enable` on Linux, Vulkan 1.3, shaders in `vulkan/`; `hle_d3d_metal_enable` on macOS, Objective-C, built without ARC, linked with Metal and Foundation): the same triangles and state, in textures of its own, shaded as `d3d_raster.c` shades; a surface's pixels come back to memory before DirectDraw touches it, and go up again when they changed there; blits with an end on the GPU are done there, and a flip's frame comes down for the presenter without the game waiting |
 | `eh32.c` | guest C++ exceptions (MSVC frame-based EH): `_CxxThrowException` (`hle_eh_throw`, `win32hle_eh32`) dispatched from the guest's own fs:[0] chain and FuncInfo to its catch blocks, unwinding as it goes, then into the catching function's landing pad (`tools/lift/eh32.py`); native32's `eh32.c` on guest memory |
-| `dsound.c` | DirectSound on SDL2 audio: buffers mixed in software at their rate, volume and pan, with play cursors in real time |
+| `dsound.c` | DirectSound, 8 included, on SDL2 audio: buffers mixed in software at their rate, volume and pan, with play cursors in real time; 3D buffers and the listener (distance and direction; no cones, Doppler or effects) |
 | `bink.c` | `binkw32.dll` on ffmpeg (`HLE_WITH_FFMPEG`): `BinkOpen` on a name or on the game's open file, frames decoded and converted into the game's surface, the soundtrack into a `dsound.c` stream; `BinkBuffer*` for a GDI game, onto the window surface |
 | `mss.c` | the part of Miles (`mss32.dll`) a game's own audio DLL calls: file and memory helpers, and the RIB lookup that hands out an ASI codec, MP3 on ffmpeg |
 | `screen.c` | the SDL2 window for a DirectDraw game, or a GDI game's window surface: the picture scaled (sharp, smooth, CRT, nearest, integer; F12, F11), SDL input turned into the messages a mouse and keyboard give, and a host's popup menu over the picture (`hle_screen_menu`: submenus, check marks, mouse and arrow keys) |
@@ -93,15 +86,15 @@ containment: a symlink under the mapped root can still resolve outside it.
 Drive-relative forms such as `C:folder` are currently treated as rooted at
 the mapped drive; per-drive current-directory semantics are not implemented.
 
-## State (what's real, what's next)
+## What runs on it, and what doesn't yet
 
-Four titles run on it: Fury³ (its CRT and `WinMain`, the first census);
-Tiberian Sun, which boots, plays its movies and music, runs its menus (the
+Of our own titles: Fury³, the first, and Hellbender; Tiberian Sun, which boots, plays its movies and music, runs its menus (the
 game's own and the Win32 dialogs behind them) and plays a skirmish on Linux,
-with no Windows and no Wine (tiberiansun-recomp, `src/linux`); and Red Alert
+with no Windows and no Wine (tiberiansun-recomp, `src/linux`); Red Alert
 2 and Yuri's Revenge, with their Bink movies (redalert2-recomp, `src/linux`);
 and Civilization III: Conquests, a GDI game whose renderer and audio DLLs are
-lifted with it, with its movies and MP3 music (civ3, `src/linux`).
+lifted with it, with its movies and MP3 music (civ3, `src/linux`). Several of
+the [ports by other people](../../docs/GAMES.md#by-other-people) run on it too.
 
 What a title still brings:
 
@@ -115,8 +108,13 @@ What a title still brings:
   these with `win32hle_register` or `hle_com_register_class`.
 
 Not here: guest SEH (`__try`/`__except`; `RaiseException` ends the run),
-DirectX past DirectX 6's DirectDraw and Direct3D and DirectSound 1, Direct3D
-lighting and multitexturing, and drawing anything through GDI but text.
+Direct3D past DirectX 6 (a game with a later one brings its own renderer, as
+`hle_screen_flip` allows), and Direct3D 6's lighting and multitexturing.
+
+Files: `GetDiskFreeSpaceExA` reports the host's `statvfs` values for a mapped
+directory. Per-user quotas, CDs, Windows ACLs and UNC paths are not modeled (a UNC
+path is refused with `ERROR_CALL_NOT_IMPLEMENTED`), and a host error becomes the
+nearest Windows one.
 
 ## Building the selftests
 
