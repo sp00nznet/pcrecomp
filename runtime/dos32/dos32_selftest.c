@@ -16,7 +16,7 @@ static int fails, runs, saw, reads;
 static void key_isr(void) {            /* a program's int 9, with or without the read of port 60h */
     runs++;
     saw = in8(0x64) & 1;
-    if (reads) in8(0x60); else recomp_lookup_manual(HOSTVEC_VA + 9)();
+    if (reads) in8(0x60); else recomp_lookup_manual(DOS32_HOSTVEC_VA + 9)();
     if (reads) g_esp += 12;            /* iretd */
 }
 const recomp_dispatch_entry_t recomp_dispatch_table[] = { { 0x5000, key_isr } };
@@ -47,7 +47,7 @@ int main(void) {
     InitializeCriticalSection(&input_lock);
     InitializeCriticalSection(&video_lock);
     g_esp = 0x8000; g_if = 1;
-    pmvec[9].off = HOSTVEC_VA + 9;
+    pmvec[9].off = DOS32_HOSTVEC_VA + 9;
 
     dos32_key(0x1E, 1);                /* no int 9 of its own: the BIOS takes the byte */
     poll_input();
@@ -72,6 +72,12 @@ int main(void) {
     /* Mode X: the BIOS's CRTC is 320x200 at 70 Hz; the usual 320x240 is at 60. Chained, neither counts. */
     static const uint8_t x240[][2] = { { 6, 0x0D }, { 7, 0x3E }, { 0x12, 0xDF } };
     vmode = 0x13; memcpy(crtc, crtc13, sizeof crtc13);
+    /* An SVGA probe must not read vertical retrace start as a chip ID
+     * or overwrite the line compare register when unlocking extensions. */
+    out8(0x3D4, 0x38); out8(0x3D5, 0x48);
+    out8(0x3D4, 0x30); CHECK(in8(0x3D5) == 0xFF);
+    out8(0x3D4, 0x18); CHECK(in8(0x3D5) == crtc13[0x18]);
+    out8(0x3D4, 0x10); CHECK(in8(0x3D5) == crtc13[0x10]);
     seq[4] = 6; crtc_geometry();
     CHECK(vw == 320 && vh == 200 && frame_hz == 70.0);
     for (int i = 0; i < 3; i++) { out8(0x3D4, x240[i][0]); out8(0x3D5, x240[i][1]); }
@@ -207,10 +213,10 @@ int main(void) {
     dos32_code_at = code_at;
     CHECK(recomp_lookup_manual(0x9000) == own_code && !recomp_lookup_manual(0x9001) && asked == 0x9001);
     asked = 0;
-    CHECK(recomp_lookup_manual(HOSTVEC_VA + 9) == hostvec_default && !asked);
+    CHECK(recomp_lookup_manual(DOS32_HOSTVEC_VA + 9) == hostvec_default && !asked);
 
     /* Real-mode code beside the program: without it nothing changes; with it, it is asked first. */
-    pmvec[13].off = HOSTVEC_VA + 13; pic_mask[0] = 0; pic_isr[0] = 0; g_if = 1;   /* IRQ 5, no handler */
+    pmvec[13].off = DOS32_HOSTVEC_VA + 13; pic_mask[0] = 0; pic_isr[0] = 0; g_if = 1;   /* IRQ 5, no handler */
     CHECK(dos32_irq(5) == -1);
     regs_t d = { 0 };
     memset(M + 0x7300, 0, 0x32); R32(0x7300 + 28) = 0x3000;                       /* int 21h 30h: DOS's version */

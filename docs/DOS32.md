@@ -124,6 +124,10 @@ The host may be 64-bit, and no host pointer ever appears in guest memory.
 | `0x01000000`..`0x05000000` | DPMI `0501h` / int 21h `48h` heap, 64 MB |
 | `0xE0000000` | VESA linear frame buffer |
 
+To reproduce a different amount of free conventional memory, set
+`cfg.conv_segment` to the first paragraph available to DPMI, from
+`0x0100` through `0x9EFF`. Zero keeps the default segment `0x0800`.
+
 Why the odd low-memory layout: Watcom's startup reads the command tail with
 `repe scasb` and walks the environment through ds, both of which the lifter
 treats as flat, while it reads the PSP's own fields through `es:` with a real
@@ -150,7 +154,8 @@ That grain is coarser than hardware's and is what makes it safe.
 - Mouse: int 33h, including the `0Ch` event handler. `dos32_mouse` is an
   absolute pointer: the window position maps onto the range the program set
   with `07h`/`08h`, or, with `cfg.mouse_confine`, is kept inside it (Jagged Alliance holds
-  the pointer in part of the screen that way). `dos32_mouse_move` is relative, as a real driver moves:
+  the pointer in part of the screen that way). Function `31h` returns those bounds.
+  `dos32_mouse_move` is relative, as a real driver moves:
   from wherever the cursor is, including where the program put it with `04h`,
   and on past the edge of the window. A game that reads motion and puts the
   cursor back itself (Theme Park) needs it; the host captures the pointer to
@@ -200,6 +205,11 @@ path, it writes the mix as a WAV.
 
 Mode 13h reads the window at `0xA0000`. VESA 640x400 to 1024x768 at 8 bpp,
 banked (the 64 KB window swaps with a host copy on a bank switch) or linear.
+INT 10h AX=4F06h sets the logical scanline length in pixels (BL=0) or
+bytes (BL=2). Both units coincide at 8 bpp. BL=1 queries the current pitch
+and BL=3 queries the maximum that fits a visible frame in VRAM. A mode
+change resets the pitch to the visible width. The window size and mouse
+coordinates stay in visible pixels even when rows have padding.
 `dos32_frame` renders the current screen through the DAC for the host.
 
 A mode 13h program that turns chain-4 off (mode X) gets the picture it sets in the
@@ -209,7 +219,26 @@ once the retrace has begun, as by programs that scroll by the pixel, it is waite
 Take the picture from `dos32_on_retrace`, on the guest's thread: from another one it can
 catch a frame with some planes drawn.
 
+To render mode 12h through VGA latches, set `dos32_config.planar_vga = 1`,
+define `RECOMP_DOS32_VGA` before including `recomp_types.h` and give
+`Step32` a `vga_byte(instruction, memory_operand)` predicate. Select the
+byte MOV, MOVZX and MOVSX sites that can access the video aperture. The
+runtime handles ordinary RAM at those sites too. REP MOVS with either
+endpoint in the aperture also goes through the latches. Unselected accesses,
+wide stores and STOS still use flat memory. Audit the drawing routines
+before enabling this option.
+
+A read loads all four plane bytes and returns the selected plane or the
+colour comparison mask. Writes combine the CPU data or set/reset value
+with the latches under the bit and plane masks. The frame reader uses
+the planes directly. Opted-in snapshots include the four latch bytes.
+
 ## Time
+
+For a replay recorded with different counter timing, `cfg.pit_read` supplies
+each port 40h byte given guest seconds, the divisor and whether this is the
+second read in a pair. It leaves IRQ scheduling alone. With no callback,
+counter 0 uses the normal low-byte-first latch.
 
 Guest time drives the PIT, the BIOS tick, the 70 Hz frame clock and the DOS
 clock (int 21h `2Ah`/`2Ch` return start time plus guest time).
@@ -306,6 +335,9 @@ Deliberate shortcuts, each with what would lift it:
   otherwise record each handle's path and position and reopen them.
 - Implicit es (`stos`, `movs` destination) is flat; only explicit `es:` has a base.
 - No planar EGA.
+- Mode X and default mode 12h use a flat plane window. Multi-plane writes
+  of unchanged bytes are ambiguous in this representation. Mode 12h can
+  opt into explicit accesses as described above.
 - Sound hardware on the bus only with `sb.c` (a Sound Blaster Pro or 16 and its FM
   chip); otherwise the Sound Blaster, MPU-401 and AdLib ports read 0xFF. No
   MPU-401 or Gravis. A program that calls a sound library is

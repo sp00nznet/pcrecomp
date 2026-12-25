@@ -340,12 +340,15 @@ static inline void MEMSET16(void* dst, uint16_t val, uint32_t count) {
 #ifdef RECOMP_DOS32_VGA
 /* runtime/dos32's Mode X: a VGA-to-VGA copy in write mode 1 goes through the
  * latches, all four planes at once. 1 = handled. Projects opt in. */
+uint8_t recomp_vga_read8(uint32_t va);
+void recomp_vga_write8(uint32_t va, uint8_t value);
 int recomp_vga_movs(uint32_t edi, uint32_t esi, uint32_t n, uint32_t esz, int df);
 #endif
 static inline void recomp_rep_movs(uint32_t edi, uint32_t esi, uint32_t n, uint32_t esz, int df) {
     uint32_t b = n * esz;
 #ifdef RECOMP_DOS32_VGA
-    if (edi - 0xA0000u < 0x10000u && recomp_vga_movs(edi, esi, n, esz, df)) return;
+    if ((edi - 0xA0000u < 0x10000u || esi - 0xA0000u < 0x10000u) &&
+        recomp_vga_movs(edi, esi, n, esz, df)) return;
 #endif
     if (df > 0 ? edi - esi >= b : esi - edi >= b) {
         if (df > 0) memmove((void*)ADDR(edi), (void*)ADDR(esi), b);
