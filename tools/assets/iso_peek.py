@@ -9,7 +9,7 @@ tree, which sits in the first few megabytes, and HTTP range requests can read
 just that.
 
     # what is on this disc?
-    python tools/assets/iso_peek.py https://archive.org/download/x/DISC.ISO
+    python tools/assets/iso_peek.py https://example.com/DISC.ISO
 
     # only the executables
     python tools/assets/iso_peek.py DISC.ISO --find "*.EXE"
