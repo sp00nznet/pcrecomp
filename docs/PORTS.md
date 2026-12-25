@@ -1,8 +1,10 @@
 # Ports: consoles, Android and the browser
 
-For every port and where it stands on a PC, see [GAMES.md](GAMES.md).
+How to take a port off the PC: the build kit in `ports/`, what each console needs,
+and what a lifted program needs that hand-written C doesn't. For every port and
+where it stands on a PC, see [GAMES.md](GAMES.md).
 
-Two titles already run far from the PC they were made for:
+The kit comes from two titles that run far from the PC they were made for:
 [SkiFree](https://github.com/sp00nznet/skifree) (13 targets, a decompile) and
 [Link's Awakening DX portable](https://github.com/sp00nznet/linksawakening-portable)
 (13 targets, a Game Boy lift). Both build every target from the user's own copy,
@@ -45,6 +47,8 @@ pcrecomp title can use it:
   guest needs no signals. A title's host may still use threads (Theme Park's
   game thread, its audio feeder); the browser needs `-pthread` and a page
   served cross-origin isolated, or the game loop moved onto `ASYNCIFY`.
+- **A Win32 program.** `win32hle` has a browser host (Emscripten), so a lifted
+  Windows game can run in a page, with movies and sound handed to it.
 - **Tail calls.** A loop the lift splits across functions jumps from one to
   the next with `RECOMP_ITAIL`. Native compilers make those jumps; wasm grows
   the stack on each and overflows it within seconds. `RECOMP_ITAIL` now uses
@@ -53,11 +57,20 @@ pcrecomp title can use it:
   files, and expect slow PowerPC and wasm compiles.
 
 [LA's PORTING.md](https://github.com/sp00nznet/linksawakening-portable/blob/main/docs/PORTING.md)
-has the per-console gotchas (PSP VRAM aliasing, PS2 IRX sets, Vita colour
+has the per-console gotchas (PSP VRAM aliasing, PS2 IRX sets, Vita color
 order, Dreamcast RAM).
 
 ## Titles
 
+Lifted programs that run somewhere other than a PC. Most are experiments; each
+repo says how far its own has got.
+
 | Title | Runtime | Status |
 |---|---|---|
-| Theme Park | dos32 | Plays in Chrome (themepark's `wasm` branch) and on the 3DS in Azahar (`3ds` branch: stylus is the mouse, the top screen a 1:1 close-up). 16 MB of guest memory is enough. No music yet. |
+| [Theme Park](https://github.com/sp00nznet/themepark-recomp) | dos32 | In a browser, and on the 3DS in the Azahar emulator (the stylus is the mouse, the top screen a 1:1 close-up). Its installer builds both. 16 MB of guest memory is enough. No music in the browser yet. |
+| [Red Alert 2](https://github.com/sp00nznet/redalert2-recomp) | win32hle | In a browser, by [@hauxir](https://github.com/hauxir), who wrote the browser host. |
+| [Windows 3.11](https://github.com/sp00nznet/win311-recomp) | win16, with a portable host that is still on the `w311` branch | On a New 3DS, in Azahar. |
+| [Rogue](https://github.com/sp00nznet/rogue-recomp) | its own, for a text-mode DOS program | On the 3DS, in Azahar. |
+
+Several [ports by other people](GAMES.md#by-other-people) run on Android phones, and
+one in a browser.
