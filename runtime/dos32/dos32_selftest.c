@@ -42,7 +42,7 @@ int main(void) {
     static dos32_config cfg;
     C = &cfg;
     dispatch = recomp_dispatch_table; dispatch_n = 1;
-    M = calloc(1, 0x10000);
+    M = calloc(1, 0xB0000);          /* to the end of the video window */
     g_mem_base = (uintptr_t)M;
     InitializeCriticalSection(&input_lock);
     InitializeCriticalSection(&video_lock);
@@ -78,6 +78,29 @@ int main(void) {
     CHECK(vw == 320 && vh == 240 && frame_hz > 59.6 && frame_hz < 59.8);
     seq[4] = 14; crtc_geometry();
     CHECK(vw == 320 && vh == 200 && frame_hz == 70.0);
+
+    /* The split screen: 320x400, the picture from 1000h, and from scan line 346 on from 0 (Extreme Pinball's). */
+    static const uint8_t split[][2] = { { 9, 0 }, { 0x18, 345 & 255 }, { 7, 0x1F }, { 0x0C, 0x10 }, { 0x0D, 0 } };
+    static uint32_t px[400 * 600];
+    int fw, fh;
+    memcpy(crtc, crtc13, sizeof crtc13);
+    seq[4] = 6; vram = calloc(1, VRAM_SIZE); xw = 0; seq[2] = 1; dac[7][0] = 63;
+    for (int i = 0; i < 5; i++) { out8(0x3D4, split[i][0]); out8(0x3D5, split[i][1]); }
+    R8(0xA0000 + 79) = 7;                                 /* plane 0, the first row's last four pixels */
+    CHECK(dos32_frame(px, 400, 600, &fw, &fh) && fw == 320 && fh == 400);
+    CHECK(px[346 * 320 + 316] == 0xFF0000 && !px[345 * 320 + 316] && !px[347 * 320 + 316] && !px[316]);
+    out8(0x3C0, 0x33); out8(0x3C0, 2);                    /* panned by a pixel: both parts, unless 10h bit 5 is set */
+    CHECK(dos32_frame(px, 400, 600, &fw, &fh) && px[346 * 320 + 315] == 0xFF0000 && !px[346 * 320 + 316]);
+    out8(0x3C0, 0x30); out8(0x3C0, 0x61);
+    CHECK(dos32_frame(px, 400, 600, &fw, &fh) && px[346 * 320 + 316] == 0xFF0000 && !px[346 * 320 + 315]);
+    R8(0xA0000 + 0x1000 + 79) = 7;                        /* the first row still pans */
+    CHECK(dos32_frame(px, 400, 600, &fw, &fh) && px[315] == 0xFF0000 && !px[316]);
+    R8(0xA0000 + 0x1000 + 79) = 0; attr_pan = 0; attr_mode = 0x41; pan_late = 0;
+    memcpy(crtc, crtc13, sizeof crtc13); crtc_geometry(); /* the BIOS's Line Compare splits nothing */
+    R8(0xA0000 + 79) = 7;
+    CHECK(dos32_frame(px, 400, 600, &fw, &fh) && fh == 200 && px[316] == 0xFF0000);
+    for (int y = 1; y < 200; y++) CHECK(!px[y * 320 + 316]);
+    R8(0xA0000 + 79) = 0; free(vram); vram = NULL; seq[2] = 15; seq[4] = 14; vmode = 0x13; crtc_geometry();
 
     /* Counter 0: latched, low byte first, down from what the program set, also with a tick overdue. */
     out8(0x43, 0x36); out8(0x40, 0x34); out8(0x40, 0x12);

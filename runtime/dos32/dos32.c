@@ -655,9 +655,9 @@ static uint8_t misc_out = 0x63;      /* port 3C2h: bits 2-3 pick the dot clock *
  * its whole pictures. */
 #define PAN_WAIT 70
 static int pan_late, pic_due;        /* retraces left to wait in; this retrace's picture is still to be taken */
-/* The attribute controller, of which only the pel panning is kept. Not in a save state: a program
+/* The attribute controller, of which only the pel panning and the mode are kept. Not in a save state: a program
  * that pans writes it every frame. */
-static uint8_t attr_idx, attr_pan;
+static uint8_t attr_idx, attr_pan, attr_mode = 0x41;
 static int attr_data;                 /* port 3C0h's flip-flop: the next write is data */
 static CRITICAL_SECTION video_lock;
 
@@ -700,7 +700,7 @@ static void crtc_geometry(void) {
 static void set_mode(int mode, int clear) {
     EnterCriticalSection(&video_lock);
     vmode = mode; vbank = 0; vesa_lfb = 0;
-    frame_hz = 70.0; misc_out = 0x63; attr_pan = 0; attr_data = 0; pan_late = pic_due = 0;
+    frame_hz = 70.0; misc_out = 0x63; attr_pan = 0; attr_mode = 0x41; attr_data = 0; pan_late = pic_due = 0;
     if (mode == 0x13) memcpy(crtc, crtc13, sizeof crtc13);
     if (mode == 0x12) {   /* 640x480, 16 colours: four planes, as mode X (Syndicate's missions) */
         vw = 640; vh = 480; vpitch = 80; seq[2] = 15; gc[5] = 0; crtc[0x0C] = crtc[0x0D] = 0; xw = 0;
@@ -792,10 +792,13 @@ int dos32_frame(uint32_t* out, int maxw, int maxh, int* w, int* h) {
     int modex = MODEX;
     uint32_t start = (uint32_t)crtc[0x0C] << 8 | crtc[0x0D], xpitch = crtc[0x13] * 2u;
     int pan = modex && vmode == 0x13 ? attr_pan >> 1 & 3 : 0;   /* two steps a pixel in 256 colours */
+    /* The split screen: past the scan line in Line Compare the picture goes on from address 0. */
+    int split = fh, rep = ((crtc[9] & 31) + 1) << (crtc[9] >> 7);
+    if (modex && vmode == 0x13 && crtc[0]) split = (crtc[0x18] | (crtc[7] & 0x10) << 4 | (crtc[9] & 0x40) << 3) / rep + 1;
     for (int y = 0; y < fh; y++) {
-        uint32_t off = (uint32_t)y * vpitch;
+        uint32_t off = (uint32_t)y * vpitch, row = y < split ? start + (uint32_t)y * xpitch : (uint32_t)(y - split) * xpitch;
         for (int sx = 0; sx < fw; sx++, off++) {
-            int x = sx + pan;
+            int x = y < split || !(attr_mode & 0x20) ? sx + pan : sx;   /* bit 5: no panning below the split */
             uint8_t p;
             if (vmode == 0x12) {
                 uint32_t a = (start + (uint32_t)y * 80u + (x >> 3)) & 0xFFFF;
@@ -810,7 +813,7 @@ int dos32_frame(uint32_t* out, int maxw, int maxh, int* w, int* h) {
             else if (modex) {
                 /* what the program last wrote: the window for plane xw, and
                  * for the other masked planes where it differs from xw's copy */
-                uint32_t a = (start + (uint32_t)y * xpitch + (x >> 2)) & 0xFFFF;
+                uint32_t a = (row + (x >> 2)) & 0xFFFF;
                 int pl = x & 3;
                 uint8_t wv = R8(0xA0000 + a);
                 p = (pl == xw || ((seq[2] >> pl & 1) && wv != PLANE(xw)[a])) ? wv : PLANE(pl)[a];
@@ -1891,7 +1894,7 @@ static void out8(uint32_t port, uint8_t v) {
             if (retrace()) pan_late = PAN_WAIT;
             if (pic_due) picture();
             return;
-        }
+        } else if (attr_idx == 0x10) attr_mode = v;
         attr_data ^= 1;
         return;
     case 0x3C2: misc_out = v; crtc_geometry(); return;
@@ -2158,7 +2161,7 @@ static void reset_machine(void) {
     vram = NULL;
     g_if = 1; in_irq = 0;
     scq_r = scq_w = 0; kb_r = kb_w = 0; port60 = 0; kbc_full = 0;
-    spin = 0; exit_code = 0; frame_hz = 70.0; misc_out = 0x63; attr_pan = 0; attr_data = 0; pan_late = pic_due = 0;
+    spin = 0; exit_code = 0; frame_hz = 70.0; misc_out = 0x63; attr_pan = 0; attr_mode = 0x41; attr_data = 0; pan_late = pic_due = 0;
     memset(port_reads, 0, sizeof port_reads);
     LeaveCriticalSection(&video_lock);
     LeaveCriticalSection(&input_lock);

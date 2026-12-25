@@ -13,6 +13,11 @@ versions follow [SemVer](https://semver.org/).
   lost its stack that way and the intro crashed. Since #305, for any title with
   threads. `flags_selftest.c`.
 
+### dos32: mode X's split screen
+- `dos32_frame` honours the CRTC's Line Compare: past that scan line the picture goes on from
+  address 0, without the pel panning if the program asks for that (attribute register 10h, bit 5).
+  Extreme Pinball scrolls its table above a still dot display that way (#363).
+
 ### dos32: real-mode code beside the program
 - `dos32_on_real_int` gets the interrupts a program simulates in real mode (DPMI
   `0300h`) and the device interrupts it has no handler for; `dos32_real_int` is
