@@ -85,7 +85,7 @@ static void lg(const char* what) {
  * calls on to us would then call us again from inside ourselves: one level
  * down, a hook calls `first`, so the chain ends. */
 enum { K_SQI, K_BLT, K_FAST, K_GETDC, K_LOCK, K_SETENT, K_DDQI1, K_DDQI4, K_CS4, K_EDM,
-       K_FLIP, K_GAS, K_SCL, K_SDM1, K_SDM4, K_GDM, K_RDM, K_CAPS, K_TCL, K_UNLOCK, K_TGH, K_TLOAD, K_TGH1, K_TLOAD1, K_VIDMEM, K_EDM4, NK };
+       K_FLIP, K_GAS, K_SCL, K_SDM1, K_SDM4, K_GDM, K_RDM, K_CAPS, K_TCL, K_UNLOCK, K_TGH, K_TLOAD, K_TGH1, K_TLOAD1, K_VIDMEM, K_EDM4, K_DESC, NK };
 static struct { void** vt; void* real; void* first; } g_hooked[NK][16];
 static __declspec(thread) int t_depth[NK];
 static void hook(int k, void* obj, int idx, void* mine) {
@@ -115,7 +115,7 @@ static __declspec(thread) HRESULT t_hr[NK];
 /* ---- surfaces: versions, GPU copies, which texture is which ------------- */
 
 #define NSURF 65536   /* a power of two */
-typedef struct { const void* key; uint32_t ver, built; gpu3d_tex* tex; const void* surf; } slot_t;
+typedef struct { const void* key; uint32_t ver, built; gpu3d_tex* tex; const void* surf; int vid; } slot_t;
 static slot_t g_surf[NSURF];   /* by IDirectDrawSurface4: its version and GPU copy */
 static slot_t g_tex2[NSURF];   /* by IDirect3DTexture2: its surface */
 static uint32_t g_gen, g_pal_epoch;
@@ -462,7 +462,20 @@ static HRESULT WINAPI h_gas(IDirectDrawSurface4* s, LPDDSCAPS2 c, IDirectDrawSur
     return CALL(K_GAS, gas_t, s, c, out);
 }
 
+/* The windowed flip chain and a depth buffer asked for in video memory are
+ * made in system memory (h_cs4) and still say video memory: Test Drive 5
+ * makes no hardware device on a back buffer, or with a depth buffer, that is
+ * not there. */
+typedef HRESULT (WINAPI *desc_t)(IDirectDrawSurface4*, LPDDSURFACEDESC2);
+static HRESULT WINAPI h_desc(IDirectDrawSurface4* s, LPDDSURFACEDESC2 d) {
+    HRESULT hr = CALL(K_DESC, desc_t, s, d);
+    if (hr >= 0 && find(g_surf, s)->vid)
+        d->ddsCaps.dwCaps = (d->ddsCaps.dwCaps & ~DDSCAPS_SYSTEMMEMORY) | DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM;
+    return hr;
+}
+
 static void hook_surface(IDirectDrawSurface4* s) {
+    hook(K_DESC, s, 22, (void*)h_desc);
     hook(K_SQI, s, 0, (void*)h_sqi);
     hook(K_FLIP, s, 11, (void*)h_flip);
     hook(K_GAS, s, 12, (void*)h_gas);
@@ -1434,6 +1447,7 @@ static HRESULT WINAPI h_cs4(void* dd, LPDDSURFACEDESC2 d, LPDIRECTDRAWSURFACE4* 
         if (g_mode_bpp && g_mode_bpp != 16) lg("a full-screen mode not 16-bit: its back buffer is 16-bit");
         if ((hr = h_cs4(dd, &b, &g_back, u)) < 0 || (hr = h_cs4(dd, &b, out, u)) < 0) return hr;
         g_primary = *out;
+        find(g_surf, g_back)->vid = find(g_surf, *out)->vid = 1;
         fprintf(stderr, "[d3d6] full screen in a window: a %lux%lu flip chain\n", b.dwWidth, b.dwHeight);
         return DD_OK;
     }
@@ -1469,7 +1483,8 @@ static HRESULT WINAPI h_cs4(void* dd, LPDDSURFACEDESC2 d, LPDIRECTDRAWSURFACE4* 
         DDSURFACEDESC2 c;
         memcpy(&c, d, dsz);
         c.ddsCaps.dwCaps = (c.ddsCaps.dwCaps & ~(DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM | DDSCAPS_NONLOCALVIDMEM)) | DDSCAPS_SYSTEMMEMORY;
-        return h_cs4(dd, &c, out, u);
+        if ((hr = h_cs4(dd, &c, out, u)) >= 0) find(g_surf, *out)->vid = 1;
+        return hr;
     }
     /* A DirectX 3 game's textures: system memory, which needs no display driver,
      * and made now, not when loaded (Load copies into them). And a surface of its
@@ -1509,7 +1524,7 @@ static HRESULT WINAPI h_cs4(void* dd, LPDDSURFACEDESC2 d, LPDIRECTDRAWSURFACE4* 
         if (d && d->ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE) g_primary = s;
         slot_t* e = find(g_surf, s);   /* a new surface where an old one was: its GPU copy is stale */
         gpu3d_texture_free(&e->tex);
-        e->ver = ++g_gen, e->built = 0;
+        e->ver = ++g_gen, e->built = 0, e->vid = 0;
         hook_surface(s);
     }
     return hr;
