@@ -1,4 +1,5 @@
 /* Synthetic DMA transfers. On Windows: clang sb.c test_sb.c -o test_sb.exe */
+#undef NDEBUG    /* the asserts are the test */
 #include <assert.h>
 #include "audio.h"
 #include "dos32.h"

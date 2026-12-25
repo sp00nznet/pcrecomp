@@ -2,6 +2,7 @@
  * clang-cl /I../recomp32 dos32.c test_interrupt.c /link winmm.lib
  * On Linux: cc -I../recomp32 dos32.c test_interrupt.c -pthread -lm
  */
+#undef NDEBUG    /* the asserts are the test */
 #include <assert.h>
 #define RECOMP_DOS32_VGA
 #include "recomp_types.h"
