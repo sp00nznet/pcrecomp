@@ -1640,7 +1640,7 @@ class Lifter:
                 lines.append(f"{{ uint32_t _a, _b; {load} "
                              f"{pair}"
                              f"_cf = (uint32_t)CMP_B(_a, _b); }} {comment}")
-                self._insn_flag_width = 8 * size
+                self._flag_width = self._insn_flag_width = 8 * size
                 self._flag_state = ('cmp', "_flag_a, _flag_b")
             else:
                 # With ECX = 0 nothing is compared and the flags are left as

@@ -395,6 +395,10 @@ CASES = [
     Case('cmpsb.repe-equal', bytes.fromhex('f3a6'),          # repe cmpsb
          {'ecx': 4},
          mem={SCRATCH: b'ABCD', SCRATCH + 0x100: b'ABCD'}, undef=('AF',)),
+    Case('cmpsb.setp-setl', bytes.fromhex('a60f9ac10f9cc0'),   # cmpsb; setp cl; setl al
+         mem={SCRATCH: b'\x90', SCRATCH + 0x100: b'\x10'}),
+    Case('scasw.setp-sets', bytes.fromhex('66af0f9ac10f98c2'), # scasw; setp cl; sets dl
+         {'eax': 0x7fff}, mem={SCRATCH + 0x100: b'\xfe\xff'}),
     # The inlined memcmp sign idiom: the sbb reads CF straight after the loop.
     Case('cmpsb.repe-less-sbb', bytes.fromhex('f3a61bdb'),   # repe cmpsb; sbb ebx,ebx
          {'ecx': 4, 'ebx': 0x12345678},
