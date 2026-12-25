@@ -40,6 +40,7 @@ static unsigned fm_writes;
 static void (*next_poll)(void);
 
 static double clock_s(void) {
+    if (dos32_virtual_clock) return dos32_time();
     static LARGE_INTEGER f;
     LARGE_INTEGER t;
     if (!f.QuadPart) QueryPerformanceFrequency(&f);
@@ -355,7 +356,20 @@ static void feed(void) {
     LeaveCriticalSection(&lock);
 }
 
+/* Under the virtual clock nothing pulls the mix: it is made here, on the program's thread, as guest time
+ * passes, so a block's interrupt comes at the same point of every run. The host opens no device and does
+ * not call audio_pump. The clock starts with the first poll. */
+static void pull(void) {
+    enum { N = 128 };                                    /* frames: 3 ms at 44100 */
+    static double due;
+    static int16_t mix[N * 2];
+    double now = clock_s();
+    if (!due || now - due > 0.5) due = now;
+    for (; due <= now; due += (double)N / audio_rate()) { audio_render(mix, N); take_irq(); }
+}
+
 static void poll(void) {
+    if (dos32_virtual_clock) pull();
     take_irq();
     feed();
     if (trace) {

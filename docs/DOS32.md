@@ -220,6 +220,9 @@ clock (int 21h `2Ah`/`2Ch` return start time plus guest time).
   A headless run is then the same run every time, and runs as fast as the host
   can. `dos32_idle` waits real time (or advances virtual time) while still
   delivering interrupts: how a host paces a program that ran flat out.
+  The Sound Blaster follows it: its blocks play, and end, on the program's
+  thread as guest time passes (the host leaves out `audio_pump`). `dos32_time`
+  is the time without moving it.
 
 DOS-era programs often have no frame limiter at all. Theme Park counts every
 timeout in frames and paces nothing, so natively its name prompt timed out in

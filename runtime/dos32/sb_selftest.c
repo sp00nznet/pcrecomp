@@ -12,6 +12,11 @@ uint8_t* dos32_mem(uint32_t va) { return mem + va; }
 int (*dos32_port_in)(uint32_t, uint8_t*);
 int (*dos32_port_out)(uint32_t, uint8_t);
 void (*dos32_on_poll)(void);
+int dos32_virtual_clock;
+static double at;
+double dos32_time(void) { return at; }
+static void render(int16_t* out, int frames, void* user);
+void audio_render(int16_t* out, int frames) { render(out, frames, NULL); }
 static int irqs;
 int dos32_irq(int n) { irqs += n == 5; return 1; }
 int audio_rate(void) { return 22050; }
@@ -107,6 +112,14 @@ int main(void) {
     render(out, 400, NULL); CHECK(out[300] == 0x4000 && out[301] == -0x4000);
     CHECK(dsp_frames() == 21739 && !dsp.irq);
     render(out, 400, NULL); CHECK(dsp.irq);
+
+    /* The virtual clock: the program's polls play the card, as far as guest time has come. */
+    dos32_virtual_clock = 1; irqs = 0; dsp.irq = 0;
+    at = 1; dos32_on_poll();
+    uint32_t left = dsp.left;
+    dos32_on_poll(); CHECK(dsp.left == left);
+    for (int k = 0; k < 100; k++) { at += 0.01; dos32_on_poll(); }
+    CHECK(irqs == 21739 * 2 / 0x800);
 
     printf("sb selftest: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
