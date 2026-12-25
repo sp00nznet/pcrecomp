@@ -64,7 +64,7 @@ There are more, such as
 [@codepdbh](https://github.com/codepdbh) and
 [Final Fantasy VII](https://github.com/bhuiyah/ff7-recomp-android) on Android by
 [@bhuiyah](https://github.com/bhuiyah):
-**[all the ports by other people](docs/GAMES.md#by-other-people)**.
+**[all 115 ports by 79 other people](docs/GAMES.md#by-other-people)**.
 
 Others made *our* ports better. [@hauxir](https://github.com/hauxir) put Red Alert 2 in a web browser.
 [@GatoHusmeador](https://github.com/GatoHusmeador) got its menus, saves and window right on the Mac.
@@ -79,7 +79,7 @@ all of you.
 [Open an issue](https://github.com/sp00nznet/pcrecomp/issues/new) with a link and we'll
 add it, however early it is. We only ask what we ask of our own ports: players bring
 their own copy, so we can't list one that includes, downloads or links to a copy of the
-game.
+game. The game should also be at least ten years old.
 
 ## Quick start
 
