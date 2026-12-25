@@ -1,10 +1,10 @@
 /*
- * sb.c - a Sound Blaster Pro on the bus, for a program that drives the card itself (X-COM's
+ * sb.c - a Sound Blaster Pro or 16 on the bus, for a program that drives the card itself (X-COM's
  * own sound code) or through drivers lifted with it (Sierra's SCI drivers): the DSP's 8-bit
- * DMA playback, the 8237 DMA controller's channels 0-3, the card's interrupt, and the FM chip
+ * and 16-bit DMA playback, the two 8237 DMA controllers, the card's interrupt, and the FM chip
  * at 388h-38Bh, base+0..3 and base+8..9 (opl3.cpp's OPL3, which takes an OPL2's writes as one
  * does). Opt-in: a host links sb.c, opl3.cpp and ymfm, opens the mixer (audio_init) and calls
- * sb_init(0x220, 7, 1). dos32 then hands the card's ports here, with the DMA controller's and
+ * sb_init(0x220, 7, 1), or sb16_init(0x220, 5, 1, 5) for the 16. dos32 then hands the card's ports here, with the DMA controller's and
  * the page registers' (dos32_port_in, dos32_port_out), and the card's interrupt is raised on
  * the guest thread (dos32_on_poll, dos32_irq).
  *
@@ -18,8 +18,9 @@
  *
  * ponytail: an FM timer reads as expired as soon as it is started: detection code waits
  * ~80 us in a loop of port reads, which takes no time here. No timer interrupts (a
- * Sound Blaster never wired them). Not here: 16-bit DMA and the SB16's commands for it,
- * recording, ADPCM, the MPU-401, and the mixer chip's volumes (kept, not applied).
+ * Sound Blaster never wired them). Not here: recording, ADPCM,
+ * the MPU-401, the mixer chip's volumes (kept, not applied) and moving the card's interrupt or
+ * DMA through the mixer's 80h and 81h (they read as the host set them).
  */
 #include "compat.h"
 #include <stdint.h>
@@ -33,7 +34,7 @@
 #include "sb.h"
 
 static CRITICAL_SECTION lock;
-static int base = 0x220, irq_line = 7, dma_ch = 1;
+static int base = 0x220, irq_line = 7, dma_ch = 1, dma16_ch;   /* dma16_ch 0: a Pro */
 static int trace;                                        /* SB_LOG=1: what the program asks of the card */
 static unsigned fm_writes;
 static void (*next_poll)(void);
@@ -46,19 +47,20 @@ static double clock_s(void) {
     return (double)t.QuadPart / (double)f.QuadPart;
 }
 
-/* ---- the 8237: channels 0-3 -------------------------------------------------------------- */
+/* ---- the 8237s: channels 0-3 move bytes, 5-7 words ----------------------------------------- */
 
 typedef struct { uint16_t base_addr, addr, base_count, count; uint8_t page, mode, masked, tc; } dmach_t;
-static dmach_t ch[4];
-static int flip;                                         /* the low/high byte flip-flop */
-static const uint8_t page_port[4] = { 0x87, 0x83, 0x81, 0x82 };
+static dmach_t ch[8];
+static int flip[2];                                      /* each controller's low/high byte flip-flop */
+static const uint8_t page_port[8] = { 0x87, 0x83, 0x81, 0x82, 0x8F, 0x8B, 0x89, 0x8A };
 
-/* The next byte channel c reads from memory for the card, or -1 when it is masked. In DOS
- * memory, physical addresses are the program's linear ones. */
+/* The next byte (word on 5-7, whose addresses and counts are in words) channel c reads from memory
+ * for the card, or -1 when it is masked. In DOS memory, physical addresses are the program's linear ones. */
 static int dma_read(int c) {
     dmach_t* d = &ch[c];
     if (d->masked) return -1;
-    int v = *dos32_mem((uint32_t)d->page << 16 | d->addr);
+    int v = c < 4 ? *dos32_mem((uint32_t)d->page << 16 | d->addr)
+                  : *(uint16_t*)dos32_mem((uint32_t)(d->page & 0xFE) << 16 | (uint32_t)d->addr << 1);
     d->addr = (uint16_t)(d->addr + ((d->mode & 0x20) ? -1 : 1));
     if (d->count-- == 0) {                               /* the terminal count */
         d->tc = 1;
@@ -69,45 +71,50 @@ static int dma_read(int c) {
 }
 
 static int dma_port(uint32_t p) {
-    if (p <= 0x0F) return 1;
-    for (int c = 0; c < 4; c++) if (p == page_port[c]) return 1;
+    if (p <= 0x0F || (p >= 0xC0 && p <= 0xDF)) return 1;
+    for (int c = 0; c < 8; c++) if (p == page_port[c]) return 1;
     return 0;
 }
 
 static uint8_t dma_in(uint32_t p) {
+    for (int c = 0; c < 8; c++) if (p == page_port[c]) return ch[c].page;
+    int hi = p >= 0xC0;                                  /* the second one's ports are two apart */
+    dmach_t* k = ch + hi * 4;
+    if (hi) p = (p - 0xC0) >> 1;
     if (p < 8) {                                         /* current address or count, low then high */
-        dmach_t* d = &ch[p >> 1];
-        uint16_t v = (p & 1) ? d->count : d->addr;
-        flip ^= 1;
-        return (uint8_t)(flip ? v : v >> 8);
+        uint16_t v = (p & 1) ? k[p >> 1].count : k[p >> 1].addr;
+        flip[hi] ^= 1;
+        return (uint8_t)(flip[hi] ? v : v >> 8);
     }
     if (p == 8) {                                        /* status: terminal counts, read once */
         uint8_t v = 0;
-        for (int c = 0; c < 4; c++) { v |= ch[c].tc << c; ch[c].tc = 0; }
+        for (int c = 0; c < 4; c++) { v |= k[c].tc << c; k[c].tc = 0; }
         return v;
     }
-    for (int c = 0; c < 4; c++) if (p == page_port[c]) return ch[c].page;
     return 0xFF;
 }
 
 static void dma_out(uint32_t p, uint8_t v) {
+    for (int c = 0; c < 8; c++) if (p == page_port[c]) { ch[c].page = v; return; }
+    int hi = p >= 0xC0;
+    dmach_t* k = ch + hi * 4;
+    if (hi) p = (p - 0xC0) >> 1;
     if (p < 8) {
-        dmach_t* d = &ch[p >> 1];
+        dmach_t* d = &k[p >> 1];
         uint16_t* r = (p & 1) ? &d->base_count : &d->base_addr;
-        *r = flip ? (uint16_t)((*r & 0x00FF) | v << 8) : (uint16_t)((*r & 0xFF00) | v);
-        flip ^= 1;
+        *r = flip[hi] ? (uint16_t)((*r & 0x00FF) | v << 8) : (uint16_t)((*r & 0xFF00) | v);
+        flip[hi] ^= 1;
         if (p & 1) d->count = d->base_count; else d->addr = d->base_addr;
         return;
     }
     switch (p) {
-    case 0x0A: ch[v & 3].masked = (v >> 2) & 1; return;
-    case 0x0B: ch[v & 3].mode = v; return;
-    case 0x0C: flip = 0; return;
-    case 0x0D: flip = 0; for (int c = 0; c < 4; c++) ch[c].masked = 1; return;   /* master clear */
-    case 0x0E: for (int c = 0; c < 4; c++) ch[c].masked = 0; return;
-    case 0x0F: for (int c = 0; c < 4; c++) ch[c].masked = (v >> c) & 1; return;
+    case 0x0A: k[v & 3].masked = (v >> 2) & 1; return;
+    case 0x0B: k[v & 3].mode = v; return;
+    case 0x0C: flip[hi] = 0; return;
+    case 0x0D: flip[hi] = 0; for (int c = 0; c < 4; c++) k[c].masked = 1; return;   /* master clear */
+    case 0x0E: for (int c = 0; c < 4; c++) k[c].masked = 0; return;
+    case 0x0F: for (int c = 0; c < 4; c++) k[c].masked = (v >> c) & 1; return;
     }
-    for (int c = 0; c < 4; c++) if (p == page_port[c]) ch[c].page = v;
 }
 
 /* ---- the DSP ------------------------------------------------------------------------------ */
@@ -119,15 +126,16 @@ static struct {
     int qr, qw;
     uint8_t cmd, arg[3];                                 /* a command, and its arguments as they come */
     int need, got;
-    int rate;                                            /* samples a second: 40h's or 41h's */
+    int rate, frames;                                    /* samples a second (40h), or frames: 41h on a 16 */
     uint32_t block;                                      /* 48h: the auto-init and high-speed block */
     int speaker, test;
-    int mode, stop_after, paused, is_signed, stereo;
-    uint32_t left;                                       /* bytes of this block still to play */
+    int mode, stop_after, paused, is_signed, stereo, wide;   /* wide: 16-bit samples */
+    uint32_t left;                                       /* samples of this block still to play */
     uint32_t len;                                        /* the block's length */
     double pos;                                          /* between prev and cur, 0..1 */
     int prev[2], cur[2];
     volatile LONG irq;                                   /* a block ended: raise the interrupt */
+    int pending;                                         /* the 16's mixer register 82h: 1 the 8-bit one, 2 the 16-bit */
     uint8_t mix_idx, mix[256];
 } dsp;
 
@@ -136,49 +144,64 @@ static struct { int s[8192][2]; unsigned r, w; int primed; double t; } que;
 
 static void reply(uint8_t v) { dsp.q[dsp.qw++ & 63] = v; }
 
-static void start(int mode, uint32_t len, int is_signed, int stereo) {
+static int dsp_frames(void) { return dsp.rate / (dsp.stereo && !dsp.frames ? 2 : 1); }
+
+static void block_end(void) { dsp.irq = 1; dsp.pending |= dsp.wide ? 2 : 1; }
+
+/* The next sample's bits, or -1. A 16 told to use an 8-bit channel for its 16-bit sound takes two bytes. */
+static int sample(void) {
+    if (!dsp.wide) return dma_read(dma_ch);
+    int v = dma_read(dma16_ch);
+    if (dma16_ch >= 4 || v < 0) return v;
+    int h = dma_read(dma16_ch);
+    return h < 0 ? h : v | h << 8;
+}
+
+static void start(int mode, uint32_t len, int is_signed, int stereo, int wide) {
     dsp.mode = mode; dsp.len = dsp.left = len ? len : 1; dsp.stop_after = 0; dsp.paused = 0;
-    dsp.is_signed = is_signed; dsp.stereo = stereo;
+    dsp.is_signed = is_signed; dsp.stereo = stereo; dsp.wide = wide;
     que.r = que.w; que.primed = 0; que.t = clock_s();
     /* A block shorter than 2 ms ends at once: a driver finding its IRQ plays a byte and waits
        less than the mixer takes to come round (DACBLAST.DRV: 2048 turns of a loop). */
     if (mode == SINGLE && dsp.rate > 0 && dsp.len * 500u < (uint32_t)dsp.rate) {
-        while (dsp.left && dma_read(dma_ch) >= 0) dsp.left--;
-        dsp.mode = IDLE; dsp.irq = 1;
+        while (dsp.left && sample() >= 0) dsp.left--;
+        dsp.mode = IDLE; block_end();
     }
 }
 
 static void run(void) {
     uint32_t n = (uint32_t)dsp.arg[0] | (uint32_t)dsp.arg[1] << 8;
+    int d = dma16_ch && dsp.cmd >= 0xB0 && dsp.cmd <= 0xBF ? dma16_ch : dma_ch, pro = dma16_ch ? 0 : (dsp.mix[0x0E] >> 1) & 1;
     if (trace) fprintf(stderr, "[sb] DSP %02X %02X %02X %02X (rate %d, block %u; DMA %d at %X, count %u, mode %02X%s)\n",
-                       dsp.cmd, dsp.arg[0], dsp.arg[1], dsp.arg[2], dsp.rate, dsp.block, dma_ch,
-                       (unsigned)ch[dma_ch].page << 16 | ch[dma_ch].base_addr, (unsigned)ch[dma_ch].base_count,
-                       ch[dma_ch].mode, ch[dma_ch].masked ? ", masked" : "");
+                       dsp.cmd, dsp.arg[0], dsp.arg[1], dsp.arg[2], dsp.rate, dsp.block, d,
+                       (unsigned)ch[d].page << 16 | (unsigned)ch[d].base_addr << (d > 3), (unsigned)ch[d].base_count,
+                       ch[d].mode, ch[d].masked ? ", masked" : "");
     switch (dsp.cmd) {
-    case 0x14: case 0x91: start(SINGLE, dsp.cmd == 0x14 ? n + 1 : dsp.block + 1, 0, (dsp.mix[0x0E] >> 1) & 1); break;
-    case 0x1C: case 0x90: start(AUTO, dsp.block + 1, 0, (dsp.mix[0x0E] >> 1) & 1); break;
+    case 0x14: case 0x91: start(SINGLE, dsp.cmd == 0x14 ? n + 1 : dsp.block + 1, 0, pro, 0); break;
+    case 0x1C: case 0x90: start(AUTO, dsp.block + 1, 0, pro, 0); break;
     case 0x20: reply(0x80); break;                       /* direct input: silence */
-    case 0x40: dsp.rate = 1000000 / (256 - dsp.arg[0]); break;
-    case 0x41: case 0x42: dsp.rate = dsp.arg[0] << 8 | dsp.arg[1]; break;
+    case 0x40: dsp.rate = 1000000 / (256 - dsp.arg[0]); dsp.frames = 0; break;
+    case 0x41: case 0x42: dsp.rate = dsp.arg[0] << 8 | dsp.arg[1]; dsp.frames = dma16_ch != 0; break;
     case 0x48: dsp.block = n; break;
-    case 0x80: start(SILENCE, n + 1, 0, 0); break;
-    case 0xD0: dsp.paused = 1; break;
+    case 0x80: start(SILENCE, n + 1, 0, 0, 0); break;
+    case 0xD0: case 0xD5: dsp.paused = 1; break;
     case 0xD1: dsp.speaker = 1; break;
-    case 0xD3: dsp.speaker = 0; break;
-    case 0xD4: dsp.paused = 0; break;
+    case 0xD3: dsp.speaker = dma16_ch != 0; break;      /* the 16 has no such switch */
+    case 0xD4: case 0xD6: dsp.paused = 0; break;
     case 0xD8: reply(dsp.speaker ? 0xFF : 0x00); break;
-    case 0xDA: dsp.stop_after = 1; break;
+    case 0xD9: case 0xDA: dsp.stop_after = 1; break;
     case 0xE0: reply((uint8_t)~dsp.arg[0]); break;
-    case 0xE1: reply(3); reply(2); break;                /* DSP 3.02: a Sound Blaster Pro 2 */
+    case 0xE1: reply(dma16_ch ? 4 : 3); reply(dma16_ch ? 5 : 2); break;   /* DSP 3.02: a Sound Blaster Pro 2; 4.05: a 16 */
     case 0xE3: for (const char* s = "COPYRIGHT (C) CREATIVE TECHNOLOGY LTD, 1992."; ; s++) { reply((uint8_t)*s); if (!*s) break; } break;
     case 0xE4: dsp.test = dsp.arg[0]; break;
     case 0xE8: reply((uint8_t)dsp.test); break;
-    case 0xF2: dsp.irq = 1; break;                       /* the program finding its interrupt */
+    case 0xF2: dsp.irq = 1; dsp.pending |= 1; break;     /* the program finding its interrupt */
+    case 0xF3: if (dma16_ch) { dsp.irq = 1; dsp.pending |= 2; } break;
     case 0xF8: reply(0); break;
     default:
-        if (dsp.cmd >= 0xC0 && dsp.cmd <= 0xCF) {        /* SB16's 8-bit commands: mode, length */
+        if (dsp.cmd >= (dma16_ch ? 0xB0 : 0xC0) && dsp.cmd <= 0xCF) {   /* SB16's 16-bit (Bx) and 8-bit commands: mode, length in samples */
             n = (uint32_t)dsp.arg[1] | (uint32_t)dsp.arg[2] << 8;
-            start(dsp.cmd & 4 ? AUTO : SINGLE, n + 1, (dsp.arg[0] >> 4) & 1, (dsp.arg[0] >> 5) & 1);
+            start(dsp.cmd & 4 ? AUTO : SINGLE, n + 1, (dsp.arg[0] >> 4) & 1, (dsp.arg[0] >> 5) & 1, dsp.cmd < 0xC0);
         }
         break;
     }
@@ -204,7 +227,7 @@ static void dsp_write(uint8_t v) {
 }
 
 static void dsp_reset(void) {
-    dsp.mode = IDLE; dsp.paused = 0; dsp.need = 0; dsp.speaker = 0; dsp.irq = 0;
+    dsp.mode = IDLE; dsp.paused = 0; dsp.need = 0; dsp.speaker = dma16_ch != 0; dsp.irq = 0; dsp.pending = 0;
     dsp.qr = dsp.qw = 0;
     reply(0xAA);
 }
@@ -212,11 +235,12 @@ static void dsp_reset(void) {
 /* One frame from memory, and the block's end. */
 static void read_frame(int* out) {
     for (int c = 0; c <= dsp.stereo; c++) {
-        int v = dsp.mode == SILENCE ? 0x80 : dma_read(dma_ch);
-        if (v < 0) v = dsp.is_signed ? 0 : 0x80;         /* the channel is masked: nothing */
-        out[c] = (dsp.is_signed ? (int)(int8_t)v : v - 128) * 256;
+        int v = dsp.mode == SILENCE ? 0x80 : sample();
+        if (v < 0) out[c] = 0;                           /* the channel is masked: nothing */
+        else if (dsp.wide) out[c] = dsp.is_signed ? (int)(int16_t)v : v - 32768;
+        else out[c] = (dsp.is_signed ? (int)(int8_t)v : v - 128) * 256;
         if (dsp.left && --dsp.left == 0) {
-            dsp.irq = 1;
+            block_end();
             if (dsp.mode == AUTO && !dsp.stop_after) dsp.left = dsp.len;
             else { dsp.mode = IDLE; break; }
         }
@@ -229,8 +253,7 @@ static void read_frame(int* out) {
  * program's thread instead, by the clock, each block's interrupt taken before the next is read, and
  * reach the mixer through a queue some 50 ms long. */
 #define QUEUED (que.w - que.r)
-static int dsp_frames(void) { return dsp.rate / (dsp.stereo ? 2 : 1); }
-static int short_blocks(void) { return dsp.mode == AUTO && dsp.rate > 0 && dsp.len < 0.03 * dsp.rate; }
+static int short_blocks(void) { return dsp.mode == AUTO && dsp.rate > 0 && dsp.len < 0.03 * dsp_frames() * (dsp.stereo + 1); }
 
 /* The next frame of the transfer into cur[]: on the mixer's thread, or feed's. */
 static void fetch(void) {
@@ -294,7 +317,7 @@ static void render(int16_t* out, int frames, void* user) {
         int s[2];
         for (int c = 0; c < 2; c++) s[c] = fm_a[c] + (int)((int64_t)(fm_b[c] - fm_a[c]) * fm_phase / orate);
         if (dsp.mode != IDLE && !dsp.paused && dsp.rate > 0) {
-            for (dsp.pos += (double)dsp.rate / (dsp.stereo ? 2 : 1) / orate; dsp.pos >= 1.0; dsp.pos -= 1.0) fetch();
+            for (dsp.pos += (double)dsp_frames() / orate; dsp.pos >= 1.0; dsp.pos -= 1.0) fetch();
             if (dsp.speaker)
                 for (int c = 0; c < 2; c++) s[c] += dsp.prev[c] + (int)((dsp.cur[c] - dsp.prev[c]) * dsp.pos);
         }
@@ -353,9 +376,9 @@ static int port_in(uint32_t p, uint8_t* v) {
         *v = fm_status();
     else if (p == (uint32_t)base + 0x0A) { if (dsp.qr != dsp.qw) dsp.last = dsp.q[dsp.qr++ & 63]; *v = dsp.last; }
     else if (p == (uint32_t)base + 0x0C) *v = 0x7F;      /* ready for a command */
-    else if (p == (uint32_t)base + 0x0E) *v = (dsp.qr != dsp.qw ? 0x80 : 0) | 0x7F;   /* and the interrupt taken */
-    else if (p == (uint32_t)base + 0x0F) *v = 0xFF;
-    else if (p == (uint32_t)base + 0x05) *v = dsp.mix[dsp.mix_idx];
+    else if (p == (uint32_t)base + 0x0E) { *v = (dsp.qr != dsp.qw ? 0x80 : 0) | 0x7F; dsp.pending &= ~1; }   /* and the interrupt taken */
+    else if (p == (uint32_t)base + 0x0F) { *v = 0xFF; dsp.pending &= ~2; }   /* the 16-bit one's */
+    else if (p == (uint32_t)base + 0x05) *v = dma16_ch && dsp.mix_idx == 0x82 ? (uint8_t)dsp.pending : dsp.mix[dsp.mix_idx];
     else if (p >= (uint32_t)base && p <= (uint32_t)base + 0x0F) *v = 0xFF;
     else r = 0;
     LeaveCriticalSection(&lock);
@@ -376,7 +399,7 @@ static int port_out(uint32_t p, uint8_t v) {
     }
     else if (p == (uint32_t)base + 0x0C) dsp_write(v);
     else if (p == (uint32_t)base + 0x04) dsp.mix_idx = v;
-    else if (p == (uint32_t)base + 0x05) dsp.mix[dsp.mix_idx] = v;
+    else if (p == (uint32_t)base + 0x05) { if (!dma16_ch || (dsp.mix_idx & 0xFE) != 0x80) dsp.mix[dsp.mix_idx] = v; }
     else if (!(p >= (uint32_t)base && p <= (uint32_t)base + 0x0F)) r = 0;
     LeaveCriticalSection(&lock);
     /* F2h's interrupt comes at once, as the card's does: a driver finding its IRQ hooks the
@@ -385,11 +408,13 @@ static int port_out(uint32_t p, uint8_t v) {
     return r;
 }
 
-void sb_init(int port, int irq, int dma) {
-    base = port; irq_line = irq; dma_ch = dma & 3;
+static void init(int port, int irq, int dma, int dma16) {
+    base = port; irq_line = irq; dma_ch = dma & 3; dma16_ch = dma16 & 7;
+    if (dma16_ch) dsp.mix[0x80] = irq == 5 ? 2 : irq == 7 ? 4 : irq == 10 ? 8 : 1;   /* the 16's: its interrupt and DMA channels */
+    if (dma16_ch) dsp.mix[0x81] = (uint8_t)(1 << dma_ch | 1 << dma16_ch);
     trace = getenv("SB_LOG") && atoi(getenv("SB_LOG"));
     InitializeCriticalSection(&lock);
-    for (int c = 0; c < 4; c++) ch[c].masked = 1;
+    for (int c = 0; c < 8; c++) ch[c].masked = 1;
     fm_rate = opl3_init();
     dsp_reset();
     dsp.qr = dsp.qw;                                     /* nothing to read until the program resets it */
@@ -398,5 +423,10 @@ void sb_init(int port, int irq, int dma) {
     next_poll = dos32_on_poll;
     dos32_on_poll = poll;
     audio_play_gen(render, NULL, 127);
-    fprintf(stderr, "[sb] Sound Blaster Pro at %Xh, IRQ %d, DMA %d; FM on an emulated OPL3\n", port, irq, dma);
+    char d16[16] = "";
+    if (dma16_ch) snprintf(d16, sizeof d16, " and %d", dma16_ch);
+    fprintf(stderr, "[sb] Sound Blaster %s at %Xh, IRQ %d, DMA %d%s; FM on an emulated OPL3\n", dma16_ch ? "16" : "Pro", port, irq, dma, d16);
 }
+
+void sb_init(int port, int irq, int dma) { init(port, irq, dma, 0); }
+void sb16_init(int port, int irq, int dma, int dma16) { init(port, irq, dma, dma16); }
