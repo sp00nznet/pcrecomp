@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### dos32: the palette for a host that draws more
+- `dos32_palette`: the colours `dos32_frame` draws with now. For a host that shows more of a program's own picture
+  than the program does (Extreme Pinball composes a whole table and shows a third of it).
+
 ### dos32: the Sound Blaster on the virtual clock
 - Under `dos32_virtual_clock`, `sb.c` plays the card on the program's thread as guest time passes, so
   a block's interrupt comes at the same point of every run: Extreme Pinball's games are the same to the last

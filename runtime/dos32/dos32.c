@@ -780,13 +780,17 @@ int recomp_vga_movs(uint32_t edi, uint32_t esi, uint32_t n, uint32_t esz, int df
     return 1;
 }
 
-int dos32_frame(uint32_t* out, int maxw, int maxh, int* w, int* h) {
-    if (vmode < 0x12) return 0;
-    uint32_t pal[256];
+void dos32_palette(uint32_t pal[256]) {
     for (int i = 0; i < 256; i++) {
         uint32_t r = dac[i][0] & 63, g = dac[i][1] & 63, b = dac[i][2] & 63;
         pal[i] = (r << 18 | (r >> 4) << 16) | (g << 10 | (g >> 4) << 8) | (b << 2 | b >> 4);
     }
+}
+
+int dos32_frame(uint32_t* out, int maxw, int maxh, int* w, int* h) {
+    if (vmode < 0x12) return 0;
+    uint32_t pal[256];
+    dos32_palette(pal);
     int fw = vw < maxw ? vw : maxw, fh = vh < maxh ? vh : maxh;
     EnterCriticalSection(&video_lock);
     int modex = MODEX;

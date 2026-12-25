@@ -81,6 +81,9 @@ uint8_t* dos32_mem(uint32_t va);
  * program is still in a text mode. Safe from any thread (it may tear). */
 int dos32_frame(uint32_t* out, int maxw, int maxh, int* w, int* h);
 int dos32_video_mode(void);
+/* The 256 colours dos32_frame draws with now, 0x00RRGGBB: for a host that draws more of a
+ * program's own picture than the program shows. */
+void dos32_palette(uint32_t pal[256]);
 
 /* Input from the platform layer. scancode is a set-1 make code; extended
  * keys carry 0xE0 in bits 8-15. Mouse position is in screen pixels. */
