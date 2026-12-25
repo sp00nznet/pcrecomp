@@ -59,8 +59,12 @@ the work, and most of them sent something back.
 | [stonekeep-recomp](https://github.com/saulob/stonekeep-recomp) | [@saulob](https://github.com/saulob) | Stonekeep (1995) on Windows and Linux, with an enhanced renderer, waypoints and objective tracking. |  |
 | [dos-recomp](https://github.com/soarqin/dos-recomp) | [@soarqin](https://github.com/soarqin) | Dozens of DOS games, most of them Chinese and Japanese, for the desktop, the web and phones. |  |
 
-There are more, for phones, handhelds and the browser:
-**[ports by other people](docs/GAMES.md#by-other-people)**.
+There are more, such as
+[Need for Speed: Underground 2](https://github.com/codepdbh/nfsu2-recompiled) by
+[@codepdbh](https://github.com/codepdbh) and
+[Final Fantasy VII](https://github.com/bhuiyah/ff7-recomp-android) on Android by
+[@bhuiyah](https://github.com/bhuiyah):
+**[all the ports by other people](docs/GAMES.md#by-other-people)**.
 
 Others made *our* ports better. [@hauxir](https://github.com/hauxir) put Red Alert 2 in a web browser.
 [@GatoHusmeador](https://github.com/GatoHusmeador) got its menus, saves and window right on the Mac.
@@ -198,7 +202,6 @@ Built on other people's tools, and on published reverse-engineering work:
   no code copied.
 - **Kostya Shishkov** and **Alyssa Milburn** — their published work on the
   FVF/IFS fractal codec family underpins `tools/formats/ftcdecode/`.
-
 - **[ymfm](https://github.com/aaronsgiles/ymfm)** (BSD-3-Clause, Aaron Giles) — the
   OPL3 chip `runtime/dos32` plays music on, in `third_party/ymfm/`.
 - **[zlib](https://github.com/madler/zlib)'s blast** (zlib license, Mark Adler) —
