@@ -121,6 +121,7 @@ void     dos32_heap_free(uint32_t va);
  * per read), never by the host's clock. For reproducible headless runs. */
 extern int dos32_virtual_clock;
 void dos32_advance(double seconds);
+double dos32_time(void);          /* guest time now, in seconds; reading it does not move it */
 
 /* Save states: the whole machine to a file and back (about 8 MB for a game
  * that grabbed 64 MB, as all-zero pages are left out). Call both on the guest

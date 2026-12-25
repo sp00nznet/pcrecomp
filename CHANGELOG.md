@@ -5,6 +5,11 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### dos32: the Sound Blaster on the virtual clock
+- Under `dos32_virtual_clock`, `sb.c` plays the card on the program's thread as guest time passes, so
+  a block's interrupt comes at the same point of every run: Extreme Pinball's games are the same to the last
+  ball's position, at some twenty times their speed. New `dos32_time`. `sb_selftest.c`.
+
 ### dos32: a repeated FM note sounds again
 - A key-off and key-on that reach the OPL3 between two of its frames, as a driver
   repeating a note writes them, were one held note to the chip and died away; a key-on

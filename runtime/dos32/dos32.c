@@ -968,6 +968,8 @@ void dos32_advance(double seconds) {
     dos32_poll();
 }
 
+double dos32_time(void) { return guest_time; }
+
 void dos32_idle(double seconds) {
     if (dos32_virtual_clock) { dos32_advance(seconds); return; }
     double end = now_s() + seconds;
