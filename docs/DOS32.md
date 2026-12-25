@@ -18,6 +18,58 @@ MAIN.EXE (MZ + LE)
 The relocated image goes into the build as data (the game's `run_lift.py`
 writes it next to the lifted C), and `dos32_run` copies it into guest memory.
 
+## Flat basic blocks
+
+For a single executable object, pass the relocated bytes, linear base, exclusive
+code end and entry points to `tools/disasm/blocks32.discover`. Include indirect
+targets from the loader, jump tables, interrupt vectors and callbacks. The result
+maps each linear start to its instructions, including a separate continuation
+after each returning call. The decoder follows direct branches and preserves
+overlapping instruction streams. It raises on invalid targets or incomplete
+decoding.
+
+Pass `noreturn_calls={site, ...}` for verified linear addresses of CALL
+instructions with no fall-through. For example, a callee can pop the address
+of an inline data table. Discovery follows the callee and still accepts
+independent roots after the call. The lifter pushes the original return
+address. A missing or mistyped site fails discovery.
+
+For unoptimized Watcom code, add candidates from
+`blocks32.watcom_frames(image, base, end)` to the roots. Limit the search
+to a known range of procedures with stack frames. Use
+`blocks32.interrupt_stubs(image, base, start, stride=3)` for an int386
+table with 256 INT/RET stubs. Set the stride to four for padded stubs.
+
+After discovery, `blocks32.audit_switch_tables(image, base, end, blocks)`
+checks a region where only zero fill and aligned switch tables should remain
+between blocks. Each table entry must point to a block start. Pass
+`table_starts={gap_address: first_pointer}` for tables with a known prefix
+or `skip={gap_address}` for a known data gap. Use linear addresses throughout.
+
+For a verified code span with isolated loop tails, pass the exclusive
+upper bound as `loop_tails_until` to `blocks32.discover`. Between an
+unconditional jump and the next known instruction, every byte in a gap
+must belong to a short or near jump back to an already decoded instruction.
+Discovery then splits at those targets. Keep this disabled for mixed code
+and data unless the caller has audited the region.
+
+`tools/lift/step32.Step32().lift(block)` yields the C statements for one step.
+Place them in a function returning the next 32-bit EIP with a local
+`uint32_t next`. Keep the register, direction, arithmetic and FPU flag bindings
+from `recomp_types.h` live between steps. Calls push guest return addresses.
+CS and SS stay flat, including on far returns and IRETD. The host chooses the
+dispatcher, scheduling and return sentinel. Run `python tools/lift/test_step32.py`
+for a synthetic example.
+
+Set `dos32_config.interrupt` for custom DOS or device services. The hook sees
+the vector and a writable `dos32_regs`, including `rm` for simulated real-mode
+interrupts through DPMI. Return zero to fall through to the usual host or nonzero
+to use the registers as the result. `dos32_selector_limit` reports whether a
+descriptor exists and optionally copies its inclusive limit. For a flat
+dispatcher chaining to a saved handler, `dos32_default_vector(pc)` returns
+the host interrupt number or -1 for any other address. See
+`runtime/dos32/test_interrupt.c` for a standalone guest.
+
 ## Windows and Linux
 
 `dos32.c` builds with clang-cl or MSVC on Windows and with gcc or clang on
