@@ -5,6 +5,13 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### native32: the CD's volume
+- `native32_cdaudio` also answers `auxGetNumDevs`, `auxGetDevCapsA`, `auxSetVolume` and `auxGetVolume` with one
+  auxiliary device, the CD, whose volume scales the music: a game's music slider, and its fades, work again (Windows has
+  listed no such device since Vista). Each play's end logs its peak and volume. `mcicd32`'s self-test.
+- A title that uses the `aux*` calls now plays its CD music at the volume the game sets, where it was always full:
+  Driver's Education '98 asks for a quarter.
+
 ### gpu3d: GetAvailableVidMem
 - `d3d6`, windowed, answers 64 MB where the driver says none, as its `GetCaps` already did: a game that fits its textures
   to it (Overboard!, Recoil) had room for few, or none.

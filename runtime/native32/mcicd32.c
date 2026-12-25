@@ -16,6 +16,10 @@
  * (Driver's Education '98: "open cdaudio alias tbCDaudio wait", "play tbCDaudio from 2 to
  * 3"): a command to "cdaudio" or to the alias it was opened under is parsed into the
  * MCI_* call above and its answer written back as MCI would; anything else goes to winmm.
+ *
+ * The CD's volume was the sound card's: an auxiliary device of type AUXCAPS_CDAUDIO, which
+ * Windows has not had since Vista. auxGetNumDevs and the three calls beside it answer one,
+ * whose volume scales the mix, so a game's music slider works (Overboard!, Test Drive 5).
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -38,6 +42,8 @@ static int16_t g_pcm[NBUF][BUF_FRAMES * 2];
 static HANDLE g_ev, g_thread;
 static volatile LONG g_quit;
 static DWORD g_fmt = MCI_FORMAT_MSF;
+static volatile DWORD g_vol = 0xFFFFFFFF;   /* the CD aux device's: left in the low word, right in the high */
+static int g_peak;                 /* the loudest sample played since the play began */
 static HWND g_notify;              /* MM_MCINOTIFY goes here when the play ends, 0: none */
 
 static void notify(WPARAM flag)
@@ -45,6 +51,15 @@ static void notify(WPARAM flag)
     HWND w = g_notify;
     g_notify = NULL;
     if (w) PostMessageA(w, MM_MCINOTIFY, flag, CD_ID);
+}
+
+static void scale(int16_t* s)
+{
+    DWORD v = g_vol, k[2] = { v & 0xFFFF, v >> 16 };
+    for (int i = 0; i < BUF_FRAMES * 2; i++) {
+        s[i] = (int16_t)((int64_t)s[i] * k[i & 1] / 0xFFFF);
+        g_peak = max(g_peak, abs(s[i]));
+    }
 }
 
 static DWORD WINAPI pump(LPVOID unused)
@@ -58,6 +73,7 @@ static DWORD WINAPI pump(LPVOID unused)
             EnterCriticalSection(&g_cs);
             int was = cdda_playing();
             cdda_mix(g_pcm[i], BUF_FRAMES, RATE);
+            scale(g_pcm[i]);
             if (was && !cdda_playing()) notify(MCI_NOTIFY_SUCCESSFUL);
             LeaveCriticalSection(&g_cs);
             g_hdr[i].dwFlags &= ~WHDR_DONE;
@@ -167,6 +183,14 @@ static MCIERROR status(DWORD flags, MCI_STATUS_PARMS* p)
     return MCIERR_UNSUPPORTED_FUNCTION;
 }
 
+/* What was heard of the play that ends now (not under a mute's silence: the mix's own level). */
+static void log_peak(void)
+{
+    if (g_peak) printf("[cdaudio] played to track %d, peak %d of 32767, volume %u%% (left %04lX, right %04lX of FFFF)\n",
+                       cdda_track_of(cdda_pos()), g_peak, (unsigned)((g_vol & 0xFFFF) * 100 / 0xFFFF), g_vol & 0xFFFF, g_vol >> 16);
+    g_peak = 0;
+}
+
 static MCIERROR WINAPI cd_mciSendCommandA(MCIDEVICEID id, UINT msg, DWORD_PTR flags, DWORD_PTR parm)
 {
     MCIERROR r = 0;
@@ -185,6 +209,7 @@ static MCIERROR WINAPI cd_mciSendCommandA(MCIDEVICEID id, UINT msg, DWORD_PTR fl
     EnterCriticalSection(&g_cs);
     switch (msg) {
     case MCI_CLOSE:
+        log_peak();
         cdda_stop(); cdda_stop();
         notify(MCI_NOTIFY_ABORTED);
         LeaveCriticalSection(&g_cs);
@@ -202,13 +227,14 @@ static MCIERROR WINAPI cd_mciSendCommandA(MCIDEVICEID id, UINT msg, DWORD_PTR fl
         uint32_t to = (flags & MCI_TO) ? to_lba(p->dwTo) : cdda_track_start(cdda_tracks() + 1);
         if (to <= from) { r = MCIERR_OUTOFRANGE; break; }
         notify(MCI_NOTIFY_SUPERSEDED);
+        log_peak();
         cdda_play(from, to - from);
         if (flags & MCI_NOTIFY) g_notify = (HWND)p->dwCallback;
         printf("[cdaudio] play track %d (%u sectors)\n", cdda_track_of(from), to - from);
         flags &= ~MCI_NOTIFY;            /* answered when the play ends */
         break;
     }
-    case MCI_STOP: cdda_stop(); cdda_stop(); notify(MCI_NOTIFY_ABORTED); break;
+    case MCI_STOP: log_peak(); cdda_stop(); cdda_stop(); notify(MCI_NOTIFY_ABORTED); break;
     case MCI_PAUSE: if (cdda_playing()) cdda_stop(); break;
     case MCI_RESUME: cdda_resume(); break;
     default: break;                      /* door, seek, info: accepted, nothing to do */
@@ -217,6 +243,33 @@ static MCIERROR WINAPI cd_mciSendCommandA(MCIDEVICEID id, UINT msg, DWORD_PTR fl
     if (!r && (flags & MCI_NOTIFY) && parm)
         PostMessageA((HWND)((MCI_GENERIC_PARMS*)parm)->dwCallback, MM_MCINOTIFY, MCI_NOTIFY_SUCCESSFUL, CD_ID);
     return r;
+}
+
+/* ---- the CD's auxiliary device: its volume -------------------------------------
+ * ponytail: the one aux device there is; a real one beside it would need its own number */
+static int is_cd_aux(UINT_PTR id) { return !id || (UINT)id == (UINT)AUX_MAPPER; }
+static UINT WINAPI cd_auxGetNumDevs(void) { return 1; }
+static MMRESULT WINAPI cd_auxGetDevCapsA(UINT_PTR id, LPAUXCAPSA caps, UINT size)
+{
+    AUXCAPSA a = { 0 };
+    if (!is_cd_aux(id)) return MMSYSERR_BADDEVICEID;
+    if (!caps) return MMSYSERR_INVALPARAM;
+    lstrcpynA(a.szPname, "CD Audio", sizeof a.szPname);
+    a.vDriverVersion = 0x0400, a.wTechnology = AUXCAPS_CDAUDIO, a.dwSupport = AUXCAPS_VOLUME | AUXCAPS_LRVOLUME;
+    memcpy(caps, &a, min(size, sizeof a));
+    return MMSYSERR_NOERROR;
+}
+static MMRESULT WINAPI cd_auxSetVolume(UINT id, DWORD v)
+{
+    if (!is_cd_aux(id)) return MMSYSERR_BADDEVICEID;
+    g_vol = v;
+    return MMSYSERR_NOERROR;
+}
+static MMRESULT WINAPI cd_auxGetVolume(UINT id, LPDWORD v)
+{
+    if (!is_cd_aux(id)) return MMSYSERR_BADDEVICEID;
+    *v = g_vol;
+    return MMSYSERR_NOERROR;
 }
 
 /* ---- the string interface ---------------------------------------------------- */
@@ -345,6 +398,10 @@ int native32_cdaudio(const char* where)
     InitializeCriticalSection(&g_cs);
     native32_redirect("mciSendCommandA", (void*)cd_mciSendCommandA);
     native32_redirect("mciSendStringA", (void*)cd_mciSendStringA);
+    native32_redirect("auxGetNumDevs", (void*)cd_auxGetNumDevs);
+    native32_redirect("auxGetDevCapsA", (void*)cd_auxGetDevCapsA);
+    native32_redirect("auxSetVolume", (void*)cd_auxSetVolume);
+    native32_redirect("auxGetVolume", (void*)cd_auxGetVolume);
     printf("[cdaudio] %d tracks from %s\n", cdda_tracks(), where);
     return 1;
 }
@@ -386,6 +443,22 @@ int main(void)
     assert(!cd_mciSendStringA("play tbCDaudio from 3", r, sizeof r, NULL) && cdda_pos() == cdda_track_start(3));
     assert(!cd_mciSendStringA("stop tbCDaudio", r, sizeof r, NULL));
     assert(!cd_mciSendStringA("status tbCDaudio mode", r, sizeof r, NULL) && !strcmp(r, "stopped"));
+    AUXCAPSA a;
+    DWORD v;
+    assert(cd_auxGetNumDevs() == 1 && !cd_auxGetDevCapsA(0, &a, sizeof a) && a.wTechnology == AUXCAPS_CDAUDIO && cd_auxGetDevCapsA(1, &a, sizeof a) && !cd_auxGetDevCapsA(AUX_MAPPER, &a, sizeof a));
+    assert(!cd_auxSetVolume(0, 0x40008000) && !cd_auxGetVolume(0, &v) && v == 0x40008000);
+    static int16_t s[BUF_FRAMES * 2] = { 1000, -1000, -32768, 32767 };
+    scale(s);                            /* left at half, right at a quarter */
+    assert(abs(s[0] - 500) < 2 && abs(s[1] + 250) < 2 && abs(s[2] + 16384) < 2 && abs(s[3] - 8191) < 2);
+    static const struct { DWORD v; int l, r; } vol[] = {   /* the range's ends and a quarter, each channel its own */
+        { 0xFFFFFFFF, -32768, 32767 }, { 0x40004000, -8192, 8192 }, { 0, 0, 0 }, { 0x0000FFFF, -32768, 0 }, { 0xFFFF0000, 0, 32767 } };
+    for (int i = 0; i < 5; i++) {
+        s[0] = -32768, s[1] = 32767;
+        assert(!cd_auxSetVolume(0, vol[i].v));
+        scale(s);
+        assert(abs(s[0] - vol[i].l) < 2 && abs(s[1] - vol[i].r) < 2);
+    }
+    cd_auxSetVolume(0, 0xFFFFFFFF);
     assert(!cd_mciSendStringA("close tbCDaudio", r, sizeof r, NULL) && !g_alias[0]);
     remove("mcicd_t1.bin"); remove("mcicd_t2.bin"); remove("mcicd_t.cue");
     puts("mcicd32 selftest: ok");
