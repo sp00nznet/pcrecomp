@@ -39,7 +39,7 @@ assets. Nobody argues with this one.
 **Lifted output.** The generated C. This is the one that gets missed, because
 it looks like source we wrote and it sits in `src/`. It is not ours: lifting a
 binary produces a derivative work of that binary, so the generated C carries
-whatever license the original does. This repo's own LICENSE says so. Publishing
+whatever license the original does. Publishing
 it publishes the game's code in another form, just less legibly.
 
 So nobody gets a port ready to run from git: they get the tools, the runtime and
