@@ -160,7 +160,7 @@ Same idea, different machine: [xboxrecomp](https://github.com/sp00nznet/xboxreco
 | [docs/PORTS.md](docs/PORTS.md) | Consoles, Android and the browser |
 | [docs/PROJECTS.md](docs/PROJECTS.md) | Which project gave us which tool, and why it exists |
 | [docs/PUBLISHING.md](docs/PUBLISHING.md) | What must not be in a public repo, and how to get it out |
-| [docs/CONSOLIDATION.md](docs/CONSOLIDATION.md) | What pcrecomp and xboxrecomp share, and what is queued |
+| [docs/CONSOLIDATION.md](docs/CONSOLIDATION.md) | What came from xboxrecomp, and what measuring function recovery found |
 | [tools/ne/README.md](tools/ne/README.md) | The Win16 front end in detail |
 | [tools/ida/README.md](tools/ida/README.md) | Running the IDA scripts headless |
 | [runtime/win32hle/README.md](runtime/win32hle/README.md) | Our own Win32, for running off Windows |

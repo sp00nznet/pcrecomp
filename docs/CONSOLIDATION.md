@@ -1,141 +1,104 @@
-# pcrecomp and xboxrecomp should share a spine
+# pcrecomp and xboxrecomp: what was shared, and what the measuring found
 
-Written after the Trespasser audit found a defect in `disasm32.py` that
-`xboxrecomp` had already solved. The first half is the assessment; the
-[port queue](#the-port-queue) at the bottom is the plan of record.
+[xboxrecomp](https://github.com/sp00nznet/xboxrecomp) recompiles original Xbox
+games. The original Xbox is x86-32, so under its XBE loader, kernel shims and
+GPU sits the same job this repo does: the same instruction set, compiler
+(MSVC), calling conventions and C++ ABI. This page records which of its tools
+were ported here, how each was measured, and which were left alone and why.
 
-The original Xbox is x86-32 with an NV2A bolted on. Strip the XBE loader, the
-kernel shims and the GPU, and what is left is a static recompiler for the same
-instruction set, the same compiler (MSVC), the same calling conventions and the
-same C++ ABI as every binary in this repo. Two toolboxes solving one problem,
-and only one of them has been scoring itself.
+**The queue is finished.** Read this page before you change function recovery in
+`disasm32.py`, `score_recovery.py`, `rtti.py`, `vtable_scan.py`, `map_names.py`
+or `debug_symbols.py`: it holds the numbers they were settled with, and the
+ideas that were tried and measured worse. To use the tools, read
+[TOOLS.md](TOOLS.md#every-tool-one-line-each). The numbers are from the day
+each item was done; a later `disasm32.py` scores differently.
+
+## Status
+
+- [x] `disasm32.find_branch_targets` -- E9 tail-call seeding, ported from the
+      behavior in `xboxrecomp/tools/disasm/xrefs.py`. Measured on an 8.8 MB
+      binary with a linker map: recovers 6,550 of 7,331 missed functions.
+- [x] 0. `entry_kind` -- function start vs. alias entry, with the scorer
+      taught to stop counting a design decision as a defect. 87% of the
+      measured "false positives" were this.
+- [x] 1. `probes_as_*` candidate validation -- `probes_as_function_body`,
+      gating the data-pointer scan, with a self-test.
+- [x] Range scoring in `score_recovery.py` -- function ends, not just starts,
+      which items 2 and 3 needed and nothing had. Baseline: 95.56% exact.
+- [~] 2. `resync_jump_tables` -- **not applicable.** pcrecomp's recursive
+      descent never decodes through a table. Measured: nothing branches into
+      any of 150 sampled short-end gaps; they are switch data.
+- [~] 3. Function-end bounding -- **real defect (95 functions), every fix
+      measured worse than leaving it.** Reverted. Needs a call-graph answer,
+      not a distance or gap one.
+- [x] 4. `seed_from_log` -- ported, plus the `--seed-functions` end that was
+      missing. Found that the PE entry point was never seeded: on charmap.exe
+      it was absent from the catalog entirely.
+- [x] 5. `rtti` -- ported to `tools/cpp/rtti.py`. 100% of recovered method
+      addresses are exact linker-map function starts, 99.4% of class
+      attributions agree with the map. Worth names, not new functions.
+- [x] 6. `func_id/vtable_scanner` -- ported to `tools/cpp/vtable_scan.py`.
+      100% recall against RTTI's own vtables, 98.0% of slots are real map
+      functions. Section filtering, not the run heuristic, was what mattered.
+- [x] 7. `symbols/map_names` -- ported to `tools/pe/map_names.py`. 100%
+      agreement with an independent parser on 34,159 addresses and names;
+      `port` round-trips at 431/431. Borland/16-bit maps are not covered.
+- [x] 8. `debug_symbols` -- ported to `tools/pe/debug_symbols.py`. 4,488 of
+      46,853 Trespasser functions attributed to a source file at ~97% accuracy
+      against the MAP. Direct and interpolated attribution are equally
+      accurate, which contradicted the expectation.
+- [x] 9. `conformance` -- assessed, and absorbed into `lift/difftest.py`
+      rather than ported. x87 stack depth is now compared (it never was), the
+      control word is pinned to PC=53, and 16 x87 cases exist to exercise both.
+      The Xbox corpus runner was left behind.
+- [~] 10. `abi_analysis` -- **declined.** No consumer, and pcrecomp already
+      has exact answers where ABI matters (SDK import libs, runtime esp delta).
+- [~] 10. `split` -- **declined.** It is the oracle for a matching decomp, and
+      this repo does not do matching decomps.
+- [x] 10b. `merge_names.py` -- the gap items 5/7/8 actually left: three symbol
+      sources, three shapes, nothing combining or sanitizing them.
+- [x] 11. Tests -- each port brought its own self-test, and `tools/disasm/` has
+      test files of its own now. xboxrecomp's six were not copied.
+
+
+**Two repos, not one.** Nearly everything portable came over a module at a time,
+each measured before and after. A shared core was the idea to come back to
+after that. Nobody has needed one, and many ports now depend on each repo as it
+stands, so a merge would put all of them at risk to save some duplication.
 
 ## How this came up
 
-The trespasser project (private) scored
-`disasm32.py` against a linker map — real ground truth — and found it missing
-7,331 functions that IDA found. The cause was that `find_call_targets` seeded
-only `call rel32` (E8) and never `jmp rel32` (E9), so any method reached only
-by a tail call stayed invisible.
+The [Trespasser](https://github.com/sp00nznet/trespasser) project scored
+`disasm32.py` against a linker map -- real ground truth -- and found it missing
+7,331 functions that IDA found. The cause was that `find_call_targets` (now
+`find_branch_targets`) seeded only `call rel32` (E8) and never `jmp rel32` (E9),
+so any method reached only by a tail call stayed invisible.
 
-`xboxrecomp/tools/disasm/xrefs.py` already seeds calls, `jmp rel32`, conditional
+`xboxrecomp/tools/disasm/xrefs.py` already seeded calls, `jmp rel32`, conditional
 jumps, memory references *and* address-taken immediates. It had been right about
 this the whole time.
 
-Worse, while fixing it I nearly widened pcrecomp's
-`abs(target - start_va) < 0x100000` guard, which would have been a bug — that
-guard distinguishes internal control flow from a tail call, and widening it
-merges tail-called functions into their callers. `xboxrecomp/tools/disasm/
-functions.py` bounds functions by **section end** and uses `0x100000` only as a
-fallback when the section end is unknown. It separates the two concerns
-correctly; we conflate them.
+Worse, the first try at a fix nearly widened pcrecomp's
+`abs(target - start_va) < 0x100000` guard, which would have been a bug: that
+guard tells internal control flow from a tail call, and widening it merges
+tail-called functions into their callers. `xboxrecomp/tools/disasm/functions.py`
+bounds functions by **section end** and uses `0x100000` only as a fallback.
 
-Two toolboxes, the same architecture, one of them quietly better. Nobody was
+Two toolboxes, the same architecture, one of them quietly better, and nobody was
 comparing them.
 
-## What each has
-
-Both target x86-32 static recompilation. Lines of tooling code:
-
-| xboxrecomp | | pcrecomp | |
-|---|---:|---|---:|
-| `recomp` (lifter/codegen) | 9,819 | `lift` | 5,118 |
-| `disasm` | 4,613 | `disasm` | 2,857 |
-| **`conformance`** | 2,532 | — | |
-| **`func_id`** | 2,406 | `classify` | 1,600 |
-| `xbe_parser` *(Xbox)* | 1,155 | `pe` | 1,590 |
-| **`ghidra_naming`** | 952 | `ghidra` | 541 |
-| **`fusion`** | 902 | — | |
-| `kernel_audit` *(Xbox)* | 711 | — | |
-| **`symbols`** | 617 | — | |
-| **`abi_analysis`** | 544 | — | |
-| `xmv` *(Xbox)* | 512 | — | |
-| **`debug_symbols`** | 511 | — | |
-| **`split`** | 482 | — | |
-| `xiso` *(Xbox)* | 404 | — | |
-| **`rtti`** | 351 | — | |
-| **`seed_from_log`** | 157 | — | |
-| — | | `ne` (16-bit NE) | 1,756 |
-| — | | `assets` | 960 |
-| — | | `cpp` | 541 |
-| — | | `ida` | 436 |
-| — | | `drm` | 320 |
-| **total** | **25,668** | **total** | **15,719** |
-
-Roughly **2,800 lines of xboxrecomp is genuinely Xbox-specific** (`xbe_parser`,
-`xiso`, `xmv`, `kernel_audit`). Nearly everything else is portable x86 work.
-
-## What flows which way
-
-**xboxrecomp → pcrecomp.** About 9,400 lines of portable tooling pcrecomp
-simply does not have:
-
-- **`conformance` (2,532 lines).** A generated-C-versus-hardware harness. Its
-  comments show it already pins the x87 control word to PC=53 so the model and
-  the hardware round identically, isolating genuine lifter bugs from precision
-  noise. pcrecomp has `lift/difftest.py` (lifted C vs Unicorn), which is the
-  same idea at a fraction of the maturity. This is the single most valuable
-  item on the list — the Trespasser scorecard has been hand-rolling validation
-  that partly exists here.
-- **`func_id` (2,406).** `vtable_scanner`, `imm_scanner`, `crt_identifier`,
-  `stub_classifier`, `clustering`. Directly relevant: pcrecomp's unaligned
-  data-pointer scan accepts any four bytes that look like a code address, and a
-  real vtable scanner -- runs of consecutive code pointers, not isolated hits --
-  is the principled replacement for it.
-- **`rtti` (351).** Trespasser hand-rolled RTTI extraction in its own
-  `tools/recon.py` because pcrecomp had none. This already exists.
-- **`disasm` improvements.** E9 seeding is now ported (see below). Section-end
-  function bounding is not, and should be.
-- **`symbols`, `debug_symbols`, `abi_analysis`, `ghidra_naming`, `fusion`,
-  `split`, `seed_from_log`** — all portable, all absent from pcrecomp.
-
-**pcrecomp → xboxrecomp.** Less bulk, but real:
-
-- **`ne` (1,756).** 16-bit New Executable support. Irrelevant to Xbox, so this
-  one stays put.
-- **`pe` (1,590).** Full PE analysis, delay imports, protection detection.
-  xboxrecomp parses XBEs; if it ever wants to look at a Windows binary
-  alongside (an Xbox title's PC port, say) this is the piece.
-- **`ida` (436).** xboxrecomp has Ghidra scripts but no IDA path.
-- **`drm` (320)** and **`assets` (960).** SafeDisc dumping, InstallShield/Wise
-  extraction — PC-era problems Xbox does not have, but the Trespasser and
-  Quake-family work depends on them.
-- **The Quake-family classification experience** (`classify`, 1,600) overlaps
-  `func_id` and the better parts of each should merge rather than one winning.
-
-## The honest counter-argument
-
-Merging two working toolchains is a real cost and a real risk. Thirty-odd
-projects depend on pcrecomp as it stands; the Xbox projects depend on
-xboxrecomp. A big-bang consolidation would put all of them in the blast radius
-at once for a benefit that is mostly "less duplication later".
-
-So the recommendation is deliberately narrow:
-
-1. **Port individual modules, measured, one at a time.** The E9 seeding fix was
-   done this way — measured against ground truth before and after, output
-   compared, ~4 lines. That is the template, and the port queue below follows it.
-2. **Start with the disassembler, not the big modules.** The first instinct was
-   to take `conformance` and `func_id` first, because Trespasser needs both. That
-   is backwards: every downstream tool consumes the function catalog, so until
-   the catalog is trustworthy every measurement below it is noisy. Fix what
-   produces the catalog first — items 0 to 3 — then the modules that consume
-   it. Scoring the catalog first is what turned up item 0, which was not on the
-   list at all and turned out to be 87% of the measured error.
-3. **Do not attempt a shared repo yet.** Prove the modules transplant cleanly
-   first. A `pcrecomp-core` extraction is a conversation for after three or
-   four successful ports, not before.
-4. **Keep the Xbox-specific 2,800 lines where they are.** They are not
-   candidates for anything.
-
+The order of work mattered. The first instinct was to take the biggest modules
+first. But every tool downstream reads the function catalog, so until the catalog
+could be trusted every measurement below it was noise. The catalog came first
+(items 0 to 3), then what reads it. Scoring the catalog is also what turned up
+item 0, which was on nobody's list and was 87% of the measured error.
 
 ## What the first measurement found
 
 Before porting anything, the queue below was scored against ground truth. It
 changed the order, and it changed what item 1 even is. The method:
 
-- **Reference**: `trespass.map` — a linker map from a source build of
-  Trespasser, so it is symbol-derived truth rather than another tool's opinion.
+- **Reference**: `trespass.map` — a linker map of Trespasser, so it is symbol-derived truth rather than another tool's opinion.
   34,159 distinct function starts. The map carries no end addresses, so IDA's
   ranges over an md5-identical copy of the same binary were merged onto its
   starts (92.3% coverage) to make the split/invented breakdown possible.
@@ -152,10 +115,9 @@ changed the order, and it changed what item 1 even is. The method:
   precision   77.06%    recall 78.48%    F1 77.76%
 ```
 
-**Splits are 92% of the error, and invented is 617 — not the 2,905 this
-document claimed.** That number came from a different measurement and does not
-reproduce against the map. Item 1 as originally written was aimed at the small
-half of the problem.
+**Splits are 92% of the error; invented is 617.** An early estimate had said
+2,905. It came from a different measurement and does not reproduce against the
+map, so item 1 as first written was aimed at the small half of the problem.
 
 ### What E9 seeding actually did
 
@@ -238,14 +200,14 @@ the first real measurement usually reorders the work.
 
 ## The port queue
 
-Ordered by (what it fixes) / (what it costs), not by size. Each item names the
-source file, the defect it closes, and **how to know it worked** -- because the
-whole reason this document exists is that nobody was measuring.
+In the order they were done: by (what it fixes) / (what it costs), not by size.
+Each item names its source file, the defect it closes and how it was checked.
 
 The rule for every item: port it, measure it with `disasm/score_recovery.py`
 against a reference catalog before and after, and keep the diff small enough to
 read. The E9 fix was four lines and recovered 6,550 functions. That ratio is
-the target, not the exception.
+the target, not the exception. The paths under *Source* are in the xboxrecomp
+repo.
 
 ---
 
@@ -596,7 +558,7 @@ sections whose contents are *defined to be something else* drops the count to
 Note the shape of that fix. The obvious move is to whitelist `.rdata` and
 `.data` -- and that is exactly the assumption that made the RTTI port find zero
 vtables in charmap.exe, which keeps them in `.text`. So this excludes by known
-purpose and scans anything it does not recognise, with `--include-code` for the
+purpose and scans anything it does not recognize, with `--include-code` for the
 merged-`.text` case.
 
 **Known blind spot, measured rather than guessed:** 90 of Trespasser's 449 real
@@ -609,9 +571,9 @@ that are not, 26 are alternate entries inside known functions and one is a
 false positive. It recovers **0 of the 780** functions the catalog is missing --
 because E9 seeding already reaches them.
 
-Its case is the binary this cannot be tested on yet: Rise of Legends, 25,513
-functions reachable only through vtables and **no RTTI at all**, which is why
-this item was always separate from item 5 rather than superseded by it.
+Its case is a binary like Rise of Legends, with 25,513 functions reachable only
+through vtables and **no RTTI at all**, which is why this item was always
+separate from item 5 rather than superseded by it. It has not been scored there.
 
 **Second measurement, Force Commander.** Where RTTI is available it can be used
 as truth for the heuristic, which is what makes this worth re-running: the
@@ -667,7 +629,7 @@ contiguous CRT block.
 for an inlined one. A regex expecting a single optional `f` parsed 14,023 of
 36,074 functions and dropped the other **20,983 -- 58% -- with no error at
 all**. The symptom was a smaller number than expected, which is exactly the
-kind of thing that gets rationalised rather than investigated.
+kind of thing that gets rationalized rather than investigated.
 
 **"Came from a library" cannot be inferred from `Lib:Object`.** The Xbox
 version tests against a list of known XDK section names. The obvious PC
@@ -678,7 +640,7 @@ builds its own engine as static libraries, so its MAP says
 porting them onto charmap.exe named its functions after Trespasser's physics
 engine -- `?apply_bc_and_locate_field_tracers@CBioModel@@AAEXH@Z`, applied to a
 Windows character map, twice. Now a regex over known runtime names, overridable
-with `--lib`, because this is a judgement the tool cannot make.
+with `--lib`, because this is a judgment the tool cannot make.
 
 **A signature matching several target functions identifies none of them.** A
 12-byte MSVC prologue is common enough to appear dozens of times in one image.
@@ -739,7 +701,7 @@ guess. Measured:
 | | agreement with the MAP |
 |---|---:|
 | direct (function references the string itself) | 267 / 276 (**96.7%**) |
-| interpolated (bracketed by two agreeing neighbours) | 3,363 / 3,467 (**97.0%**) |
+| interpolated (bracketed by two agreeing neighbors) | 3,363 / 3,467 (**97.0%**) |
 
 Interpolation is very slightly **better**. Not because it is clever, but
 because a direct reference proves less than it appears to: it shows an assert's
@@ -784,7 +746,7 @@ What difftest.py was missing, and now has:
 **The x87 stack was never compared at all.** `g_st[8]` and `g_fp_top` existed
 only so the generated C would link; nothing read them. Depth is the point --
 a handler that pushes or pops the wrong number of times leaves every later
-`st(i)` reading its neighbour, the values stay plausible for a long while
+`st(i)` reading its neighbor, the values stay plausible for a long while
 afterwards, and a comparison of values alone passes while the model is already
 one slot out. Sixteen x87 cases now cover push, pop, the pop that `faddp` and
 `fstp` do, load/store round trips, and integer conversion.
@@ -824,13 +786,14 @@ being scrolled past.
 The depth comparison is mutation-tested too: reporting `g_fp_top + 1` from the
 lifted side turns 15/15 into 15 failures, each naming the discrepancy.
 
-Whole suite: **63/67 match hardware, 4 known divergences, 0 failures.**
+The whole suite then stood at 63 of 67, with 4 known divergences. Those have
+been fixed since, and it has grown to 468 cases: all of them match.
 
 ### What was left behind
 
-`xbe_run.py` (670 lines) is Xbox-specific. The `sse` case kind is not ported:
-the lifter has MMX but the x87 stack was the gap that mattered, and SSE cases
-need the same memory-capture treatment to be worth anything. The corpus runner
+`xbe_run.py` (670 lines) is Xbox-specific. The `sse` case kind was not
+ported, because the lifter had no SSE at the time; difftest has SSE cases of its
+own now that it does (`lift/lift32_sse.py`). The corpus runner
 assumes a title library this repo does not have.
 
 ### 10. `abi_analysis` and `split` · **assessed, both declined**
@@ -848,7 +811,7 @@ has an exact answer:
 
 Nothing in `tools/`, `docs/` or any project driver asks for an estimated
 parameter count. Porting this would replace exact answers with guesses in the
-one place -- the hybrid boundary -- where a wrong stack purge desynchronises
+one place -- the hybrid boundary -- where a wrong stack purge desynchronizes
 everything after it.
 
 **`split` (482 lines): a workflow this repo does not have.** It emits one `.s`
@@ -866,7 +829,7 @@ assumes the gap was an oversight.
 
 Items 5, 7 and 8 each produced a symbol source, in three different JSON shapes,
 and nothing combined them -- so a project would pick one and discard the rest.
-Worse, `map_names.py`'s own docstring hands the sanitising job to "the naming
+Worse, `map_names.py`'s own docstring hands the sanitizing job to "the naming
 merge", which did not exist.
 
 `tools/pe/merge_names.py` closes it: sources in precedence order, first claim
@@ -875,24 +838,22 @@ showed `rtti` contributing **0** names to Trespasser, because the MAP already
 covers every address RTTI knows. That is the tool earning its keep on the first
 run: a source that adds nothing should be dropped, and now it says so.
 
-The real work is sanitising. A MAP gives `_SmackOpen@12` and
+The real work is sanitizing. A MAP gives `_SmackOpen@12` and
 `??0CColour@@QAE@HHH@Z`; none of it is a C identifier. Overloads must stay
 apart, so the signature is kept -- `f_QAE_XZ` and `f_QAE_HH_Z` are ugly and
-correct. But `@` and `_` both sanitise to `_`, so symbols differing only in
+correct. But `@` and `_` both sanitize to `_`, so symbols differing only in
 separator collide, and on Trespasser **4,217 of 53,242 names (8%)** needed
 their address appended to stay unique. Letting one silently win produces C that
 does not compile, or compiles and calls the wrong function.
 
-### 11. Tests
+### 11. Tests · **done, differently**
 
-`xboxrecomp/tools/disasm/` ships six test files -- `test_cc_boundary`,
-`test_decode_at`, `test_function_end`, `test_gap_prologue`, `test_imm_refs`,
-`test_vcall_thunk`. `pcrecomp/tools/disasm/` ships none; the only executable
-checks in this repo are two `--selftest` flags and three C self-tests under
-`runtime/`.
-
-Port the tests *with* each item above rather than as a batch. A ported heuristic
-without its test is a heuristic nobody can safely change later.
+`xboxrecomp/tools/disasm/` ships six test files, and at the time
+`pcrecomp/tools/disasm/` shipped none. The rule was to bring a test with each
+item rather than port them as a batch: a heuristic without its test is one nobody
+can safely change later. The ports came with a `--selftest` or a check against
+Trespasser's map, and there are now `test_*.py` files beside the tools in
+`tools/disasm/`, `lift/`, `ne/`, `le/`, `drm/` and `assets/`.
 
 ---
 
@@ -902,65 +863,12 @@ without its test is a heuristic nobody can safely change later.
 
 - `xbe_parser`, `xiso`, `xmv`, `kernel_audit` (~2,800 lines) -- genuinely
   Xbox-specific. They stay where they are.
-- `fusion` and `ghidra_naming` -- assessed later; `fusion` is tied to a corpus
-  we do not have.
-- pcrecomp's `ne/` (1,756 lines) -- 16-bit New Executable support. Irrelevant to
-  Xbox, stays put.
+- `fusion` and `ghidra_naming` -- `fusion` is tied to a corpus we do not have;
+  `ghidra_naming` was never assessed.
+- pcrecomp's `ne/` -- 16-bit New Executable support. Irrelevant to Xbox, stays
+  put.
 
-**Flowing the other way (pcrecomp -> xboxrecomp):** `pe/` (1,605) if xboxrecomp
-ever wants to look at a title's PC port alongside the XBE; `ida/` (436), since
-xboxrecomp has a Ghidra path and no IDA one; `drm/` (320) and `assets/` (924),
-which solve PC-era problems Xbox does not have. The Quake-family classification
-experience in `classify/` (1,600) overlaps `func_id`, and the better parts of
-each should merge rather than one winning.
-
----
-
-## Status
-
-- [x] `disasm32.find_branch_targets` -- E9 tail-call seeding, ported from the
-      behaviour in `xboxrecomp/tools/disasm/xrefs.py`. Measured on an 8.8 MB
-      binary with a linker map: recovers 6,550 of 7,331 missed functions.
-- [x] 0. `entry_kind` -- function start vs. alias entry, with the scorer
-      taught to stop counting a design decision as a defect. 87% of the
-      measured "false positives" were this.
-- [x] 1. `probes_as_*` candidate validation -- `probes_as_function_body`,
-      gating the data-pointer scan, with a self-test.
-- [x] Range scoring in `score_recovery.py` -- function ends, not just starts,
-      which items 2 and 3 needed and nothing had. Baseline: 95.56% exact.
-- [~] 2. `resync_jump_tables` -- **not applicable.** pcrecomp's recursive
-      descent never decodes through a table. Measured: nothing branches into
-      any of 150 sampled short-end gaps; they are switch data.
-- [~] 3. Function-end bounding -- **real defect (95 functions), every fix
-      measured worse than leaving it.** Reverted. Needs a call-graph answer,
-      not a distance or gap one.
-- [x] 4. `seed_from_log` -- ported, plus the `--seed-functions` end that was
-      missing. Found that the PE entry point was never seeded: on charmap.exe
-      it was absent from the catalog entirely.
-- [x] 5. `rtti` -- ported to `tools/cpp/rtti.py`. 100% of recovered method
-      addresses are exact linker-map function starts, 99.4% of class
-      attributions agree with the map. Worth names, not new functions.
-- [x] 6. `func_id/vtable_scanner` -- ported to `tools/cpp/vtable_scan.py`.
-      100% recall against RTTI's own vtables, 98.0% of slots are real map
-      functions. Section filtering, not the run heuristic, was what mattered.
-- [x] 7. `symbols/map_names` -- ported to `tools/pe/map_names.py`. 100%
-      agreement with an independent parser on 34,159 addresses and names;
-      `port` round-trips at 431/431. Borland/16-bit maps are not covered.
-- [x] 8. `debug_symbols` -- ported to `tools/pe/debug_symbols.py`. 4,488 of
-      46,853 Trespasser functions attributed to a source file at ~97% accuracy
-      against the MAP. Direct and interpolated attribution are equally
-      accurate, which contradicted the expectation.
-- [x] 9. `conformance` -- assessed, and absorbed into `lift/difftest.py`
-      rather than ported. x87 stack depth is now compared (it never was), the
-      control word is pinned to PC=53, and 16 x87 cases exist to exercise both.
-      SSE cases and the Xbox corpus runner were left behind.
-- [~] 10. `abi_analysis` -- **declined.** No consumer, and pcrecomp already
-      has exact answers where ABI matters (SDK import libs, runtime esp delta).
-- [~] 10. `split` -- **declined.** It is the oracle for a matching decomp, and
-      this repo does not do matching decomps.
-- [x] 10b. `merge_names.py` -- the gap items 5/7/8 actually left: three symbol
-      sources, three shapes, nothing combining or sanitising them.
-- [ ] 11. Disassembler tests, ported alongside each item
-
-**Still not a shared repo.** A `pcrecomp-core` extraction is a conversation for
-after items 1-6 have landed and held, not before.
+**The other way (pcrecomp -> xboxrecomp):** `pe/`, if xboxrecomp ever wants to
+look at a title's PC port alongside the XBE; `ida/`, since xboxrecomp has a
+Ghidra path and no IDA one. `drm/` and `assets/` solve problems of the PC, which
+the Xbox does not have.
