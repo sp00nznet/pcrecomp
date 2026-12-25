@@ -1,5 +1,5 @@
 /*
- * reg32_selftest.c - the private registry's REG_SZ lengths, with no game.
+ * reg32_selftest.c - the private registry's REG_SZ lengths and value list, with no game.
  *
  *   clang-cl reg32_selftest.c advapi32.lib && reg32_selftest
  *
@@ -50,6 +50,18 @@ int main(void) {
     memcpy(p + 4092, "abcd", 4);
     CHECK(stored(REG_SZ, p + 4092, 4, "abcd", 4));
     CHECK(stored(REG_SZ, p + 4092, 3, "abc", 3));
+
+    /* A game that finds its values by listing them (Overboard!). */
+    char name[8], data[8];
+    DWORD nn = sizeof name, nd = sizeof data, t = 0;
+    CHECK(stored(REG_SZ, "x", 2, "x", 2));
+    CHECK(reg_SetValueExA(key, "Path", 0, REG_SZ, (const BYTE*)"C:\\", 4) == 0);
+    CHECK(reg_EnumValueA(key, 1, name, &nn, NULL, &t, (LPBYTE)data, &nd) == 0);
+    CHECK(!strcmp(name, "Path") && nn == 4 && t == REG_SZ && nd == 4 && !strcmp(data, "C:\\"));
+    nn = 4, nd = sizeof data;
+    CHECK(reg_EnumValueA(key, 1, name, &nn, NULL, &t, (LPBYTE)data, &nd) == ERROR_MORE_DATA);
+    nn = sizeof name;
+    CHECK(reg_EnumValueA(key, 2, name, &nn, NULL, &t, (LPBYTE)data, &nd) == ERROR_NO_MORE_ITEMS);
 
     remove(file);
     printf("reg32 selftest: %s\n", fails ? "FAILED" : "ok");

@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### native32: the private registry lists its values
+- `RegEnumValueA` on a key of `native32_registry`: a game that finds its settings by listing them
+  (Overboard!, Psygnosis) was told there were none. `reg32_selftest.c`.
+
 ### templates: a new project keeps its lifted C out of git
 - `.gitignore.template` names `src/recomp/gen/`, where the CMake template and the docs lift to.
 - `CMakeLists.txt.template`: the `codegen` target works, and the first configure no longer needs the lifted C it makes.
