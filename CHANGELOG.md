@@ -5,6 +5,12 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### gpu3d: DirectX 3 games (d3d6)
+- `d3d6` answers `IDirect3D`, a device asked of the back buffer, execute buffers and `IDirect3DTexture`s by handle, for
+  a DirectX 3 game on the real DirectDraw (Overboard!, 1997). Its textures are made in system memory, and a full-screen
+  primary with no back buffer, a film player's, is shown at each `Unlock`, in the mode it set. New `d3d6_selftest.c`:
+  all of it with no game. docs/GPU3D.md.
+
 ### present: RCTRL in controller.ini
 - The pad can press the right Ctrl key, which some games tell from the left (Overboard!'s boost). A window message has
   `VK_CONTROL` with the extended bit, as Windows sends it.
