@@ -985,6 +985,11 @@ void dos32_idle(double seconds) {
     }
 }
 
+/* Until the BIOS has a key. Time passes meanwhile, on the virtual clock too. */
+static void wait_key(void) {
+    while (kb_r == kb_w) if (dos32_virtual_clock) dos32_advance(0.001); else { dos32_poll(); Sleep(1); }
+}
+
 /* The default for every vector the program did not hook, and what a hooked
  * handler chains to. Both chain styles land here: `jmp far` (nothing to pop:
  * the host restores esp after the handler) and `pushfd; call far` (the flags
@@ -1102,7 +1107,7 @@ static void int21(regs_t* r) {
     case 0x02: putchar(DL(r)); break;
     case 0x06: if (DL(r) != 0xFF) putchar(DL(r)); else { r->flags |= ZF; SET8L(r->eax, 0); } break;
     case 0x07: case 0x08: {
-        while (kb_r == kb_w) { dos32_poll(); Sleep(1); }
+        wait_key();
         SET8L(r->eax, kbbuf[kb_r] & 0xFF); kb_r = (kb_r + 1) & 63;
         break; }
     case 0x09: { uint32_t p = dsdx(r); while (R8(p) != '$') putchar(R8(p++)); break; }
@@ -1352,7 +1357,7 @@ static void int10(regs_t* r) {
 static void int16(regs_t* r) {
     switch (AH(r)) {
     case 0x00: case 0x10:
-        while (kb_r == kb_w) { dos32_poll(); Sleep(1); }
+        wait_key();
         SET16(r->eax, kbbuf[kb_r]); kb_r = (kb_r + 1) & 63;
         LOG("dos32: int 16h key %04X\n", AX(r)); break;
     case 0x01: case 0x11:
