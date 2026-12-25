@@ -96,6 +96,15 @@ int main(void) {
     ch[1].addr = 0x1000; dsp.wide = 1;
     CHECK(sample() == 0x1234 && ch[1].addr == 0x1002);
 
+    /* ADPCM on the 16 uses the 8-bit interrupt, even after a 16-bit transfer. */
+    mem[0x1000] = 128; mem[0x1001] = 0x12;
+    ch[1].addr = 0x1000;
+    CMD(0x41, 0x56, 0x22, 0x75, 1, 0);
+    render(out, 1, NULL); CHECK(out[0] == 256 && mixer(0x82) == 0);
+    render(out, 1, NULL); CHECK(out[0] == 768 && mixer(0x82) == 1);
+    i(0x22F); CHECK(mixer(0x82) == 1);
+    i(0x22E); CHECK(mixer(0x82) == 0);
+
     /* The Pro: 3.02, no 16-bit commands, silent until D1, stereo by the mixer, two bytes of rate a frame. */
     memset(&dsp, 0, sizeof dsp);
     dos32_on_poll = NULL; irqs = 0;

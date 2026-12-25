@@ -187,13 +187,17 @@ Two ways, by what the program does:
   Sierra's SCI drivers, `ADL.DRV` and `DACBLAST.DRV`; Miles' AIL/32 drivers, see "Code loaded
   at run time"): `sb.c` puts a Sound Blaster Pro or 16 on
   the bus. Its DSP plays 8-bit DMA (single-cycle, auto-init, high-speed and the SB16's 8-bit
-  commands) through the 8237's channels 0-3, on the 16 also 16-bit DMA through 5-7, and raises the card's IRQ; its FM chip, an OPL3
+  commands) through the 8237's channels 0-3 and, on the 16, 16-bit DMA through 5-7.
+  It also decodes Creative 4-bit ADPCM. Command 75h starts with a reference byte,
+  and 74h continues the previous predictor and scale. Each compressed byte plays
+  high nibble first. The IRQ follows the last low nibble. Its FM chip, an OPL3
   on ymfm (OPL2 programs see an OPL2's registers), answers at 388h-38Bh, base+0..3 and
   base+8..9. A host links `sb.c`, `opl3.cpp` and ymfm, opens the mixer and calls
   `sb_init(port, irq, dma)` with what the program expects (its setup file, or a driver's
   defaults), or `sb16_init(port, irq, dma, dma16)` for a Sound Blaster 16 (DSP 4.05; `H5 T6` in
-  `BLASTER`). `sb_selftest.c` checks both. The card plays as the mixer pulls it: a block ends, and its interrupt is raised,
-  when the mixer has taken its last byte; FM writes are stamped and played at their place in
+  `BLASTER`). `sb_selftest.c` checks both.
+  Short auto-init blocks follow the guest clock. For other blocks the interrupt
+  follows the last sample pulled by the mixer. FM writes are stamped and played at their place in
   the mix, a block late. `SB_LOG=1` traces the DSP's commands, the interrupts and the FM
   writes a second (`2`: every FM write).
 
