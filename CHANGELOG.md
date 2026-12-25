@@ -5,6 +5,11 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### templates: a new project keeps its lifted C out of git
+- `.gitignore.template` names `src/recomp/gen/`, where the CMake template and the docs lift to.
+- `CMakeLists.txt.template`: the `codegen` target works, and the first configure no longer needs the lifted C it makes.
+- `lift/generate.py` finds its functions from the command line again (`struct` was never imported).
+
 ### docs: a shorter README, every port on one page, and the community up front
 - The README is about a third of its length: a few of our ports, the ports other people have built, a quick start,
   and where everything else is.

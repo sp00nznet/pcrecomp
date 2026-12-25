@@ -641,7 +641,7 @@ pip install capstone pefile lief unicorn cryptography
 
 1. Copy `templates/CMakeLists.txt.template` and `templates/.gitignore.template`,
    and check that the `.gitignore` names the folder your lift writes to
-   (`src/recomp/gen/` if you follow this page)
+   (it has `src/recomp/gen/`, the one this page uses)
 2. Run `pe_analyze.py` on your target binary
 3. Pick your pipeline:
    - **32-bit PE**: `python -m tools game.exe --all` (`disasm32` -> `lift32`,

@@ -45,8 +45,8 @@ it publishes the game's code in another form, just less legibly.
 So nobody gets a port ready to run from git: they get the tools, the runtime and
 the setup, and their own copy makes the rest. Put the folder your lift writes to
 in `.gitignore` on day one. The template here (`templates/.gitignore.template`)
-names `src/game/recomp/gen/`; if you lift into `src/recomp/gen/`, as
-[TOOLS.md](TOOLS.md) does, or anywhere else, add that line yourself.
+names `src/recomp/gen/`, where [TOOLS.md](TOOLS.md) lifts to; if you lift anywhere
+else, add that line yourself.
 
 **Either of the above, in history.** Deleting a file from HEAD does not
 un-publish it. A public repo exposes its whole history and `git log -p` is one

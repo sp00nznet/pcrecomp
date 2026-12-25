@@ -8,6 +8,7 @@ sweep through the entire code section and splits by known function boundaries.
 import sys
 import os
 import re
+import struct
 import time
 import json
 

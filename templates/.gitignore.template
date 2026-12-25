@@ -1,4 +1,5 @@
-# Generated recompiled code
+# Generated recompiled code: never in git (docs/PUBLISHING.md)
+src/recomp/gen/
 src/game/recomp/gen/
 
 # Build artifacts
