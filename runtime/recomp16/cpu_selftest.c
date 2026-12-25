@@ -25,6 +25,38 @@
 
 static int failures;
 
+#ifdef RECOMP_MEM_HOOK
+static uint32_t next_address;
+static const uint32_t *sequence, *sequence_end;
+
+static void check_order(uint32_t addr)
+{
+    if ((sequence && sequence == sequence_end) || addr != (sequence ? *sequence++ : next_address++)) {
+        printf("FAIL memory hook order at %X\n", addr);
+        failures++;
+    }
+}
+
+int recomp_mem_read8(CPU *cpu, uint32_t addr, uint8_t *out)
+{
+    (void)cpu;
+    (void)out;
+    check_order(addr);
+    return 0;
+}
+
+int recomp_mem_write8(CPU *cpu, uint32_t addr, uint8_t value)
+{
+    (void)cpu;
+    (void)value;
+    check_order(addr);
+    return 0;
+}
+#define EXPECT_ADDRESS(a) (next_address = (a))
+#else
+#define EXPECT_ADDRESS(a) ((void)0)
+#endif
+
 static void report(const char *what, const char *field, unsigned got, unsigned want)
 {
     if (got == want) return;
@@ -221,8 +253,59 @@ int main(void)
     bcd_aam(&cpu, 0);
     report("aam 0", "ax", cpu.ax, 0x1234);
 
+    /* A single operand can span FFFFh in the flat DOS memory model.
+     * Separate accesses, including stack pointer updates, still wrap. */
+    static uint8_t ram[MEM_SIZE];
+    cpu.mem = ram;
+    cpu.ss = 0x1000;
+    cpu.sp = 2;
+    ram[0x10000] = 0x55;
+    EXPECT_ADDRESS(0x1ffff);
+    mem_write16(&cpu, cpu.ss, 0xffff, 0xabcd);
+    report("word at ffff", "high byte", ram[0x20000], 0xab);
+    EXPECT_ADDRESS(0x1ffff);
+    report("word at ffff", "value", mem_read16(&cpu, cpu.ss, 0xffff), 0xabcd);
+    EXPECT_ADDRESS(0x1fffe);
+    push32(&cpu, 0x76543210);
+    report("push32", "sp", cpu.sp, 0xfffe);
+    report("push32", "high byte", ram[0x20001], 0x76);
+    report("push32", "segment start", ram[0x10000], 0x55);
+    EXPECT_ADDRESS(0x1fffe);
+    report("pop32", "value", pop32(&cpu), 0x76543210);
+    report("pop32", "sp", cpu.sp, 2);
+
+    /* Interrupt entry saves the old flags even if bit 1 was absent.
+     * Use a distinct resume IP and let the stack wrap between pushes. */
+    cpu.flags = FLAG_CF | FLAG_TF | FLAG_IF | FLAG_DF;
+    cpu.cs = 0x4321;
+    cpu.ip = 0x4320;
+    EXPECT_ADDRESS(0x3fc);
+    mem_write32(&cpu, 0, 0x3fc, 0xabcd1234);
+#ifdef RECOMP_MEM_HOOK
+    static const uint32_t accesses[] = {
+        0x10000, 0x10001, 0x1fffe, 0x1ffff, 0x1fffc, 0x1fffd, 0x3fc, 0x3fd, 0x3fe, 0x3ff
+    };
+    sequence = accesses;
+    sequence_end = accesses + sizeof accesses / sizeof accesses[0];
+#endif
+    cpu_interrupt16(&cpu, 0xff, 0x8765);
+#ifdef RECOMP_MEM_HOOK
+    if (sequence != sequence_end) failures++;
+    sequence = NULL;
+#endif
+    report("int", "sp", cpu.sp, 0xfffc);
+    report("int", "cs", cpu.cs, 0xabcd);
+    report("int", "ip", cpu.ip, 0x1234);
+    report("int", "flags", cpu.flags, FLAG_CF | FLAG_DF);
+    EXPECT_ADDRESS(0x1fffc);
+    report("int", "saved ip", pop16(&cpu), 0x8765);
+    report("int", "saved cs", pop16(&cpu), 0x4321);
+    EXPECT_ADDRESS(0x10000);
+    report("int", "saved flags", pop16(&cpu), 0x0703);
+    report("int", "restored sp", cpu.sp, 2);
+
     printf("%s: %u checks, %d failures\n", failures ? "FAILED" : "ok",
-           (unsigned)(sizeof BCD / sizeof BCD[0] * 2 + sizeof ALU / sizeof ALU[0] * 2 + 1),
+           (unsigned)(sizeof BCD / sizeof BCD[0] * 2 + sizeof ALU / sizeof ALU[0] * 2 + 16),
            failures);
     return failures != 0;
 }
