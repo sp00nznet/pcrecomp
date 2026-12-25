@@ -69,10 +69,10 @@ int main(int argc, char** argv) {
 | Alt+F4 | close |
 
 They act on the first press, not on auto-repeat, and their releases are not passed on. A title can
-leave F9, F10, F11 or F12 to its game (`game_keys`: Warcraft's F9; G-Nome's F9 and F10, which are two
-of its in-combat F1-F10 orders). With F10 the game's, Ctrl+Shift+F10 and a right-click on the bars open
+leave F9, F10, F11 or F12 to its game (`game_keys`: G-Nome's F9 and F10, which are two of its in-combat
+F1-F10 orders). With F10 the game's, Ctrl+Shift+F10 and a right-click on the bars open
 the settings menu. A game whose own menu key is F10
-(Warcraft II) names it in `menu_key`, and the settings menu offers it first. A title whose game has
+names it in `menu_key`, and the settings menu offers it first. A title whose game has
 no use for the right button (GTA) sets `menu_anywhere`, so a right-click anywhere opens the menu.
 
 ## Settings
@@ -159,17 +159,18 @@ ignored, or they took the pad's pointer back to where the mouse was.
 A game with joystick code of its own gets the stick itself: `present_pad_joystick` is handed the
 sticks and triggers as they are and the inputs `controller.ini` gives `JOY1` to `JOY16`, and the
 title passes them to `native32_input_joy`, a DirectInput joystick of the host's
-(`native32_input_joystick`; Episode I Racer steers with it). `present_pad_sendinput = 1` sends the
+(`native32_input_joystick`). `present_pad_sendinput = 1` sends the
 mapper's keys with SendInput, for a game that reads the keyboard through DirectInput and never sees
 a posted one. `present_pad_ms` is how often the pad is read (8 ms, 1 to
-100): Full Tilt! reads it every 2. Windows' timer must be raised for less than 16 (`timeBeginPeriod(1)`).
+100): a pinball game reads it every 2,
+so a trigger reaches the flipper sooner. Windows' timer must be raised for less than 16 (`timeBeginPeriod(1)`).
 
 Opening the settings menu lets go every key and mouse button the game holds, as losing the focus does:
 the menu takes their releases.
 
 For several players, `present_pad_read_n` reads pad 0 to 3, numbered as they connect, and
 `present_pad_joysticks` hands the title every pad with the `JOYn` buttons it presses by the same
-`controller.ini` (Micro Machines 2: a pad for each of its four players). The keys in the file are
+`controller.ini` (a pad for each player of a four-player game). The keys in the file are
 the first pad's alone. While the settings menu is open all four read as let go, so no car keeps
 accelerating behind it.
 
@@ -190,7 +191,7 @@ cc -I. present_selftest.c present.c present_sdl.c $(sdl2-config --cflags --libs)
 
 The self-test checks where the picture goes, the pixel formats, the ini, the command line, the
 title bar, held keys let go, mute, `controller.ini`, the mouse and the pad in `present_show`'s window, `present_attach`'s window, and `present_test`'s
-five BMPs of a made-up picture: 38 checks on Windows (Direct3D and WARP), 24 with SDL's software
+five BMPs of a made-up picture: 43 checks on Windows (Direct3D and WARP), 26 with SDL's software
 renderer (the pad mapper and `present_attach` are Windows only).
 
 ## Where it came from, and the fixes it collects
@@ -204,7 +205,7 @@ copies were read for fixes that one had and the rest lacked:
 | Per-monitor DPI aware: system-aware, Windows stretched the finished picture on a monitor of another scale, and sharp-bilinear came out blurred | Red Alert 2, GTA |
 | The window's saved place is used only while it is on a screen (`MonitorFromRect`); a place saved on an unplugged monitor opened the window off-screen | Red Alert 2, Tiberian Sun, Fallout Tactics, Rebellion, Civ III |
 | The cursor clip is put back when Windows drops it | Red Alert 2 |
-| Alt+F4 closes the window; Theme Park gave it to the game | Civ III, Warcraft |
+| Alt+F4 closes the window; Theme Park gave it to the game | Civ III |
 | No frame buffers in the image: two 33 MB statics pushed a 32-bit exe over ntdll's base (RA2 #30); Theme Park's 8 MB frame is on the heap now | Red Alert 2, Civ III |
 | The program's own icon, when it has one | Red Alert 2 family |
 | Integer scaling of a picture larger than the window shrinks it instead of cutting it off | GTA |
@@ -219,13 +220,13 @@ copies were read for fixes that one had and the rest lacked:
 | Two pad inputs on one key: down with the first, up with the last | GTA |
 | `present_test` draws offscreen, so it runs where no window can be made | Epic Pinball |
 | SDL's CRT overlay is made again when the picture moves sideways (the grille follows the window's columns) | Epic Pinball |
-| The absolute mouse: held to the picture, a press on the bars not the game's, the mouse kept while a button is down, Windows' pointer over the bars only | Warcraft |
-| Every held key and button let go when the window loses the keyboard | Warcraft |
-| The game's own menu key in the settings menu; F9-F12 left to a game that uses them; mute through the title; the title and ini name as parameters | Warcraft |
+| The absolute mouse: held to the picture, a press on the bars not the game's, the mouse kept while a button is down, Windows' pointer over the bars only | a strategy game's copy |
+| Every held key and button let go when the window loses the keyboard | the same |
+| The game's own menu key in the settings menu; F9-F12 left to a game that uses them; mute through the title; the title and ini name as parameters | the same |
 | `present_test` counts a BMP it could not write as a failure | (here) |
 
 Left in their games, as features rather than fixes: Red Alert 2's blurred bars, UI scale and
-modern controls; SimCity 2000's line (Hover!, Motor Town Madness, POD, Streets of SimCity,
+modern controls; SimCity 2000's line (Hover!, Monster Truck Madness 2, POD, Streets of SimCity,
 Virtual Springfield) with Scale2x, glow, dithering, CRT curvature and a menu bar; Gunman's texture
 filter; the Red Alert 2 family's forwarding of input to invisible game windows, which is a
 presenter model of its own.

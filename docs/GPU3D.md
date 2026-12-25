@@ -12,6 +12,10 @@ each frame in the rasterizer.
 Direct3D shim is (execute buffers or `DrawPrimitive`, on whichever DirectDraw shim it has), it hands
 gpu3d the vertices with a state block in Direct3D's own values, and gpu3d does the rest.
 
+If your game is on `native32` and uses Direct3D 5 or 6 through Windows' own DirectDraw, you may not
+need to write a shim at all: go to [d3d6](#direct3d-6-over-the-real-directdraw-d3d6). `gpu3d` is Windows
+only. Off Windows, `win32hle` has [its own Direct3D](../runtime/win32hle/README.md).
+
 | File | What |
 |---|---|
 | `gpu3d.h` | the interface |
@@ -25,7 +29,7 @@ gpu3d the vertices with a state block in Direct3D's own values, and gpu3d does t
 The part every title of this era shares is the rasterizing: screen-space triangles and the
 fixed-function pipeline. X-Wing's `gpu.c` (xwing-recomp) is that part for execute buffers, and it has
 been copied into TIE Fighter, X-Wing vs. TIE Fighter and X-Wing Alliance, where a fix made in one
-(XWA's texture cache) never reached the others. gpu3d is that renderer once, generalised, so a title
+(XWA's texture cache) never reached the others. gpu3d is that renderer once, generalized, so a title
 keeps only its shim.
 
 The COM side stays with the title. A Direct3D shim is built on the title's DirectDraw shim (softdd
@@ -65,13 +69,13 @@ vertices with x below 0 and above 640, and not cull what lies wholly outside its
 The game's 2D layers stay 4:3.
 
 **The depth buffer, read back.** Some engines lock their depth buffer to see whether the sun is behind
-something (Episode I Racer's suns and lens flares). `gpu3d_depth(w, h)` gives the 3D's depth in the
+something (a racing game does, for its suns and lens flares). `gpu3d_depth(w, h)` gives the 3D's depth in the
 game's coordinates, a frame or two old so nothing waits for the card; `d3d6.c` fills a locked depth
 buffer of the render target's size with it. It costs nothing for a game that never locks one. What the
 game asks about left and right of its own view (Hor+) is not in it.
 
 **The fixed-function state** (`gpu3d_state`, Direct3D's values): `D3DTBLEND_` DECAL, MODULATE,
-DECALALPHA, MODULATEALPHA, COPY and ADD; the color key (a keyed texture without alpha keeps the key
+DECALALPHA, MODULATEALPHA, COPY and ADD, and MODULATE's 2X and 4X (`gain`); the color key (a keyed texture without alpha keeps the key
 in its alpha, its keyed texels take their neighbors' color so bilinear filtering draws no fringe);
 specular; vertex fog (the specular's alpha); the alpha test; alpha blending (`D3DBLEND_` ZERO to
 SRCALPHASAT are Direct3D 11's own numbers, BOTHSRCALPHA and BOTHINVSRCALPHA set both ends); the depth
@@ -129,7 +133,7 @@ clang-cl /I. gpu3d_selftest.c gpu3d.c d3d11.lib dxgi.lib dxguid.lib user32.lib
 gpu3d_selftest [out.bmp]          (GPU3D_DRIVER=warp: on WARP)
 ```
 
-38 checks, offscreen at 960x480: a solid triangle, a 2x2 texture's four texels through the game's
+40 checks, offscreen at 960x480: a solid triangle, a 2x2 texture's four texels through the game's
 nearest filter, the color key (its hole shows what is under), half-white alpha blending over black,
 vertex fog, flat shading, Gouraud, the 2D over the 3D and its holes, the 2D moving, staying and
 going from frame to frame (only its changed rows go up), the bars outside the picture,
