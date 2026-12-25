@@ -159,7 +159,7 @@ the function it found first, which ends a chain that would call itself.
 |---|---|
 | `IDirectDraw`, `IDirectDraw2`, `IDirectDraw4` QueryInterface | `IDirect3D3` is d3d6's, and `IDirect3D2` (DirectX 5) and `IDirect3D` (DirectX 3) |
 | `IDirectDraw2`, `IDirectDraw4` CreateSurface | a surface made without a pixel format, the primary aside, is 5-6-5 (`force16`): windowed, it would take the desktop's 32 bits, which the games of the day could not draw; the primary is noted |
-| `IDirectDraw`, `IDirectDraw2` EnumDisplayModes | each mode also as 16-bit, and `mode_w` x `mode_h`: a game that takes a windowed size only from the list (LithTech) can draw at any |
+| `IDirectDraw`, `IDirectDraw2`, `IDirectDraw4` EnumDisplayModes | each mode also as 16-bit, and `mode_w` x `mode_h`: a game that takes a windowed size only from the list (LithTech) can draw at any |
 | `IDirectDrawSurface4` QueryInterface | which surface an `IDirect3DTexture2` is; for a DirectX 5 game, the `IDirectDrawSurface` to `3` it keeps |
 | `IDirect3DTexture2` GetHandle, Load | for a DirectX 5 game: a handle d3d6's device knows; a new version of the texture |
 | `IDirectDrawSurface4` Blt, BltFast, GetDC, Lock | 2D into the back buffer; a new version of a texture; a blit of the back buffer to the primary is the present |
