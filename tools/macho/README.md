@@ -2,7 +2,8 @@
 
 Front end for NeXTSTEP 3.x applications. Their executables are fat Mach-O
 (m68k + i486, sometimes hppa/sparc); we lift the **i386 slice** with the same
-lift32 as PE targets. What differs is everything around the code:
+lift32 as PE targets, and it runs on `runtime/nextstep/`. NeXTDoom
+([nextdoom](https://github.com/sp00nznet/nextdoom)) is the worked example. What differs is everything around the code:
 a UFS disk instead of an ISO, Mach-O instead of PE, and imports that are
 *direct* calls into fixed-address shared libraries instead of an IAT.
 
@@ -19,6 +20,8 @@ fat Mach-O
    v
 generate.linear_disassemble_function per function -> lift32 (iat_map = import_map)
 ```
+
+From this folder, with your own disk image:
 
 ```bash
 MSYS_NO_PATHCONV=1 python ufs.py hd.img get /LocalApps/Doom.app Doom.app

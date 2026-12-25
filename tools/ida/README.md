@@ -3,7 +3,8 @@
 Scripts that run inside IDA Pro to export ground-truth analysis the toolkit's
 own disassemblers can consume. The toolkit leans on Ghidra for batch
 decompilation (see `../ghidra/`); these cover the case where you have IDA and
-want its (often superior) code/data classification driving the lifters.
+want its (often superior) code/data classification driving the lifters. None of
+the lift paths needs IDA; it is most useful as a second opinion to score against.
 
 They use the **idalib / idapro** headless interface, so they run from a normal
 Python interpreter that has IDA's bindings on its path -- no GUI required:
@@ -11,6 +12,8 @@ Python interpreter that has IDA's bindings on its path -- no GUI required:
 ```bash
 py -3 tools/ida/ida_probe_segs.py GAME.EXE          # see the segment layout
 py -3 tools/ida/ida_export.py   GAME.EXE map.json   # export the code map
+py -3 tools/ida/ida_funcs.py    GAME.EXE funcs.json # every function, with its flags
+py -3 tools/ida/ida_xrefs.py    GAME.EXE xrefs.json # who calls whom, and which APIs
 ```
 
 ## ida_probe_segs.py
@@ -47,6 +50,20 @@ Example, wiring it into the NE pipeline:
 py -3 tools/ida/ida_export.py GAME.EXE code_map.json --key ne
 python tools/ne/ne_decode.py GAME.EXE --ida-json code_map.json
 ```
+
+## ida_funcs.py
+
+A function catalog: each function's name, bounds, size, and what IDA says it is
+(a library function recognized by FLIRT, a thunk, one that never returns). The
+library ones are usually what you shim rather than lift. It is also the reference
+for `disasm/score_recovery.py`, since it carries end addresses.
+
+## ida_xrefs.py
+
+For each function: the functions it calls, the imported APIs it reaches, and how
+many x87 instructions it has; then the callers per function, and the callers per
+API. Use it to sort functions into subsystems: the ones that touch the sound API,
+the ones full of floating point, the ones everything calls.
 
 ## Writing your own
 

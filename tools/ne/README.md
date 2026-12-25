@@ -9,11 +9,16 @@ between them: 16-bit, but *segmented and relocatable* with an import/export
 model. The toolkit's PE tools and flat 16-bit DOS decoder don't understand it,
 so this package fills the gap.
 
+**To lift a Win16 program, go to [`ne_link.py`](#a-whole-win16-program-ne_linkpy).**
+It runs everything here. The rest is for looking around in one, or for when
+something goes wrong.
+
 ## The pipeline
 
 ```
 ne_parse   ->  structure: segment table, per-segment relocations,
                entry table, module/resident/non-resident name tables
+ne_codemap ->  which bytes are code: functions and instruction heads
 ne_decode  ->  NE-aware 16-bit disassembly: resolves relocations so far
                calls, imports, and data refs are annotated inline
 ne_xref    ->  segment-level call graph, connected-component clusters,
@@ -75,9 +80,9 @@ python tools/ne/test_ne_codemap.py      # scores every IDA export on this machin
 ```
 
 Against IDA's exports, instruction heads agree to 98.5-100% both ways on
-Bermuda Syndrome, CivNet (three modules), Space Bucks and Jazz Jackrabbit
-(and Catz, Dogz, Oddballz); most of the remainder is IDA splitting `fwait` from
-its x87 op, or IDA decoding a string as code. All four lift and run to the
+Bermuda Syndrome, CivNet (three modules), Space Bucks, Jazz Jackrabbit
+and Catz; most of the remainder is IDA splitting `fwait` from
+its x87 op, or IDA decoding a string as code. The first four lift and run to the
 same point without IDA as with it. `PCRECOMP_NE_SWEEP=1` brings back the old
 linear sweep for comparison.
 
@@ -135,7 +140,7 @@ Companions:
 | `seed_misses.py` | Turns `[dispatch] far MISS seg=N off=X` lines from a run log into `--seeds` entries (module, module-local segment). |
 | `bpguard.py` | Instruments every lifted call site with a callee-saved BP/DS/SP check, for hunting frame corruption. |
 
-Used by catz (2 modules), dogz (4) and oddballz (8).
+Programs of two to eight modules have been lifted this way.
 
 ## The Win16 host runtime
 
@@ -145,6 +150,6 @@ KERNEL/USER/GDI/WinG/MMSYSTEM shims, NE resource serving (string tables,
 bridge and the host `main()`, which runs each DLL's LibMain from
 `RECOMP_MODULES[]` and then the host's startup. A game supplies one
 `RecompGame` (`recomp_game.h`) with the few facts the shims need about it --
-guest install directory, INI fallbacks and defaults, palette resource, licence
+guest install directory, INI fallbacks and defaults, palette resource, license
 key hint, and an optional `GetProcAddress` hook for DLLs it loads but does not
 lift -- and links the host sources with its lifted tree.
