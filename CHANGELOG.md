@@ -5,6 +5,16 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### present: RCTRL in controller.ini
+- The pad can press the right Ctrl key, which some games tell from the left (Overboard!'s boost). A window message has
+  `VK_CONTROL` with the extended bit, as Windows sends it.
+
+### native32: the CD's volume
+- `native32_cdaudio` also answers `auxGetNumDevs`, `auxGetDevCapsA`, `auxSetVolume` and `auxGetVolume` with one
+  auxiliary device, the CD, whose volume scales the music: a game's music slider, and its fades, work again (Windows has
+  listed no such device since Vista). Each play's end logs its peak and volume. `mcicd32`'s self-test.
+
+
 ### native32: the private registry lists its values
 - `RegEnumValueA` on a key of `native32_registry`: a game that finds its settings by listing them
   (Overboard!, Psygnosis) was told there were none. `reg32_selftest.c`.

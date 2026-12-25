@@ -117,7 +117,7 @@ int present_pad_ms = 8;
 /* A key's name in controller.ini: a letter or digit, F1-F12, or one of these. */
 int present_pad_key_vk(const char* v) {
     static const struct { const char* n; int vk; } names[] = {
-        { "NONE", 0 }, { "MOUSE1", VK_LBUTTON }, { "MOUSE2", VK_RBUTTON }, { "MOUSE3", VK_MBUTTON }, { "SPACE", VK_SPACE }, { "CTRL", VK_CONTROL }, { "SHIFT", VK_SHIFT }, { "ALT", VK_MENU },
+        { "NONE", 0 }, { "MOUSE1", VK_LBUTTON }, { "MOUSE2", VK_RBUTTON }, { "MOUSE3", VK_MBUTTON }, { "SPACE", VK_SPACE }, { "CTRL", VK_CONTROL }, { "RCTRL", VK_RCONTROL }, { "SHIFT", VK_SHIFT }, { "ALT", VK_MENU },
         { "TAB", VK_TAB }, { "ENTER", VK_RETURN }, { "ESCAPE", VK_ESCAPE }, { "BACKSPACE", VK_BACK }, { "PAUSE", VK_PAUSE },
         { "UPARROW", VK_UP }, { "DOWNARROW", VK_DOWN }, { "LEFTARROW", VK_LEFT }, { "RIGHTARROW", VK_RIGHT },
         { "INS", VK_INSERT }, { "DEL", VK_DELETE }, { "HOME", VK_HOME }, { "END", VK_END }, { "PGUP", VK_PRIOR },
@@ -216,7 +216,7 @@ static void post(int vk, int down) {
     UINT sc = MapVirtualKeyA((UINT)vk, MAPVK_VK_TO_VSC);
     LPARAM lp = 1 | ((LPARAM)sc << 16) | (down ? 0 : (LPARAM)3 << 30);
     if (vk == VK_UP || vk == VK_DOWN || vk == VK_LEFT || vk == VK_RIGHT || vk == VK_INSERT || vk == VK_DELETE ||
-        vk == VK_HOME || vk == VK_END || vk == VK_PRIOR || vk == VK_NEXT)
+        vk == VK_HOME || vk == VK_END || vk == VK_PRIOR || vk == VK_NEXT || vk == VK_RCONTROL)
         lp |= 1 << 24;              /* extended: a game that reads the scan code needs it */
     if (present_pad_sendinput) {    /* a DirectInput game never sees a posted key */
         INPUT k = { INPUT_KEYBOARD };
@@ -226,6 +226,7 @@ static void post(int vk, int down) {
         SendInput(1, &k, sizeof k);
         return;
     }
+    if (vk == VK_RCONTROL) vk = VK_CONTROL;     /* as Windows posts it: the extended bit tells the side */
     if (present_window()) PostMessageA((HWND)present_window(), down ? WM_KEYDOWN : WM_KEYUP, (WPARAM)vk, lp);
 }
 
