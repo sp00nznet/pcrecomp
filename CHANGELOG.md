@@ -20,6 +20,10 @@ versions follow [SemVer](https://semver.org/).
   stack in either form. The depth stays true when the ring moves back to its middle, so a callback
   that returns a float is still seen to. `native32_selftest.c` passes both ways.
 
+### recomp32: the x87 ring and locals build with cl
+- `RECOMP_X87_LOCAL` used a statement expression and the ring `__builtin_expect`, so
+  only clang took them. A title built with MSVC can have both now.
+
 ### dos32: a repeated FM note sounds again
 - A key-off and key-on that reach the OPL3 between two of its frames, as a driver
   repeating a note writes them, were one held note to the chip and died away; a key-on

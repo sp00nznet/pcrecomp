@@ -164,7 +164,12 @@ extern const uint32_t recomp_dispatch_count;
  * ring's stores, which any guest memory write may alias, were what made the
  * float code slow. */
 #define RECOMP_X87_LOCALS double _xs[8]; int64_t _xsi[8]; int _xk = 0;
+#if defined(_MSC_VER) && !defined(__clang__)   /* cl has no statement expressions */
+static __forceinline void recomp_x87_flush(const double* xs, const int64_t* xsi, int xk);
+#define RECOMP_X87_FLUSH() (recomp_x87_flush(_xs, _xsi, _xk), _xk = 0)
+#else
 #define RECOMP_X87_FLUSH() ({ for (int _xj = 0; _xj < _xk; _xj++) fp_push_ring(_xs[_xj], _xsi[_xj]); _xk = 0; })
+#endif
 #define RECOMP_X87_CLEAR() (_xk = 0)       /* a caught throw: the stack is the ring's */
 #else
 #define RECOMP_X87_LOCALS
@@ -1152,17 +1157,27 @@ extern RECOMP_HOSTDATA double  g_stbuf[X87_RING], *g_stp;
 extern RECOMP_HOSTDATA int64_t g_sti64buf[X87_RING], *g_sti64p;
 void recomp_x87_recentre(void);
 #define g_st_i64 g_sti64p
+#if defined(_MSC_VER) && !defined(__clang__)
+#define RECOMP_X87_RARE(c) (c)
+#else
+#define RECOMP_X87_RARE(c) __builtin_expect((c), 0)
+#endif
 static inline void fp_push_ring(double val, int64_t shadow) {
-    if (__builtin_expect(g_stp == g_stbuf, 0)) recomp_x87_recentre();
+    if (RECOMP_X87_RARE(g_stp == g_stbuf)) recomp_x87_recentre();
     --g_stp, --g_sti64p;
     g_stp[0] = val, g_sti64p[0] = shadow;
 }
 static inline double fp_pop_ring(void) {
     double v = g_stp[0];
     ++g_stp, ++g_sti64p;
-    if (__builtin_expect(g_stp >= g_stbuf + X87_RING - 8, 0)) recomp_x87_recentre();
+    if (RECOMP_X87_RARE(g_stp >= g_stbuf + X87_RING - 8)) recomp_x87_recentre();
     return v;
 }
+#if defined(_MSC_VER) && !defined(__clang__)
+static __forceinline void recomp_x87_flush(const double* xs, const int64_t* xsi, int xk) {
+    for (int i = 0; i < xk; i++) fp_push_ring(xs[i], xsi[i]);
+}
+#endif
 #else
 RECOMP_SHARED_DATA int64_t g_st_i64[8] = {0};
 #endif
