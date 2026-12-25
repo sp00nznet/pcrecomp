@@ -223,6 +223,9 @@ extern void (*present_pad_joysticks)(int n, const present_pad* p, unsigned butto
 /* 1: the mapper's keys go in by SendInput, for a game that reads the keyboard
  * through DirectInput and would miss a posted one. */
 extern int present_pad_sendinput;
+/* Windows: 0 keeps the pad from pressing this key now, and lets it go if it is down. For a game with
+ * the pad as a second player's joystick: its keys would drive the first player too. */
+extern int (*present_pad_filter)(int vk);
 /* How often the mapper reads the pad, in ms (8). A game where a press must
  * count at once (pinball) sets less, and timeBeginPeriod(1), or Windows makes
  * it 16; the pointer keeps its speed. 1 to 100: anything else is the nearest. */
