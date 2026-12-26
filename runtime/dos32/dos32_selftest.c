@@ -272,7 +272,7 @@ int main(void) {
     dos32_on_retrace = NULL;
 
     /* A wait for a key passes time on the virtual clock, so what comes later can come. */
-    pmvec[9].off = HOSTVEC_VA + 9; kbc_full = 0;
+    pmvec[9].off = DOS32_HOSTVEC_VA + 9; kbc_full = 0;
     kb_r = kb_w; key_due = guest_time + 0.5; dos32_on_poll = a_key;
     q.eax = 0; dos32_real_int(0x16, &q);
     CHECK((q.eax & 0xFFFF) == 0x1C0D && !key_due);
