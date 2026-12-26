@@ -524,6 +524,11 @@ static void present(int flip) {
  * Alert 2) uses the Windows cursor there: its host's hook says when, and the
  * window shows the cursor the game set, built from its resources. */
 int (*hle_screen_cursor_hook)(void);
+/* A cursor from the guest's resources (Red Alert 2's menu arrow, a copy of
+ * Windows 95's) shown as it is, or, for a player who wants the desktop's
+ * own, the host's pointer as for a system cursor. */
+static int g_host_cursor;
+void hle_screen_host_cursor(int on) { g_host_cursor = on; }
 int (*hle_screen_crop_hook)(int, int, int *, int *, int *, int *);
 int (*hle_screen_key_hook)(int sdl_scancode, int down);
 void (*hle_screen_poll_hook)(void);
@@ -550,7 +555,7 @@ static void update_cursor(void) {
     uint32_t handle = g_menu_depth ? 0 : hle_current_cursor();   /* over a menu, the system arrow */
     if (show == was_shown && (!show || handle == was_handle)) return;
     if (show && handle != was_handle) {
-        const hle_cursor_image_t *img = hle_cursor_image(handle);
+        const hle_cursor_image_t *img = g_host_cursor ? NULL : hle_cursor_image(handle);
         SDL_Cursor *c = img ? sdl_cursor_from(img) : NULL;
         SDL_SetCursor(c ? c : SDL_GetDefaultCursor());
         if (made) SDL_FreeCursor(made);

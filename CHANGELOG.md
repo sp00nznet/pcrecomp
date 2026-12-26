@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### win32hle screen: `hle_screen_host_cursor`, the host's pointer for a guest's cursors
+- 1: a cursor from the guest's own resources is shown as the host's pointer, as a system cursor already is: Red Alert
+  2's menu arrow, a copy of Windows 95's, becomes the desktop's arrow. 0 (the default): nothing changes.
+
 ### gpu3d: twice the size, scaled down (`g_gpu3d.ss`)
 - 2: the 3D is drawn twice as large each way and averaged, on top of the samples: cut-out edges, thin lines and
   textures in the distance stop crawling. 0 (the default) or 1: nothing changes. The self-test has its cases.
