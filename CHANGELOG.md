@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### gpu3d: an indexed draw takes only the vertices it uses
+- S.C.A.R.S. names its whole buffer, 1024 or 4096 vertices, at each of a frame's 700 polygons: all were copied and
+  sent, and nothing was batched. Now the range its indices span.
+
 ### gpu3d: FindDevice finds the hardware device
 - Windows' own `FindDevice` finds no hardware (there is no HAL any more). A search by `bHardware` or by the HAL's
   GUID now finds the device `EnumDevices` already lists, with descriptions of the caller's size. S.C.A.R.S. asks

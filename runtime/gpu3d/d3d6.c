@@ -739,6 +739,10 @@ static uint8_t fog_of(const DWORD* rs, float rhw) {
 static gpu3d_vertex g_v[65536];
 static uint16_t g_i[65536 * 3];
 
+static int stride_of(DWORD fvf) {   /* of a pre-transformed vertex */
+    return 16 + (fvf & D3DFVF_DIFFUSE ? 4 : 0) + (fvf & D3DFVF_SPECULAR ? 4 : 0) +
+           8 * (int)((fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT);
+}
 /* The game's vertices as gpu3d's; 0 if their format isn't pre-transformed. */
 static int vertices(dev_t* o, DWORD fvf, const void* v, DWORD n) {
     if ((fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZRHW) { lg("not drawn: untransformed vertices"); return 0; }
@@ -747,7 +751,7 @@ static int vertices(dev_t* o, DWORD fvf, const void* v, DWORD n) {
     if (fvf == D3DFVF_TLVERTEX) memcpy(g_v, v, n * sizeof *g_v);
     else {
         int ntex = (int)((fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT);
-        int stride = 16 + (fvf & D3DFVF_DIFFUSE ? 4 : 0) + (fvf & D3DFVF_SPECULAR ? 4 : 0) + 8 * ntex;
+        int stride = stride_of(fvf);
         for (DWORD k = 0; k < n; k++) {
             const uint8_t* p = (const uint8_t*)v + k * stride;
             gpu3d_vertex* d = &g_v[k];
@@ -822,6 +826,15 @@ static HRESULT draw(dev_t* o, D3DPRIMITIVETYPE t, DWORD fvf, LPVOID v, DWORD nv,
     TRACE("Draw type %d fvf %lX %lu vertices, tex %p, z %lu, blend %lu; v0 %.1f,%.1f z %.4f\n", (int)t, fvf, nv, (void*)o->tex[0],
           o->rs[D3DRENDERSTATE_ZENABLE], o->rs[D3DRENDERSTATE_ALPHABLENDENABLE], ((float*)v)[0], ((float*)v)[1], ((float*)v)[2]);
     int64_t t0 = now_us();
+    static WORD rel[65536];
+    if (idx && ni && ni <= 65536) {   /* only the vertices it uses: a game may name its whole buffer at every polygon */
+        WORD lo = 0xFFFF, hi = 0;
+        for (DWORD k = 0; k < ni; k++) lo = min(lo, idx[k]), hi = max(hi, idx[k]);
+        if (hi < nv && (DWORD)(hi - lo + 1) < nv) {
+            for (DWORD k = 0; k < ni; k++) rel[k] = (WORD)(idx[k] - lo);
+            v = (uint8_t*)v + lo * stride_of(fvf), nv = hi - lo + 1, idx = rel;
+        }
+    }
     int n = vertices(o, fvf, v, nv);
     int all = n;   /* with the corners of lines and points */
     int m = n ? triangles(t, idx, idx ? ni : nv, &all) : 0;
