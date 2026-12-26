@@ -108,6 +108,7 @@ These start, and get as far as it says.
 | [Space Bucks](https://github.com/sp00nznet/spacebucks-recomp) | 1996 | Win16 | A new game runs and the first months play. No sound. | launcher |
 | [Super Solvers: Gizmos & Gadgets! and siblings](https://github.com/sp00nznet/gizmos) | 1996 | Win32s | Gizmos & Gadgets plays its opening up to sign-in; Treasure Mountain! draws. | its repo |
 | [Windows NT 4.0](https://github.com/sp00nznet/winnt4) | 1996 | Operating system | The Explorer desktop, the taskbar and the Start menu, on Windows 11. | launcher |
+| [Overboard!](https://github.com/sp00nznet/overboard-recomp) | 1997 | Win32, DirectX 3 | The menus and the first level play, with music, and an optional wider view. No level finished yet. Tested by script, not yet by hand. | its repo |
 | [Star Wars: Shadows of the Empire](https://github.com/sp00nznet/shadows-recomp) | 1997 | Win32 | The first level, Hoth, plays, with a pad and widescreen up to 4K. | launcher |
 | [Star Wars: X-Wing vs. TIE Fighter and Balance of Power](https://github.com/sp00nznet/xvt-recomp) | 1997 | Win32 | Both fly, alone and between two machines. No release yet. | its repo |
 | [Streets of SimCity](https://github.com/sp00nznet/streetsofsimcity) | 1997 | Win32 | The garage, and driving the first mission's city. | its repo |
