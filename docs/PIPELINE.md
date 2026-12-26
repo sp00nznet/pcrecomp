@@ -1,6 +1,10 @@
 # The Static Recompilation Pipeline
 
-Detailed documentation of each phase, what tools to use, and what to expect.
+How a program gets from an exe to a native port, phase by phase: the goal of
+each one, the tools for it, and what tends to go wrong. It is for someone doing a
+port. For the commands alone see [TOOLS.md](TOOLS.md), which also has
+[every tool in one list](TOOLS.md#every-tool-one-line-each); for why the work is
+split this way, [PHILOSOPHY.md](PHILOSOPHY.md).
 
 ---
 
@@ -14,8 +18,8 @@ Detailed documentation of each phase, what tools to use, and what to expect.
 - `tools/pe/delay_imports.py` -- Delay-loaded import table (the easy-to-miss deps)
 - `tools/pe/analyze_sections.py` -- Per-section entropy + SafeDisc/SecuROM/packer detection
 - `tools/pe/catalog.py` -- Recursively catalog/categorize every PE in an install tree,
-  and identify the ones that are not PE (NE, LE/LX, plain-MZ DOS) rather than
-  reporting them as broken -- each is named and routed to the front end that reads it
+  and name the ones that are not PE (NE, LE/LX, plain-MZ DOS) rather than
+  reporting them as broken
 
 **What you learn**:
 
@@ -31,7 +35,7 @@ Detailed documentation of each phase, what tools to use, and what to expect.
 
 **Output**: `pe_analysis.json` -- machine-readable binary metadata used by all downstream tools.
 
-**Time**: 10 minutes per binary. Do this first, always.
+Ten minutes a binary. Do this first, always.
 
 ---
 
@@ -46,7 +50,7 @@ Detailed documentation of each phase, what tools to use, and what to expect.
 Uses Capstone disassembly engine with recursive descent:
 1. Seed from the entry point and every direct `rel32` branch target -- both
    `call` (`E8`) **and `jmp` (`E9`)**. The `jmp` half is not optional: an
-   optimising compiler turns `call f; ret` into `jmp f`, and a method that is
+   optimizing compiler turns `call f; ret` into `jmp f`, and a method that is
    only ever tail-called is named by no CALL anywhere in the image. Measured
    against a linker map, seeding `E8` alone missed 7,331 real functions.
 2. Detect function prologues (`push ebp; mov ebp, esp` = `55 8B EC`)
@@ -61,6 +65,24 @@ Uses Capstone disassembly engine with recursive descent:
 
 **Then score it.** See Phase 1b -- a catalog nobody scored is a catalog nobody
 knows the shape of.
+
+### 64-bit (PE32+)
+
+**Tool**: `tools/disasm/disasm64.py`
+
+A 64-bit Windows image describes its own code (`.pdata`, the Guard CF table,
+exports, relocations, exception tables), so the starts are read rather than
+guessed, and recursive descent finds the rest. It writes the catalog
+`lift/generate64.py` lifts from. [DISASM64.md](DISASM64.md) has how it works and
+how well it scores.
+
+### 32-bit DOS (LE)
+
+**Tool**: `tools/le/le_parse.py`
+
+DOS/4GW and its kin load an LE image. `le_parse.py` lays it out at a base of your
+choice with every fixup applied and wraps it as a PE, and from there it is the
+32-bit path. [DOS32.md](DOS32.md) has the rest.
 
 ### 16-bit (MZ / DOS)
 
@@ -80,16 +102,19 @@ Two-step process because 16-bit code has complications:
 
 ### 16-bit Windows / OS-2 (NE)
 
-**Tools**: `tools/ne/ne_parse.py` -> `tools/ne/ne_decode.py` -> `tools/ne/ne_xref.py`
+**Tools**: `tools/ne/ne_parse.py`, `ne_codemap.py`, `ne_decode.py`, `ne_xref.py`
 
 The "New Executable" format is segmented and relocatable, unlike flat DOS MZ
 images, so it needs its own front end:
 1. **ne_parse.py** -- segment table, per-segment relocations, entry table, import/name tables.
-2. **ne_decode.py** -- NE-aware 16-bit disassembly; resolves relocations so far calls and imports are annotated inline (builds on `decode16.py` + `disasm/fpu_decode.py`).
-3. **ne_xref.py** -- segment-level call graph, clustering, and per-segment import usage.
+2. **ne_codemap.py** -- which bytes are code: functions and instruction heads, by
+   recursive descent, so data in the middle of code is not decoded. The tools
+   below build this map themselves; an IDA export can stand in for it.
+3. **ne_decode.py** -- NE-aware 16-bit disassembly; resolves relocations so far calls and imports are annotated inline (builds on `decode16.py` + `disasm/fpu_decode.py`).
+4. **ne_xref.py** -- segment-level call graph, clustering, and per-segment import usage.
 
-For data-in-code accuracy, export a code map from IDA (`tools/ida/ida_export.py`)
-and pass it via `ne_decode.py --ida-json`. See `tools/ne/README.md`.
+A program of several modules is lifted by `ne_link.py`, which runs all of this.
+See [tools/ne/README.md](../tools/ne/README.md).
 
 **Output**: Annotated per-segment disassembly + segment call graph.
 
@@ -109,7 +134,8 @@ functions for differential testing.
 **Tool**: `tools/disasm/score_recovery.py`
 
 ```bash
-python tools/disasm/score_recovery.py --reference ida_funcs.json                                       --candidate functions.json
+python tools/disasm/score_recovery.py --reference ida_funcs.json \
+                                      --candidate functions.json
 ```
 
 Recursive descent reports how many functions it found. It cannot report how
@@ -131,8 +157,9 @@ about a minute with `tools/ida/ida_funcs.py`.
 second opinion, and a disagreement means one of the two is wrong -- go look at
 which before quoting the number.
 
-This phase is new, and it exists because it was skipped for years. The first
-time anyone ran it, it found the disassembler missing 7,331 functions.
+This phase was skipped for a long time. The first time anyone ran it, it found
+the disassembler missing 7,331 functions
+([CONSOLIDATION.md](CONSOLIDATION.md#what-the-first-measurement-found)).
 
 ---
 
@@ -156,7 +183,7 @@ time anyone ran it, it found the disassembler missing 7,331 functions.
 ### Typical Results
 
 A snapshot from three projects, to show the *shape* rather than to be current.
-Live counts are in the [README table](../README.md#the-projects-that-built-this).
+Live counts are in each project's own README, linked from [GAMES.md](GAMES.md#ours).
 
 | Project | Total Functions | SDK/Library | Custom | Unknown |
 |---------|----------------|-------------|--------|---------|
@@ -172,21 +199,28 @@ The ratio depends heavily on whether the game uses a public engine/SDK.
 
 **Goal**: Generate compilable C code that is functionally equivalent to the original binary.
 
+| Code | Lifter | Its registers | Driven by |
+|---|---|---|---|
+| 32-bit | `lift32.py` | globals (`runtime/recomp32`) | `python -m tools`, or `drive32.py` from a project's own driver |
+| 32-bit, for hybrid builds | `lift32_cpu.py` | a CPU struct (`runtime/recomp32_cpu`) | the project's driver ([HYBRID.md](HYBRID.md)) |
+| 64-bit | `lift64_cpu.py` | a CPU struct (`runtime/recomp64_cpu`) | `generate64.py` ([what is different](TOOLS.md#what-the-64-bit-path-does-that-the-32-bit-one-never-needed)) |
+| 16-bit DOS | `lift16.py` | a CPU struct (`runtime/recomp16`) | the project's driver |
+| 16-bit Windows | `ne_lift.py`, on `lift16.py` | a CPU struct (`runtime/win16`) | `ne/ne_link.py` |
+
 ### 32-bit Lifter (`tools/lift/lift32.py`)
 
 **Architecture**:
 - Global register model: `g_eax`, `g_ecx`, `g_edx`, `g_ebx`, `g_esi`, `g_edi`, `g_esp`
 - Memory access via VA translation: `MEM32(addr)` = `*(uint32_t*)(addr + g_mem_base)`
 - Pattern-matched condition codes: flag-setter -> flag-consumer = semantic condition
-- FPU stack simulation: `_st[8]` array with `fp_push`/`fp_pop`
+- FPU stack simulation: `_st[8]`, C doubles, with `fp_push`/`fp_pop`
 
-**Instruction Coverage**: All common x86-32 instructions:
-- Arithmetic: mov, add, sub, imul, idiv, xor, or, and, neg, not, shl, shr, sar, rol, ror
-- Control: jmp, jcc (all conditions), call, ret, loop
-- Stack: push, pop, pushad, popad, enter, leave
-- FPU: fld, fst, fadd, fsub, fmul, fdiv, fcom, fsqrt, fsin, fcos, fpatan, fyl2x
-- String: rep movsb/d, rep stosb/d, rep cmpsb/d, rep scasb/d
-- System: cpuid, rdtsc, int3, in, out (stubbed)
+**Instruction coverage**: what compilers and hand-written assembly of the day
+used: the integer set with its flags, x87, MMX, SSE and SSE2 (`lift32_sse.py`),
+string instructions, bit tests, `lock` and the compare-and-exchange family, and
+with `dos=True` the interrupts and port I/O of a DOS program. An instruction the
+lifter does not know becomes a comment in the C and does nothing: `drive32.py`
+counts them when it lifts, so read what it prints.
 
 ### Every vtable slot is a function entry
 
@@ -218,7 +252,7 @@ first chunk.
 1. Load PE analysis
 2. Discover functions via disassembler
 3. Lift each function to C
-4. Split output into chunks (max 1000 functions per file)
+4. Split output into chunks (`--split`, 1000 functions a file by default)
 5. Generate forward declarations header
 6. Generate dispatch table (sorted by address for binary search)
 
@@ -506,7 +540,12 @@ two disagree on by name: the eight GPRs, each of the six arithmetic flags plus
 DF, and every byte of guest memory either machine wrote. Cases the model
 knowingly gets wrong carry a `known=` note explaining why, so a real regression
 still stands out. The 16-bit model's hand-written flag logic has the same check
-as a plain C file: `runtime/recomp16/cpu_selftest.c`.
+as a plain C file: `runtime/recomp16/cpu_selftest.c`. The 64-bit lifter is checked
+against the host's own CPU (`difftest64.py`).
+
+With `--pe` and `--gen`, `difftest.py` does the same for a game's own functions, a
+whole one at a time. [TOOLS.md](TOOLS.md#did-the-lifter-get-the-semantics-right)
+has the commands.
 
 ---
 
@@ -514,25 +553,40 @@ as a plain C file: `runtime/recomp16/cpu_selftest.c`.
 
 **Goal**: Bridge the gap between the original APIs and modern equivalents.
 
-### Win32 -> Modern (`runtime/compat/win32_compat.h`)
+First pick what the lifted program runs on. Most of the shims exist already:
 
-Categories every Win32 API call:
+| Program | Host | What answers its API calls |
+|---|---|---|
+| 32-bit Windows, on Windows | `runtime/native32/` | Windows itself; you write only what has to change |
+| 32-bit Windows, on Linux or macOS | `runtime/win32hle/` | our own Win32 on SDL2 ([README](../runtime/win32hle/README.md)) |
+| 16-bit Windows | `runtime/win16/host/` | Win16 shims over Win32 ([README](../tools/ne/README.md)) |
+| 32-bit DOS | `runtime/dos32/` | DPMI, DOS, the BIOS, VGA, sound ([DOS32.md](DOS32.md)) |
+| 16-bit DOS | `runtime/recomp16/` | below |
+| 64-bit Windows | the project's loader | Windows itself |
+
+Two parts are shared by all of them: the window
+([PRESENT.md](PRESENT.md)) and DirectX 3-6 on Direct3D 11 ([GPU3D.md](GPU3D.md)).
+
+### Deciding what an API call needs (`runtime/compat/win32_compat.h`)
+
+This header, from the first Win32 port, sorts 275 calls by what they need. It is
+still a useful way to read a new program's import list:
 - **KEEP**: Still works on modern Windows (file I/O, memory, basic Win32)
 - **SHIM**: Needs a thin wrapper (version queries, path redirection)
 - **SDL2**: Replaced with cross-platform equivalent (windowing, input, audio)
 - **STUB**: Dead functionality (CD checks, obsolete DRM, 16-bit compat)
 - **CRT**: Handled by modern compiler runtime
 
-### DOS -> Modern (`runtime/recomp16/`)
+### 16-bit DOS (`runtime/recomp16/`)
 
-Complete DOS environment simulation:
+A small DOS machine:
 - INT 21h: File I/O, memory management, console I/O, system info
 - INT 10h: Video BIOS (mode setting, palette, character output)
 - INT 16h: Keyboard BIOS
 - INT 33h: Mouse driver
 - Port I/O: VGA registers, PIT timer, keyboard controller
 
-All backed by SDL2 for actual display/input.
+SDL2 shows the picture and reads the input.
 
 ### Anything that SENDS a message blocks on a thread that may never pump
 
@@ -573,7 +627,7 @@ fresh stack. One stack per timer SLOT, not per timer.
 ### A no-op shim for a RECORDING API is not neutral
 
 The usual rule for a shim is that doing nothing is the safe default: return
-success, leave the out-parameters alone, add behaviour when something is
+success, leave the out-parameters alone, add behavior when something is
 measured to want it. That rule breaks for any API whose contract is "from now
 until I say stop, do not act on what I tell you".
 
@@ -588,7 +642,7 @@ looks like a renderer bug and is a shim bug.
 
 The same shape turns up in transactions, batched updates, deferred contexts,
 display lists and any "begin/end capture" pair. If a stub cannot both suppress
-and replay, it is not a stub, it is a behaviour change. The fix is small --
+and replay, it is not a stub, it is a behavior change. The fix is small --
 record `(kind, args)` into an array and replay it -- and it is much smaller
 than finding it later.
 
@@ -616,11 +670,24 @@ And check what is missing before blaming the recompilation. One project ran
 for a long time with `Resource\Music` and `Resource\Movies` simply absent --
 260 MB the install step had never copied -- with the program silent about it.
 
-### DRM Removal (`tools/drm/`)
+### Copy protection and packers (`tools/drm/`)
 
-- **SafeDisc v1**: `safedisc_dump.py` -- launch via Steam, dump decrypted .text section
-- **SafeDisc v2+**: `inject_and_run.c` -- DLL injection for deeper analysis
-- **General approach**: Let the DRM decrypt at runtime, capture the result
+The lifter needs the code as the program runs it. Unwrapping happens on your own
+copy, on your own machine, when the port is built; an unwrapped exe never goes in
+a repo.
+
+Without running anything:
+
+- **SteamStub** (a `.bind` section): `steamstub.py`
+- **LZEXE, EXEPACK** (DOS): `unlzexe.py`, `unexepack.py`
+- **Borland overlays** (DOS): `vroomm.py`
+- **PopCap's wrapper**: `popcapdrm.py`
+
+By letting it unpack itself:
+
+- **SafeDisc v1**: `safedisc_dump.py` -- start the program, let it decrypt itself,
+  read the `.text` section back
+- **SafeDisc v2 and later**: `inject_and_run.c` -- starts it with a loader DLL
 - **Compressors (PECompact 2.x, Steam2's wrapper)**: `emu_unpack.py` -- run the stub
   under Unicorn instead of Windows. Everything below the stub is mapped
   non-executable, so the first fetch from it faults at the OEP; the IAT is the
@@ -638,8 +705,9 @@ for a long time with `Resource\Music` and `Resource\Movies` simply absent --
 Use `templates/CMakeLists.txt.template` as a starting point. Key settings:
 - **No ASLR** (`/DYNAMICBASE:NO`) -- fixed addresses match original binary
 - **Large stack** (8 MB) -- deep call chains in lifted code
-- **Warning suppression** -- generated code is ugly but correct
-- **32-bit target** (`-A Win32`) -- match original architecture
+- **The generated C unoptimized**, through `pcrecomp_gen_sources()`: minutes to
+  build instead of half an hour, with its warnings off
+- **32-bit target** (`-A Win32`) for a 32-bit program
 
 ### A build that fails without saying anything
 
@@ -661,7 +729,8 @@ build system problem, and because a shell that has its own unrelated
 
 ### Runtime Infrastructure (`runtime/recomp32/`)
 
-- **main.c**: Entry point, VirtualAlloc memory mapping, VEH crash handler
+- **main.c**: Entry point, VirtualAlloc memory mapping, VEH crash handler. A
+  starting point; a program on `native32` or `win32hle` uses that host's own
 - **recomp_types.h**: Register globals, memory macros, condition macros, dispatch
 - **recomp_trace.c/.h**: the bring-up diagnostics that hang off `RECOMP_ENTER`
 
@@ -669,8 +738,9 @@ build system problem, and because a shell that has its own unrelated
 
 The runtime includes:
 - **VEH crash handler**: Catches access violations, dumps register state
-- **ICALL trace buffer**: Ring buffer of last 32 indirect calls (invaluable for debugging dispatch failures)
-- **Dispatch lookup logging**: Identifies unresolved function addresses
+- **ICALL trace buffer**: Ring buffer of the last 128 indirect calls (invaluable for debugging dispatch failures)
+- **Dispatch lookup logging**: Identifies unresolved function addresses.
+  `tools/disasm/seed_from_log.py` turns them into seeds for the next disassembly
 
 `recomp_trace.c` is the other half, and it is a library, not scaffolding --
 every target needs the same handful of instruments and they are tedious to
@@ -723,72 +793,7 @@ At this point you have:
 - Proper memory layout matching original binary
 - Tested and debugged execution
 
-The output is a standard native executable that runs on modern Windows (or Linux/macOS with the SDL2 backend). It can be extended with modern features: widescreen support, modern renderers, network play, whatever you want.
+The output is a standard native executable that runs on modern Windows, and on Linux or macOS with a host that does. It can be extended with modern features: widescreen support, modern renderers, network play, whatever you want.
 
----
-
-## Tool Reference Quick Card
-
-| Task | Tool | Input | Output |
-|------|------|-------|--------|
-| PE analysis | `pe/pe_analyze.py` | `.exe`/`.dll` | JSON metadata |
-| Import extraction | `pe/extract_imports.py` | `.exe`/`.dll`, or an install dir | Per-module imports + shared-API summary |
-| Delay imports | `pe/delay_imports.py` | `.exe`/`.dll` | Delay-load import list |
-| Section/DRM analysis | `pe/analyze_sections.py` | `.exe`/`.dll` | Entropy + protection report |
-| Binary catalog | `pe/catalog.py` | Install dir | Per-binary catalog, PE + NE/LE/MZ (text/JSON) |
-| stdcall stack purge | `pe/stdcall_argc.py` | Import names + SDK headers | Bytes each import pops (library) |
-| NE parse | `ne/ne_parse.py` | NE binary | Segments/relocs/imports |
-| NE disassembly | `ne/ne_decode.py` | NE binary | Annotated disasm |
-| NE call graph | `ne/ne_xref.py` | NE binary | Segment graph / clusters |
-| Win16 import shims | `ne/gen_win16_stubs.py` | NE binary + purge table | Prototypes + purging stubs |
-| 32-bit disassembly | `disasm/disasm32.py` | PE binary | Function JSON |
-| 16-bit decoding | `disasm/decode16.py` | MZ binary | Instruction stream |
-| 16-bit analysis | `disasm/analyze.py` | MZ binary | Symbol table (TOML) |
-| Large-model completion | `disasm/largemodel16.py` | An `analyze.py` analyzer | Far-call graph + code/data boundary (**library**) |
-| Score a catalog | `disasm/score_recovery.py` | Reference + candidate JSON | Precision/recall, split vs invented |
-| x87 FPU decode | `disasm/fpu_decode.py` | ESC opcode + ModR/M | FPU mnemonic (library) |
-| Call-graph scan | `disasm/callgraph.py` | PE (+bounds CSV) | Callers/callees/leaves |
-| 32-bit lifting | `lift/lift32.py` | Function JSON | C source (**library**: `from lift32 import Lifter`) |
-| 32-bit lifting, CPU struct | `lift/lift32_cpu.py` | Function JSON | Reentrant C for hybrid builds (**library**) |
-| 16-bit lifting | `lift/lift16.py` | Symbol table | C source (**library**: `from lift16 import Lifter`) |
-| Full pipeline | `lift/translator.py` (`python -m tools`) | PE binary | Complete C project |
-| Fast generation | `lift/generate.py` | PE binary | C source (linear sweep) |
-| Missed entry points | `lift/recover.py` | Catalog + binary | Alternate entries, thunk chains |
-| Differential test (32) | `lift/difftest.py` | -- | Lifted C vs Unicorn, field by field |
-| Differential test (16) | `lift/difftest16.py` | Raw/NE bytes | Lifted C vs Unicorn, field by field |
-| Basic classify | `classify/classify_functions.py` | Function list + SDK | Classification |
-| Multi-signal classify | `classify/combined_classify.py` | Decompiled C + SDK | Classification |
-| String analysis | `classify/deep_classify.py` | Decompiled C | String-based classification |
-| Stub resolution | `classify/resolve_stubs.py` | Symbol table | Resolved symbols |
-| Batch decompile | `ghidra/DecompileAll.java` | Any binary | C pseudocode |
-| Function export | `ghidra/ExportFunctions.java` | Any binary | Function metadata |
-| Binary stats | `ghidra/GhidraStats.java` | Any binary | Analysis statistics |
-| Decompile by address | `ghidra/DecompAddrs.java` | Addresses / `@file` | C pseudocode |
-| Find references | `ghidra/FindRefs.java` | Addresses | Caller/writer sites |
-| Range disassembly | `ghidra/DisasmRange.java` | Start/end addr | Listing |
-| Function bounds CSV | `ghidra/DumpBounds.java` | Any binary | `start,end` CSV |
-| IDA code-map export | `ida/ida_export.py` | Any binary (in IDA) | Code map JSON |
-| IDA segment probe | `ida/ida_probe_segs.py` | Any binary (in IDA) | Segment layout |
-| IDA function ranges | `ida/ida_funcs.py` | Any binary (in IDA) | Reference catalog for scoring |
-| IDA xrefs | `ida/ida_xrefs.py` | Addresses (in IDA) | Caller/writer sites |
-| SafeDisc dump | `drm/safedisc_dump.py` | Protected PE | Clean PE |
-| DLL injection | `drm/inject_and_run.c` | DRM'd process | Memory dump |
-| Emulated unpack | `drm/emu_unpack.py` | Packed PE32 | PE at its OEP, imports rebuilt |
-| Wise installer extract | `assets/extract_wise.py` | Wise setup `.exe` | Script + file list |
-| InstallShield extract | `assets/isextract.py` | .hdr/.cab | Extracted files |
-| PK3/ZIP inspect | `assets/pk3_inspect.py` | .pk3/.zip | Content listing |
-| BIN->ISO convert | `assets/bin2iso.js` | .bin/.cue | .iso |
-| CAB extraction | `assets/extract_cab.sh` | CAB archive | Extracted files |
-| MSVC name mangle | `cpp/msvc_mangler.py` | C++ declarations | Mangled names |
-| Cross-platform mangle | `cpp/cross_mangler.py` | Mac mangled names | MSVC mangled names |
-| Mac demangling | `cpp/mac_unmangler.py` | Mangled names | Readable names |
-| Vtable parsing | `cpp/parse_vtables.js` | Assembly vtables | Structured vtable data |
-| FIF fractal images | `formats/fifdecode/` | `.fif` | Decoded bitmap |
-| Fractal transform tables | `formats/ftcdecode/` | `.ftc` | Decoded tables |
-| MM Viewer 2.0 containers | `formats/m20dump/` | `.m20`/`.mvb` | Extracted members |
-| SPAM multimedia | `formats/spamdump/` | SPAM blobs | Extracted members |
-| Encarta DAT | `formats/datdump/` | `.dat` | Records |
-| String tables | `formats/strdump/` | Binary | Strings |
-| 16-bit CPU self-test | `runtime/recomp16/cpu_selftest.c` | -- | Flag/BCD checks vs hardware values |
-| MMX self-test | `runtime/recomp32/mmx_selftest.c` | -- | MMX model checks |
-| 32-bit CPU-struct self-test | `runtime/recomp32_cpu/cpu_selftest.c` | -- | Reentrant model checks |
+Before the repo goes public, read [PUBLISHING.md](PUBLISHING.md): the player
+brings the game, and the lifted C stays out of git.

@@ -1,11 +1,31 @@
 # Making a recomp project public
 
-Every project in this family says some version of *"bring your own disc; no
-game files included"*. This is how to be sure that is true before you flip the
-switch, and how to fix it when it is not.
+This is what to check before a repo goes public, and how to fix what you find. It
+is for anyone about to make a port public, or to add a setup script to one that is.
 
-Run `python tools/audit_repo.py ../yourproject` first. The rest of this
-document is what to do about what it finds.
+## The rule
+
+**Our repos never include the software, never fetch it, and never link to a copy of
+it.** People bring their own copy. This is a place to learn how old programs work
+and to keep them running, not a download site, and a port is worth something
+because the person playing it owns the game.
+
+What that means in practice:
+
+- **No fetching.** A setup script asks for the player's folder, disc or image. It
+  doesn't download one, and it has no `--download` flag. Free toolchains and
+  libraries are fine to fetch.
+- **No links.** Not to an archive's copy, not to an "abandonware" page, not to a
+  disc image, and not in an example command, a code comment, an error message or an
+  issue reply either. Say which release the port reads, and leave it there.
+- **Old, free to play and out of print don't change it.** Nor does a demo or a
+  shareware episode.
+- **Nothing cracked.** A port may unwrap the player's own copy while it builds. The
+  unwrapped file stays on their machine.
+
+Run `python tools/audit_repo.py ../yourproject` first. It finds files, in HEAD and in
+history. It does not read links or scripts, so look at those yourself. The rest of
+this page is what to do about what it finds.
 
 ---
 
@@ -19,13 +39,14 @@ assets. Nobody argues with this one.
 **Lifted output.** The generated C. This is the one that gets missed, because
 it looks like source we wrote and it sits in `src/`. It is not ours: lifting a
 binary produces a derivative work of that binary, so the generated C carries
-whatever licence the original does. This repo's own LICENSE says so. Publishing
+whatever license the original does. Publishing
 it publishes the game's code in another form, just less legibly.
 
-The bar is not theoretical -- it is what the already-public projects do.
-Measured across gta, fury3, dinopark, crimsonskies, elfish, sof and civ:
-**zero tracked lifted files**, in all of them. The `.gitignore` template here
-already excludes `src/game/recomp/gen/` and `RecompiledFuncs/`.
+So nobody gets a port ready to run from git: they get the tools, the runtime and
+the setup, and their own copy makes the rest. Put the folder your lift writes to
+in `.gitignore` on day one. The template here (`templates/.gitignore.template`)
+names `src/recomp/gen/`, where [TOOLS.md](TOOLS.md) lifts to; if you lift anywhere
+else, add that line yourself.
 
 **Either of the above, in history.** Deleting a file from HEAD does not
 un-publish it. A public repo exposes its whole history and `git log -p` is one
@@ -35,7 +56,7 @@ command. This is the failure that looks fixed and is not.
 
 Derived *metadata* is fine and normal: function addresses, vtable lists, IDA
 exports, linker-map symbol tables, `analysis/*.json`. The public repos ship
-plenty -- gta 7 files, crimsonskies 5, fury3 2. The line is between **facts
+plenty. The line is between **facts
 about the binary** and **a copy of it**. A list of addresses is a fact. The
 instructions at those addresses are a copy.
 
@@ -68,7 +89,7 @@ python -m git_filter_repo --invert-paths \
 git ls-files | grep -cE 'seg[0-9]+\.c|recomp_[0-9]+\.c' || echo 0
 git rev-list --objects --all | grep -cE 'seg[0-9]+\.c|recomp_[0-9]+\.c' || echo 0
 
-python ../tools/tools/audit_repo.py .        # should say CLEAN
+python ../pcrecomp/tools/audit_repo.py .     # should say CLEAN
 ```
 
 Then force-push, and tell anyone with a clone to re-clone rather than pull --
@@ -91,7 +112,8 @@ does not, the glob was too wide.
 
 ## Order of operations
 
-1. **Audit.** `python tools/audit_repo.py ../project`
+1. **Audit.** `python tools/audit_repo.py ../project`, then read the README, the
+   setup scripts and the comments for links and downloads.
 2. **Add the `.gitignore` rule** so nothing new lands. Safe to do at any time;
    it does not untrack what is already there, and it does not disturb a relift
    in progress.

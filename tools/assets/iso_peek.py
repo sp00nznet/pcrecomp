@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
 """
-iso_peek.py -- read an ISO9660 directory without downloading the ISO.
+iso_peek.py -- read an ISO9660 directory without reading the whole ISO.
 
 A disc image is mostly data you do not care about. Deciding whether a 234 MB
-image is worth fetching usually needs three things: does it hold a 32-bit
+image is the edition you want usually needs three things: does it hold a 32-bit
 build, what is it called, and how big is it. All three live in the directory
-tree, which sits in the first few megabytes, and HTTP range requests can read
-just that.
+tree, which sits in the first few megabytes, and this reads just that. An image
+on your own file server works too, over HTTP range requests.
 
     # what is on this disc?
-    python tools/assets/iso_peek.py https://archive.org/download/x/DISC.ISO
+    python tools/assets/iso_peek.py http://nas.local/DISC.ISO
 
     # only the executables
     python tools/assets/iso_peek.py DISC.ISO --find "*.EXE"
 
     # pull one file out, wherever it is on the disc
-    python tools/assets/iso_peek.py https://.../DISC.ISO --extract TMTWIN32.EXE
+    python tools/assets/iso_peek.py http://nas.local/DISC.ISO --extract TMTWIN32.EXE
 
 Finding Treasure Mountain's 164 KB executable this way cost 3 MB instead of
-234 MB, and proved the disc was worth fetching before fetching it.
+234 MB.
 
 Works the same on a local path, so it doubles as a quick "what is in here"
 that does not unpack anything.

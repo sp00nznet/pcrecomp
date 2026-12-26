@@ -17,6 +17,11 @@ entry point runs and the framework does everything else. With it, the
 application *body* is your code while its framework stays real — and you can
 delete the framework later, at your leisure, instead of up front.
 
+**Most ports don't need this.** If you lift the whole program and only its imports
+are real, use `runtime/native32/`, which does both directions for you. This is for
+a program whose framework is linked in or called through and through, and whose
+lift uses the CPU-struct lifter (`lift32_cpu.py`, `runtime/recomp32_cpu/`).
+
 `runtime/hybrid/` is both directions. This document is what it cost to get
 right, because none of it is guessable and all of it fails far from the cause.
 
@@ -99,7 +104,7 @@ Two heuristics keep it honest:
 - **Function *starts* only.** Jump-table entries point mid-function, so requiring
   an exact match against your function map excludes them.
 
-Your dispatcher must recognise thunk addresses: lifted code that reads a routed
+Your dispatcher must recognize thunk addresses: lifted code that reads a routed
 slot and calls through it hands you a thunk, not a function VA. That is what
 `hybrid_thunk_target()` is for.
 
@@ -121,6 +126,11 @@ binary-searched against a pass/fail signal (does the app reach its main window?)
 |---|---|
 | `R2L_LO` / `R2L_HI` — route only slots `[LO,HI)` | *which routed slot* breaks it |
 | `LIFT_LO` / `LIFT_HI` — only functions `[LO,HI)` run lifted, rest run real | *which lifted function* is wrong |
+
+These, and the modes below, are environment variables of the host program, not of
+`runtime/hybrid/`: Encarta's
+[`recomp_enc97_run.c`](https://github.com/sp00nznet/encarta/blob/main/tools/recomp/recomp_enc97_run.c)
+has them to copy.
 
 ~14 runs each over ten thousand candidates. In Encarta both bisects landed on
 exactly one item, and the second landed on the very function containing the

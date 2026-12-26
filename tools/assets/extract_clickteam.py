@@ -8,7 +8,7 @@ The stub is UPX-packed; the payload is appended after the PE as blocks
 the file list (zlib), 0x7F7F the file data. Each list entry is u16 length,
 u16 type (0 = file), then at +6 u32 offset/packed size/size and the name at
 +0x36. Each file is u32 size, u8 method (1 zlib, 2 bzip2, else stored), data.
-Retail Plus Lite (Tucows 341566) is the reference installer.
+Retail Plus Lite is the reference installer.
 """
 import bz2
 import os

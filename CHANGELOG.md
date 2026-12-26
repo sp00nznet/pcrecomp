@@ -21,6 +21,57 @@ versions follow [SemVer](https://semver.org/).
   in the status word. lift16 reads the far pointer of `les` and `lds` as one operand, which no longer
   wraps at the end of a segment.
 
+### dos32: waiting for a key takes time on the virtual clock
+- Under `dos32_virtual_clock`, int 21h 07h/08h and int 16h 00h/10h stood still at their moment, so a key a test run
+  was to press later never came (H.U.R.L.'s title screen). `dos32_selftest.c`.
+
+### native32: a game that acquires its keyboard once
+- New `native32_input_reacquire(1)`, off by default: DirectInput's `Acquire` answers yes when the game's window is not in
+  front, and a buffered read of a device not acquired tries again. Overboard! dropped its keyboard for the whole run
+  when another window was in front at its start.
+
+### native32: input that a game sometimes never saw
+- The synthetic DirectInput devices were known by address, and a released one stayed on the list: when Windows gave its
+  address to the next device, a keyboard read as the mouse and heard no key for the whole run (Overboard!, 2 runs in 16).
+
+### gpu3d: IDirectDraw2's EnumDisplayModes
+- With `force16`, `IDirectDraw2` lists each mode as 16-bit too, as `IDirectDraw` did: Overboard! asks there, needs
+  640x480 in 16 bits and stopped at a display with none.
+
+### gpu3d: DirectX 3 games (d3d6)
+- `d3d6` answers `IDirect3D`, a device asked of the back buffer, execute buffers and `IDirect3DTexture`s by handle, for
+  a DirectX 3 game on the real DirectDraw (Overboard!, 1997). Its textures are made in system memory, and a full-screen
+  primary with no back buffer, a film player's, is shown at each `Unlock`, in the mode it set. New `d3d6_selftest.c`:
+  all of it with no game. docs/GPU3D.md.
+
+### present: RCTRL in controller.ini
+- The pad can press the right Ctrl key, which some games tell from the left (Overboard!'s boost). A window message has
+  `VK_CONTROL` with the extended bit, as Windows sends it.
+
+### native32: the private registry lists its values
+- `RegEnumValueA` on a key of `native32_registry`: a game that finds its settings by listing them
+  (Overboard!, Psygnosis) was told there were none. `reg32_selftest.c`.
+
+### templates: a new project keeps its lifted C out of git
+- `.gitignore.template` names `src/recomp/gen/`, where the CMake template and the docs lift to.
+- `CMakeLists.txt.template`: the `codegen` target works, and the first configure no longer needs the lifted C it makes.
+- `lift/generate.py` finds its functions from the command line again (`struct` was never imported).
+
+### docs: a shorter README, every port on one page, and the community up front
+- The README is about a third of its length: a few of our ports, the ports other people have built, a quick start,
+  and where everything else is.
+- New `docs/GAMES.md`: every public port, ours and other people's, with where it stands from its own README.
+- New `docs/TOOLS.md`: every tool, the how-tos, the 64-bit path, running off Windows, the requirements and starting a
+  new project, moved from the README. The part about running off Windows is brought up to date.
+- `CONTRIBUTORS.md`: links to people's own ports.
+
+### docs: the rest of the folder checked against the code
+- Every other page in `docs/`, and the READMEs in `tools/` and `runtime/`, read against the tree: tools and hosts that
+  were missing, limits that have since been lifted, self-test counts, statuses and links.
+- `docs/PUBLISHING.md` states the rule for our repos: they never include the software, fetch it or link to a copy of it.
+- `docs/CONSOLIDATION.md` says first that its queue is finished. `docs/PIPELINE.md` starts 64-bit from `disasm64` and
+  Win16 from `ne_link`, and its tool list is now the one in `docs/TOOLS.md`.
+
 ### dos32: the palette for a host that draws more
 - `dos32_palette`: the colours `dos32_frame` draws with now. For a host that shows more of a program's own picture
   than the program does (Extreme Pinball composes a whole table and shows a third of it).

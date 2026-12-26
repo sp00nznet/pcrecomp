@@ -2,8 +2,12 @@
 
 `runtime/dos32/` is the host for 32-bit DOS programs that ran under a DOS
 extender (DOS/4GW and its kin). The front end is `tools/le/le_parse.py`; the
-lifter runs with `Lifter(dos=True)`. Theme Park (Bullfrog, 1994) is the first
-title through it.
+lifter runs with `Lifter(dos=True)`. Theme Park (Bullfrog, 1994) was the first
+title through it; Syndicate, X-COM (UFO) and Gabriel Knight are others.
+
+Read this if you are lifting such a program. The API itself is in
+[`dos32.h`](../runtime/dos32/dos32.h), with a comment on every field and hook. What
+it can't do is under [Ceilings](#ceilings).
 
 ## The pipeline
 
@@ -70,10 +74,10 @@ dispatcher chaining to a saved handler, `dos32_default_vector(pc)` returns
 the host interrupt number or -1 for any other address. See
 `runtime/dos32/test_interrupt.c` for a standalone guest.
 
-## Windows and Linux
+## Windows, Linux and macOS
 
 `dos32.c` builds with clang-cl or MSVC on Windows and with gcc or clang on
-Linux, from the same source. The Win32 it uses sits behind a short block of
+Linux and macOS, from the same source. The Win32 it uses sits behind a short block of
 POSIX stand-ins at the top: the 4 GB reservation is `mmap` with `PROT_NONE`
 and `mprotect` for what is used, the locks are recursive pthread mutexes,
 guest faults are `sigaction` on an alternate stack, and the time comes from
@@ -84,7 +88,7 @@ same 58-second scripted run is byte for byte the same on both.
 
 Lifted code compiled by gcc needs `-foptimize-sibling-calls` (on at `-O2`,
 off at `-O1`): a guest `jmp` to another function is a C tail call, and
-without the optimisation every one keeps a host stack frame. The host stack
+without the optimization every one keeps a host stack frame. The host stack
 then grows for as long as the program runs, and save states refuse to load
 because the host's stack depth no longer matches where they were saved.
 
@@ -102,7 +106,6 @@ calls (`recomp_types.h`, "DOS-extender hooks"):
 | `mov es/fs/gs`, `pop`, `les/lfs/lgs` | `recomp_set_seg` | The host keeps each selector's base |
 | `es:` override | `ES_BASE + addr` | Under DOS/4GW es is a real selector (the PSP) |
 | `ret` to an address the caller did not push | dispatch there | `push x; ret` is a jump; Watcom's `int386x` jumps into a table of `int n; ret` stubs that way |
-
 | `pushf`/`popf`, both widths | the flags word, with IF from the host (`recomp_get_if`/`recomp_set_if`) | `pushf; pop ax; cli ... push ax; popf` saves and restores interrupts |
 | `call m16:32` | push cs, then call the selector's base + offset, with `CS_BASE` set to that base for the call | a driver loaded at run time runs with cs on its buffer |
 | `cs:` override | `CS_BASE + addr` | 0 for the program; the driver's base inside one |
@@ -132,8 +135,7 @@ again elsewhere, or another module over it, the newest load wins.
 
 A file the program's C library reads in pieces, or whose loader strips a header, never makes that one
 read: its module has no `bytes`, and an override of the loader calls `dos32_module_at(m, address)`
-(Jagged Alliance's tile sets, `DAT\TILES0.DAT` to `TILES9.DAT`: ten files of compiled tile blitters,
-loaded one over another).
+(one game has ten files of compiled tile blitters that way, loaded one over another).
 
 A driver the program's own loader lays out, rather than reading it straight
 into a buffer, is lifted at the address it will run at instead. Miles' AIL/32
@@ -156,7 +158,7 @@ answers.
 A program may compile its pictures into machine code at run time and call that. Nothing can lift it
 ahead of time. `dos32_code_at` asks the host for a function when a call or jump lands on an address with
 no lifted code; such generators write few kinds of instruction, so the host's function can carry them out
-one by one from the bytes. Earthworm Jim's tiles and sprites are drawn that way (its `src/runtime/blit.c`).
+one by one from the bytes.
 
 ## Guest memory
 
@@ -205,8 +207,8 @@ That grain is coarser than hardware's and is what makes it safe.
   else into the BIOS buffer for int 16h and DOS input.
 - Mouse: int 33h, including the `0Ch` event handler. `dos32_mouse` is an
   absolute pointer: the window position maps onto the range the program set
-  with `07h`/`08h`, or, with `cfg.mouse_confine`, is kept inside it (Jagged Alliance holds
-  the pointer in part of the screen that way). Function `31h` returns those bounds.
+  with `07h`/`08h`, or, with `cfg.mouse_confine`, is kept inside it, for a game that holds
+  the pointer in part of the screen that way. Function `31h` returns those bounds.
   `dos32_mouse_move` is relative, as a real driver moves:
   from wherever the cursor is, including where the program put it with `04h`,
   and on past the edge of the window. A game that reads motion and puts the
@@ -223,6 +225,7 @@ That grain is coarser than hardware's and is what makes it safe.
 D: is MSCDEX's one drive. Its files are the game folder's, like every drive's, unless the host
 sets `cfg.cd`: then D: is that folder, read-only, and the rest stays the game's own.
 `cfg.cd_label` is the disc's volume label, for a game that checks it (`int 21h` 4Eh with CX=8).
+`dos32_cd_volume` hands the host the volume the program sets for the disc's music.
 
 A program can also read the disc by sector: a file's directory entry (int 2Fh `150Fh`), then the
 device's read (request `80h`). There is no disc image behind it, so each file asked for gets sectors
@@ -267,6 +270,8 @@ and BL=3 queries the maximum that fits a visible frame in VRAM. A mode
 change resets the pitch to the visible width. The window size and mouse
 coordinates stay in visible pixels even when rows have padding.
 `dos32_frame` renders the current screen through the DAC for the host.
+`dos32_palette` gives the colors it used, for a host that shows more of the
+program's own picture than the program does.
 
 A mode 13h program that turns chain-4 off (mode X) gets the picture it sets in the
 CRTC: its size (320x240, 256x224...), start address and pitch, its retrace rate from the
