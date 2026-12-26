@@ -1471,6 +1471,7 @@ static void di_wrap(void*** obj, int w) {
 }
 
 static void di_wrap_devices(void*** di, int w);   /* dinput32.c */
+static void di_wrap_ex(void*** di, int w);
 static void dinput_create(const char* name, int nargs) {
     static FARPROC real[4];
     static const char* names[4] = { "DirectInputCreateA", "DirectInputCreateW", "DirectInputCreateEx",
@@ -1487,6 +1488,11 @@ static void dinput_create(const char* name, int nargs) {
     if (k < 2 && g_eax == 0 && a[2]) {
         di_wrap((void***)(uintptr_t)MEM32(a[2]), k);
         di_wrap_devices((void***)(uintptr_t)MEM32(a[2]), k);
+    }
+    if (k == 2 && g_eax == 0 && a[3]) {               /* IDirectInput7, A or W as the IID asked says */
+        int w = MEM32(a[2]) == 0x9A4CB685u;           /* IID_IDirectInput7W */
+        void*** di = (void***)(uintptr_t)MEM32(a[3]);
+        di_wrap(di, w), di_wrap_devices(di, w), di_wrap_ex(di, w);
     }
     g_esp += 4 + 4 * nargs;
 }

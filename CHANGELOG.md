@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### native32: DirectInput 7
+- `DirectInputCreateEx`'s `IDirectInput7` is wrapped as the older ones are (`EnumDevices`, `CreateDevice` and its own
+  `CreateDeviceEx`), so the pad and a harness's keys reach a game that asks for it. Test Drive 6.
+
 ### native32: the private registry's keys, listed and deleted
 - `native32_registry` answers `RegEnumKeyExA` and `RegDeleteKeyA` for its private subtrees. Test Drive 6 deletes its own
   settings from the leaves up, which went to Windows with a private handle and never ended. `reg32_selftest.c`.
