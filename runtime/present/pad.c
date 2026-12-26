@@ -112,6 +112,7 @@ static unsigned s_joy;              /* the JOYn buttons down */
 void (*present_pad_joystick)(const present_pad* p, unsigned buttons);
 void (*present_pad_joysticks)(int n, const present_pad* p, unsigned buttons);
 int present_pad_sendinput;
+int (*present_pad_filter)(int vk);
 int present_pad_ms = 8;
 
 /* A key's name in controller.ini: a letter or digit, F1-F12, or one of these. */
@@ -297,6 +298,7 @@ static DWORD WINAPI keys_thread(LPVOID desk) {
                 }
             }
         }
+        for (int i = 0; i < IN_COUNT; i++) if (in[i] && present_pad_filter && !present_pad_filter(s_vk[i])) in[i] = 0;
         for (int i = 0; i < IN_COUNT; i++)
             if (in[i] != was[i]) {
                 if (present_pad_press(s_vk[i], in[i])) post(s_vk[i], in[i]);

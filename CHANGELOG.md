@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### present: the pad's keys, held back
+- `present_pad_filter`: a host says which of `controller.ini`'s keys the pad may press now. Test Drive 5
+  gives player 2 the pad as a joystick, and its keys drove player 1.
+
 ### native32: the CD's volume
 - `native32_cdaudio` also answers `auxGetNumDevs`, `auxGetDevCapsA`, `auxSetVolume` and `auxGetVolume` with one
   auxiliary device, the CD, whose volume scales the music: a game's music slider, and its fades, work again (Windows has

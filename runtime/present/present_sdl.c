@@ -545,6 +545,7 @@ int present_pad_read_n(int n, present_pad* p) {
 
 /* Windows only: a game's own window, and the pad as posted keys. */
 int present_pad_ms = 8, present_pad_sendinput;
+int (*present_pad_filter)(int vk);
 void (*present_pad_joystick)(const present_pad* p, unsigned buttons);
 int present_show(void* hwnd, const present_frame* f) { (void)hwnd; (void)f; return 0; }
 void present_attach(void* hwnd) { (void)hwnd; }
