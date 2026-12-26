@@ -85,7 +85,7 @@ static void lg(const char* what) {
  * calls on to us would then call us again from inside ourselves: one level
  * down, a hook calls `first`, so the chain ends. */
 enum { K_SQI, K_BLT, K_FAST, K_GETDC, K_LOCK, K_SETENT, K_DDQI1, K_DDQI4, K_CS4, K_EDM,
-       K_FLIP, K_GAS, K_SCL, K_SDM1, K_SDM4, K_GDM, K_RDM, K_CAPS, K_TCL, K_UNLOCK, K_TGH, K_TLOAD, K_TGH1, K_TLOAD1, NK };
+       K_FLIP, K_GAS, K_SCL, K_SDM1, K_SDM4, K_GDM, K_RDM, K_CAPS, K_TCL, K_UNLOCK, K_TGH, K_TLOAD, K_TGH1, K_TLOAD1, K_VIDMEM, NK };
 static struct { void** vt; void* real; void* first; } g_hooked[NK][16];
 static __declspec(thread) int t_depth[NK];
 static void hook(int k, void* obj, int idx, void* mine) {
@@ -1619,6 +1619,20 @@ static HRESULT WINAPI h_caps(void* dd, LPDDCAPS hal, LPDDCAPS hel) {
     }
     return hr;
 }
+/* GetAvailableVidMem the same: with no display driver it answers none, and a
+ * game that fits its textures to it (Overboard!) then has room for few. With
+ * g_d3d6.vidmem_max it is never more than that: Test Drive 5 takes it as a
+ * signed number, today's 3.5 GB is below 0, and it writes past its table. */
+typedef HRESULT (WINAPI *gavm_t)(void*, void*, LPDWORD, LPDWORD);
+static HRESULT WINAPI h_vidmem(void* dd, void* caps, LPDWORD total, LPDWORD avail) {
+    DWORD t = 0, a = 0;
+    HRESULT hr = CALL(K_VIDMEM, gavm_t, dd, caps, &t, &a);
+    if (hr < 0 || !t || !a) t = a = 64u << 20;
+    if (g_d3d6.vidmem_max) t = min(t, g_d3d6.vidmem_max), a = min(a, t);
+    if (total) *total = t;
+    if (avail) *avail = a;
+    return DD_OK;
+}
 static void hook_dd(void* dd, int v) {   /* IDirectDraw v: 1, 2 or 4 */
     hook(K_CAPS, dd, 11, (void*)h_caps);
     hook(K_SCL, dd, 20, (void*)h_scl);
@@ -1626,6 +1640,7 @@ static void hook_dd(void* dd, int v) {   /* IDirectDraw v: 1, 2 or 4 */
     hook(K_RDM, dd, 19, (void*)h_rdm);
     if (v > 1) hook(K_SDM4, dd, 21, (void*)h_sdm4);   /* IDirectDraw2's has a refresh rate and flags too */
     else hook(K_SDM1, dd, 21, (void*)h_sdm1);
+    if (v > 1) hook(K_VIDMEM, dd, 23, (void*)h_vidmem);
     if (v == 4) hook(K_TCL, dd, 26, (void*)h_tcl);
 }
 

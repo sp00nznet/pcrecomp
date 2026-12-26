@@ -164,6 +164,7 @@ the function it found first, which ends a chain that would call itself.
 | `IDirect3DTexture2` GetHandle, Load | for a DirectX 5 game: a handle d3d6's device knows; a new version of the texture |
 | `IDirectDrawSurface4` Blt, BltFast, GetDC, Lock | 2D into the back buffer; a new version of a texture; a blit of the back buffer to the primary is the present |
 | `IDirect3DTexture` GetHandle, Load | the same for a DirectX 3 game |
+| `IDirectDraw2`, `IDirectDraw4` GetAvailableVidMem | `windowed`: 64 MB where the driver says none; `vidmem_max`: never more than that |
 | `IDirectDrawPalette` SetEntries | 8-bit textures made again |
 | `IDirectDraw`, `IDirectDraw2`, `IDirectDraw4` SetCooperativeLevel, SetDisplayMode, GetDisplayMode, RestoreDisplayMode, TestCooperativeLevel (4) | `windowed`: a full-screen game stays in its window (below) |
 | `IDirectDrawSurface4` Flip, GetAttachedSurface, Unlock | `windowed`: the flip chain's back buffer is d3d6's, Flip is the present |
