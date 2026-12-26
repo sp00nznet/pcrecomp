@@ -19,6 +19,8 @@ versions follow [SemVer](https://semver.org/).
   one hardware device, `DrawPrimitive` in every form, vertex buffers, and transform, lighting, fog and generated texture
   coordinates on the CPU, cut at the near plane. Test Drive 6. What it leaves out (state blocks, vertex blending, user
   clip planes, stencil) is logged once each.
+- Vertices already on the screen are cut at a viewport smaller than the target too, as Direct3D does unless told not
+  to. Test Drive 6 draws its map through one, and the road ran on over the whole picture.
 
 ### native32: DirectInput 7
 - `DirectInputCreateEx`'s `IDirectInput7` is wrapped as the older ones are (`EnumDevices`, `CreateDevice` and its own

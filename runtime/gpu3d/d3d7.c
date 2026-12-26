@@ -311,10 +311,10 @@ static int clip_tri(int a, int b, int c, int planes, int* nv, int m) {
     return m;
 }
 
-/* The triangles of g_i (ni indices of the nv vertices of g_clip) cut and put on the screen: g_out. */
-static int project(const dev_t* o, int* nv, int ni) {
+/* The viewport's edges that are inside the target: what a draw is cut at. */
+static int viewport_sides(void) {
     DDSURFACEDESC2 t;
-    int sides = 0, n = *nv, m = 0;
+    int sides = 0;
     const D3DVIEWPORT7* v = &T.vp;
     static IDirectDrawSurface4* was;     /* the target's size, asked once for each */
     static DWORD tw, th;
@@ -323,6 +323,37 @@ static int project(const dev_t* o, int* nv, int ni) {
     if (v->dwX + v->dwWidth < tw) sides |= C_R;
     if (v->dwY > 0) sides |= C_T;
     if (v->dwY + v->dwHeight < th) sides |= C_B;
+    return sides;
+}
+
+/* The triangles of g_i, of vertices already on the screen, cut at a viewport smaller than the
+ * target (Test Drive 6's map draws the road through one): g_out. */
+static int cut_screen(int* nv, int ni, int sides) {
+    int n = *nv, m = 0;
+    float hw = T.vp.dwWidth * 0.5f, hh = T.vp.dwHeight * 0.5f, ox = T.vp.dwX + hw, oy = T.vp.dwY + hh;
+    if (hw <= 0 || hh <= 0) return 0;
+    for (int k = 0; k < n; k++) {
+        float w = g_v[k].rhw > 1e-6f ? 1.0f / g_v[k].rhw : 1.0f, *c = g_clip[k];
+        c[0] = (g_v[k].sx - ox) / hw * w, c[1] = (oy - g_v[k].sy) / hh * w, c[2] = g_v[k].sz * w, c[3] = w;
+    }
+    for (int i = 0; i + 2 < ni; i += 3) {
+        int a = g_i[i], b = g_i[i + 1], e = g_i[i + 2], k = *nv;
+        if (a >= n || b >= n || e >= n) continue;
+        m = clip_tri(a, b, e, sides, nv, m);
+        int flat = g_v[a].sz == g_v[b].sz && g_v[b].sz == g_v[e].sz;   /* its depth to the bit: the map's corners hide the map by being as near */
+        for (; k < *nv; k++) {
+            const float* c = g_clip[k];
+            g_v[k].sx = ox + c[0] / c[3] * hw, g_v[k].sy = oy - c[1] / c[3] * hh, g_v[k].rhw = 1.0f / c[3];
+            g_v[k].sz = flat ? g_v[a].sz : c[2] / c[3];
+        }
+    }
+    return m;
+}
+
+/* The triangles of g_i (ni indices of the nv vertices of g_clip) cut and put on the screen: g_out. */
+static int project(const dev_t* o, int* nv, int ni) {
+    int sides = viewport_sides(), n = *nv, m = 0;
+    const D3DVIEWPORT7* v = &T.vp;
     for (int k = 0; k < n; k++) {
         const float* c = g_clip[k];
         g_code[k] = (uint8_t)((c[2] < 0 || c[3] < 1e-5f ? C_NEAR : 0) | (c[2] > c[3] ? C_FAR : 0) | (c[0] < -c[3] ? C_L : 0) |
@@ -365,6 +396,8 @@ static HRESULT draw7(dev_t* o, D3DPRIMITIVETYPE t, const src_t* s, DWORD nv, con
         if (o->rs[D3DRENDERSTATE_FOGENABLE] && o->rs[D3DRENDERSTATE_FOGTABLEMODE])
             for (DWORD k = 0; k < nv; k++) g_v[k].specular = (g_v[k].specular & 0xFFFFFF) | (uint32_t)fog_of(o->rs, o->rs[D3DRENDERSTATE_FOGTABLEMODE], g_v[k].rhw) << 24;
         m = triangles(t, idx, idx ? ni : nv, &n);
+        int sides = viewport_sides();
+        if (sides) m = cut_screen(&n, m, sides), ix = g_out;
     } else if (flat) {
         lg("lines or points of untransformed vertices: not cut at the near plane");
         project(o, &n, 0);
