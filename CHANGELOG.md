@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### gpu3d: IDirectDraw4's EnumDisplayModes
+- With `force16`, `IDirectDraw4` lists each mode as 16-bit too, as `IDirectDraw`'s and `2`'s do: Test Drive 5 asks there
+  for 640x480 in 16 bits.
+
 ### dplay32: a game that takes only IPX
 - `dplay32_ipx = 1`: `EnumConnections` offers the LAN by IPX's name. Test Drive 5 passes over every
   other connection, and its Net Play had none to choose.

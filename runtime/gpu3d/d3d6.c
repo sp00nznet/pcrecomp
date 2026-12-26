@@ -85,7 +85,7 @@ static void lg(const char* what) {
  * calls on to us would then call us again from inside ourselves: one level
  * down, a hook calls `first`, so the chain ends. */
 enum { K_SQI, K_BLT, K_FAST, K_GETDC, K_LOCK, K_SETENT, K_DDQI1, K_DDQI4, K_CS4, K_EDM,
-       K_FLIP, K_GAS, K_SCL, K_SDM1, K_SDM4, K_GDM, K_RDM, K_CAPS, K_TCL, K_UNLOCK, K_TGH, K_TLOAD, K_TGH1, K_TLOAD1, K_VIDMEM, NK };
+       K_FLIP, K_GAS, K_SCL, K_SDM1, K_SDM4, K_GDM, K_RDM, K_CAPS, K_TCL, K_UNLOCK, K_TGH, K_TLOAD, K_TGH1, K_TLOAD1, K_VIDMEM, K_EDM4, NK };
 static struct { void** vt; void* real; void* first; } g_hooked[NK][16];
 static __declspec(thread) int t_depth[NK];
 static void hook(int k, void* obj, int idx, void* mine) {
@@ -1517,11 +1517,11 @@ static HRESULT WINAPI h_cs4(void* dd, LPDDSURFACEDESC2 d, LPDIRECTDRAWSURFACE4* 
 
 static HRESULT WINAPI d3d6_ddqi4(void* s, REFIID r, void** o);
 static HRESULT WINAPI d3d6_ddqi1(void* s, REFIID r, void** o);
-/* IDirectDraw::EnumDisplayModes: each mode also as 16-bit 5-6-5, and the
+/* EnumDisplayModes, IDirectDraw's, 2's and 4's: each mode also as 16-bit 5-6-5, and the
  * title's own size (g_d3d6.mode_w x mode_h): a game that takes a windowed
  * size only from the list (LithTech) then takes one the display lacks. */
 typedef HRESULT (WINAPI *edm_t)(void*, DWORD, LPDDSURFACEDESC, LPVOID, LPDDENUMMODESCALLBACK);
-static struct { LPDDENUMMODESCALLBACK cb; LPVOID ctx; int stop, n; DWORD seen[128]; } g_edm;
+static struct { LPDDENUMMODESCALLBACK cb; LPVOID ctx; DWORD size; int stop, n; DWORD seen[128]; } g_edm;
 static HRESULT edm_give(DDSURFACEDESC* d) {
     DWORD key = d->dwWidth << 16 ^ d->dwHeight << 4 ^ d->ddpfPixelFormat.dwRGBBitCount;
     for (int i = 0; i < g_edm.n; i++) if (g_edm.seen[i] == key) return DDENUMRET_OK;
@@ -1531,9 +1531,11 @@ static HRESULT edm_give(DDSURFACEDESC* d) {
     if (r == DDENUMRET_CANCEL) g_edm.stop = 1;
     return r;
 }
-static void mode16(DDSURFACEDESC* d, DWORD w, DWORD h) {
-    memset(d, 0, sizeof *d);
-    d->dwSize = sizeof *d;
+typedef union { DDSURFACEDESC d; DDSURFACEDESC2 d4; } edm_desc;   /* the same up to the pixel format's end */
+static void mode16(edm_desc* m, DWORD w, DWORD h) {
+    DDSURFACEDESC* d = &m->d;
+    memset(m, 0, sizeof *m);
+    d->dwSize = g_edm.size;
     d->dwFlags = DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT;
     d->dwWidth = w, d->dwHeight = h, d->lPitch = (LONG)w * 2;
     d->ddpfPixelFormat.dwSize = sizeof d->ddpfPixelFormat;
@@ -1543,21 +1545,27 @@ static void mode16(DDSURFACEDESC* d, DWORD w, DWORD h) {
 static HRESULT CALLBACK edm_one(LPDDSURFACEDESC d, LPVOID ctx) {
     (void)ctx;
     if (edm_give(d) == DDENUMRET_CANCEL) return DDENUMRET_CANCEL;
-    DDSURFACEDESC m;
+    edm_desc m;
     mode16(&m, d->dwWidth, d->dwHeight);
-    return edm_give(&m);
+    return edm_give(&m.d);
 }
-static HRESULT WINAPI h_edm(void* dd, DWORD f, LPDDSURFACEDESC filt, LPVOID ctx, LPDDENUMMODESCALLBACK cb) {
-    if (!cb) return CALL(K_EDM, edm_t, dd, f, filt, ctx, cb);
-    g_edm.cb = cb, g_edm.ctx = ctx, g_edm.stop = 0, g_edm.n = 0;
-    HRESULT hr = CALL(K_EDM, edm_t, dd, f, filt, NULL, edm_one);
+static HRESULT edm(int k, DWORD size, void* dd, DWORD f, LPDDSURFACEDESC filt, LPVOID ctx, LPDDENUMMODESCALLBACK cb) {
+    if (!cb) return CALL(k, edm_t, dd, f, filt, ctx, cb);
+    g_edm.cb = cb, g_edm.ctx = ctx, g_edm.size = size, g_edm.stop = 0, g_edm.n = 0;
+    HRESULT hr = CALL(k, edm_t, dd, f, filt, NULL, edm_one);
     if (g_d3d6.log) fprintf(stderr, "[d3d6] EnumDisplayModes: %d modes, with their 16-bit ones: %08lX\n", g_edm.n, (unsigned long)hr);
     if (g_d3d6.mode_w > 0 && g_d3d6.mode_h > 0) {
-        DDSURFACEDESC m;
+        edm_desc m;
         mode16(&m, (DWORD)g_d3d6.mode_w, (DWORD)g_d3d6.mode_h);
-        edm_give(&m);
+        edm_give(&m.d);
     }
     return hr;
+}
+static HRESULT WINAPI h_edm(void* dd, DWORD f, LPDDSURFACEDESC filt, LPVOID ctx, LPDDENUMMODESCALLBACK cb) {
+    return edm(K_EDM, sizeof(DDSURFACEDESC), dd, f, filt, ctx, cb);
+}
+static HRESULT WINAPI h_edm4(void* dd, DWORD f, LPDDSURFACEDESC filt, LPVOID ctx, LPDDENUMMODESCALLBACK cb) {
+    return edm(K_EDM4, sizeof(DDSURFACEDESC2), dd, f, filt, ctx, cb);   /* Test Drive 5 looks for 640x480x16 here */
 }
 
 /* Windowed: exclusive full screen is the normal level, in the game's window
@@ -1652,6 +1660,7 @@ static HRESULT ddqi(int k, void* self, REFIID r, void** out) {
     if (!memcmp(r, &IID_IDirectDraw4, sizeof(GUID))) {
         hook(K_DDQI4, *out, 0, (void*)d3d6_ddqi4);
         hook(K_CS4, *out, 6, (void*)h_cs4);
+        if (g_d3d6.force16) hook(K_EDM4, *out, 8, (void*)h_edm4);
         if (g_d3d6.windowed && g_d3d6.gpu) hook_dd(*out, 4);
     } else if (!memcmp(r, &IID_IDirectDraw2, sizeof(GUID))) {   /* a DirectX 5 game (Recoil) */
         hook(K_DDQI1, *out, 0, (void*)d3d6_ddqi1);
