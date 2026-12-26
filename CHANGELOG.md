@@ -67,6 +67,7 @@ versions follow [SemVer](https://semver.org/).
 - Windows' own `FindDevice` finds no hardware (there is no HAL any more). A search by `bHardware` or by the HAL's
   GUID now finds the device `EnumDevices` already lists, with descriptions of the caller's size. S.C.A.R.S. asks
   Direct3D 5 for its device this way and closed without one. A DirectX 3 caller's result is no longer written past its end.
+
 ### Lifter: a register in an address may be 0
 - A register added to a table's address, or to a register that may hold one, is lifted as `RECOMP_INDEX(reg)`:
   `[eax + 0x1001E910]`, or `[eax + esi]` after `mov esi, 0x1001E910`. In a flat-memory build MSVC (19.44, `/O1` and

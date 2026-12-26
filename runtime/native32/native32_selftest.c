@@ -38,6 +38,21 @@ static DWORD WINAPI busy_thread(LPVOID u) {
     return 0;
 }
 
+/* A native32 shim called the way a guest thread calls it: arguments above a return address. */
+static uint32_t shim2(const char* name, HANDLE h, uint32_t a) {
+    static __declspec(thread) uint32_t stk[8];
+    mach_enter();
+    uint32_t esp = g_esp, r;
+    stk[1] = (uint32_t)(uintptr_t)h, stk[2] = a, g_esp = (uint32_t)(uintptr_t)stk;
+    native32_shim(name)();
+    r = g_eax, g_esp = esp;
+    mach_leave();
+    return r;
+}
+static DWORD WINAPI resume_thread(LPVOID h) { return shim2("ResumeThread", h, 0); }
+/* A thread that ends on its own, 100 ms after its last lifted code. */
+static DWORD WINAPI brief_thread(LPVOID u) { mach_enter(); busy_in++; mach_leave(); Sleep(100); return (DWORD)(uintptr_t)u; }
+
 static int __stdcall add3(int a, int b, int c) { return a + b * 10 + c * 100; }
 static int __cdecl sub2(int a, int b) { return a - b; }
 static int __fastcall this_plus(int self, int unused, int x) { (void)unused; return self + x; }
@@ -402,8 +417,30 @@ int main(void) {
             mach_enter();
         }
         mach_leave();
-        busy_stop = 1;
-        WaitForSingleObject(t, INFINITE);
+        /* Resumed by a third thread. */
+        DWORD code = 99;
+        CHECK(shim2("SuspendThread", t, 0) == 0);
+        int was = busy_in;
+        HANDLE r = CreateThread(NULL, 0, resume_thread, t, 0, NULL);
+        CHECK(WaitForSingleObject(r, 5000) == 0 && GetExitCodeThread(r, &code) && code == 1);
+        Sleep(50);
+        CHECK(busy_in > was);
+        /* Ended while suspended: by TerminateThread, and on its own. Its slot suspends no later thread. */
+        HANDLE e = CreateThread(NULL, 0, busy_thread, NULL, 0, NULL);
+        Sleep(50);
+        CHECK(shim2("SuspendThread", e, 0) == 0 && shim2("TerminateThread", e, 7) == 1);
+        CHECK(WaitForSingleObject(e, 5000) == 0 && GetExitCodeThread(e, &code) && code == 7);
+        shim2("ResumeThread", e, 0);
+        for (int i = 0; i < 3; i++) {
+            if (!i) busy_stop = 1, WaitForSingleObject(t, INFINITE);
+            was = busy_in;
+            e = CreateThread(NULL, 0, brief_thread, (LPVOID)5, 0, NULL);
+            while (busy_in == was && WaitForSingleObject(e, 0)) Sleep(1);
+            CHECK(busy_in == was + 1);
+            CHECK(shim2("SuspendThread", e, 0) == 0);
+            CHECK(WaitForSingleObject(e, 5000) == 0 && GetExitCodeThread(e, &code) && code == 5);
+            shim2("ResumeThread", e, 0);
+        }
         printf("mean wait for the machine lock: %.2f ms\n", all * 5.0 / f.QuadPart);
         CHECK(all * 5 / f.QuadPart < 3);
         mach_reacquire(held);
