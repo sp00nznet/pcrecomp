@@ -261,11 +261,12 @@ static void key_fill(void) {
     TRACE("key fill %p: %08lX\n", (void*)g_target, (unsigned long)hr);
 }
 
+static float g_view_w = 640;
 static void view(void) {
     DDSURFACEDESC2 d;
     IDirectDrawSurface4* s = g_lone_front ? g_primary : g_target;
     if (s && desc_of(s, &d) >= 0)
-        gpu3d_view((int)d.dwWidth, (int)d.dwHeight, g_d3d6.wide);
+        g_view_w = (float)d.dwWidth, gpu3d_view((int)d.dwWidth, (int)d.dwHeight, g_d3d6.wide);
 }
 
 static int open_gpu(void) {
@@ -850,6 +851,11 @@ static HRESULT draw(dev_t* o, D3DPRIMITIVETYPE t, DWORD fvf, LPVOID v, DWORD nv,
     int all = n;   /* with the corners of lines and points */
     int m = n ? triangles(t, idx, idx ? ni : nv, &all) : 0;
     if (m && frame_3d()) {
+        if (g_d3d6.stretch) {
+            float lo = g_v[0].sx, hi = lo, k, mid = g_view_w * 0.5f;
+            for (int i = 1; i < all; i++) lo = min(lo, g_v[i].sx), hi = max(hi, g_v[i].sx);
+            if ((k = g_d3d6.stretch(lo, hi)) != 1) for (int i = 0; i < all; i++) g_v[i].sx = mid + (g_v[i].sx - mid) * k;
+        }
         gpu3d_state st;
         state_of(o, &st);
         if (g_flat_prim) st.cull = D3DCULL_NONE;

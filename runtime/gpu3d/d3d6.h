@@ -51,6 +51,9 @@ typedef struct {
     unsigned texture_caps; /* D3DPTEXTURECAPS_* bits GetCaps adds to the device's. The RGB device's, given for a
                            * hardware one's, are without D3DPTEXTURECAPS_ALPHA, which every card of the day had:
                            * Extreme-G 2 then took clamping for missing too and asked for textures 264 wide */
+    float (*stretch)(float x0, float x1);   /* asked for each draw, with where it lies across: its x's about the
+                           * view's middle times the answer. Hor+ for a game whose view was made wider by its
+                           * projection, which squeezes it into the screen: `wide` for those draws, 1 for a panel's */
 } d3d6_settings;
 extern d3d6_settings g_d3d6;   /* { 1, 1.0, 0, 0, 0, 1, NULL, 0, 0, 0, 1 } */
 

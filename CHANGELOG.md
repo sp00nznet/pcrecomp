@@ -5,6 +5,11 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### gpu3d: `g_d3d6.stretch`, Hor+ for a game that squeezes a wider view into its screen
+- A title asked for each draw with where it lies across: its x's about the view's middle times the answer. A game whose
+  projection is made wider keeps culling and clipping by it, and its 3D goes out to the sides while its panel stays as it
+  was. NULL (the default): nothing changes. Extreme-G 2's wider view uses it.
+
 ### gpu3d: Direct3D 7
 - `d3d7_attach` (`d3d6.h`, `d3d7.c`): Direct3D 7 for a game on Windows' own DirectDraw, as `d3d6_attach` is Direct3D 6:
   one hardware device, `DrawPrimitive` in every form, vertex buffers, and transform, lighting, fog and generated texture

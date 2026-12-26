@@ -49,6 +49,7 @@ static HRESULT CALLBACK on_device(GUID* id, LPSTR d, LPSTR n, LPD3DDEVICEDESC ha
     return D3DENUMRET_OK;
 }
 
+static float halve(float x0, float x1) { return x0 == 100 && x1 == 300 ? 0.5f : 1; }
 int main(void) {
     IDirectDraw *dd, *dd2, *ddf;
     IDirectDrawSurface *front, *back, *film;
@@ -119,6 +120,13 @@ int main(void) {
     check("Flip", IDirectDrawSurface_Flip(front, NULL, DDFLIP_WAIT) == DD_OK);
     expect("the square", 200, 150, 0xFF0000);
     expect("beside it", 400, 150, 0x000000);
+    g_d3d6.stretch = halve;   /* 210..310 */
+    check("again, stretched", IDirect3DDevice_BeginScene(dev) == D3D_OK &&
+                              IDirect3DDevice_Execute(dev, eb, NULL, D3DEXECUTE_UNCLIPPED) == D3D_OK &&
+                              IDirect3DDevice_EndScene(dev) == D3D_OK && IDirectDrawSurface_Flip(front, NULL, DDFLIP_WAIT) == DD_OK);
+    expect("stretch: its middle", 260, 150, 0xFF0000);
+    expect("stretch: left of it", 200, 150, 0x000000);
+    g_d3d6.stretch = NULL;
 
     /* TEXTUREADDRESS sets both ways: an 8x8 green texture, its last column and row blue, drawn from 0 to 2 */
     IDirectDrawSurface* ts;
