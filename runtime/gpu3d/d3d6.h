@@ -48,6 +48,12 @@ typedef struct {
                            * mode's size, which Flip presents through gpu3d (with gpu only). 0: as Windows does */
     unsigned vidmem_max;  /* the most GetAvailableVidMem answers, in bytes (windowed; 0: what the driver
                            * says), for a game a card of today's size breaks: a card of the day had 64 MB */
+    unsigned texture_caps; /* D3DPTEXTURECAPS_* bits GetCaps adds to the device's. The RGB device's, given for a
+                           * hardware one's, are without D3DPTEXTURECAPS_ALPHA, which every card of the day had:
+                           * Extreme-G 2 then took clamping for missing too and asked for textures 264 wide */
+    float (*stretch)(float x0, float x1);   /* asked for each draw, with where it lies across: its x's about the
+                           * view's middle times the answer. Hor+ for a game whose view was made wider by its
+                           * projection, which squeezes it into the screen: `wide` for those draws, 1 for a panel's */
 } d3d6_settings;
 extern d3d6_settings g_d3d6;   /* { 1, 1.0, 0, 0, 0, 1, NULL, 0, 0, 0, 1 } */
 
@@ -57,6 +63,10 @@ extern d3d6_settings g_d3d6;   /* { 1, 1.0, 0, 0, 0, 1, NULL, 0, 0, 0, 1 } */
  * desktop's, 32-bit today), the primary aside, is made 16-bit 5-6-5, the
  * depth the games of the day drew in (force16). */
 void d3d6_attach(void* ddraw);
+
+/* After the game's DirectDrawCreateEx, with the IDirectDraw7 it got: Direct3D 7
+ * the same way (d3d7.c), its transform and lighting done here. */
+void d3d7_attach(void* ddraw7);
 
 /* The game's window (its primary's clipper's), known from the first
  * present; NULL before. gpu3d draws into it unless offscreen. For

@@ -177,6 +177,10 @@ typedef struct { regs_t r; int depth; } mstate;
 enum { T_FREE, T_NATIVE, T_WAITING };
 static volatile LONG g_tid[MAX_GTHREADS], g_tstate[MAX_GTHREADS], g_tdoom[MAX_GTHREADS];
 static volatile LONG g_tcode[MAX_GTHREADS];
+/* A guest thread's suspend count (shim_SuspendThread), and the event its last ResumeThread sets.
+ * Both change with the machine lock held. */
+static volatile LONG g_tsusp[MAX_GTHREADS];
+static HANDLE g_tresume[MAX_GTHREADS];
 static DWORD g_tslot_fls = FLS_OUT_OF_INDEXES;  /* frees a slot when its thread ends */
 
 static int tslot(DWORD tid, int add) {
@@ -189,7 +193,7 @@ static int tslot(DWORD tid, int add) {
 
 static void tslot_exit(int k, int holding) {
     DWORD code = (DWORD)g_tcode[k];
-    g_tdoom[k] = 0;
+    g_tdoom[k] = 0, g_tsusp[k] = 0;
     InterlockedExchange(&g_tstate[k], T_FREE);
     InterlockedExchange(&g_tid[k], 0);
     if (g_tslot_fls != FLS_OUT_OF_INDEXES) FlsSetValue(g_tslot_fls, NULL);   /* freed already */
@@ -206,7 +210,7 @@ static __declspec(thread) int t_slot;          /* this thread's slot + 1; 0: not
 static void WINAPI tslot_free(void* v) {
     int k = (int)(intptr_t)v - 1;
     if (k < 0) return;
-    g_tdoom[k] = 0;
+    g_tdoom[k] = 0, g_tsusp[k] = 0;
     InterlockedExchange(&g_tstate[k], T_FREE);
     InterlockedExchange(&g_tid[k], 0);
 }
@@ -236,10 +240,15 @@ static void mach_lock(void) {
             if (t.QuadPart - t0.QuadPart > g_mach_turn * (2000 / MACH_TURN_US)) break;
         }
     }
-    if (!TryEnterCriticalSection(&g_mach)) {
-        InterlockedIncrement(&g_mach_waiting);
-        EnterCriticalSection(&g_mach);
-        InterlockedDecrement(&g_mach_waiting);
+    for (;;) {
+        if (!TryEnterCriticalSection(&g_mach)) {
+            InterlockedIncrement(&g_mach_waiting);
+            EnterCriticalSection(&g_mach);
+            InterlockedDecrement(&g_mach_waiting);
+        }
+        if (!t_slot || !g_tsusp[t_slot - 1]) return;
+        LeaveCriticalSection(&g_mach);         /* suspended by another guest thread: not a step until it is resumed */
+        WaitForSingleObject(g_tresume[t_slot - 1], INFINITE);
     }
 }
 
@@ -1248,6 +1257,7 @@ static void shim_TerminateThread(void) {
     if (k >= 0) {
         g_tcode[k] = (LONG)code;
         InterlockedExchange(&g_tdoom[k], 1);
+        if (g_tsusp[k]) g_tsusp[k] = 0, SetEvent(g_tresume[k]);     /* suspended: it goes on, to its end */
         if (InterlockedCompareExchange(&g_tstate[k], 0, 0) == T_WAITING) {
             /* It gets the lock when we give it up, and exits there. Give up
              * every claim: a TerminateThread inside a window procedure (the
@@ -1277,6 +1287,42 @@ static void shim_TerminateThread(void) {
         InterlockedExchange(&g_tstate[k], T_FREE);
         InterlockedExchange(&g_tid[k], 0);
     }
+}
+
+/* SuspendThread and ResumeThread of another guest thread. The caller holds the machine lock, so the
+ * other one is inside a native call or waiting for the lock. Stopped there for real it may hold a lock
+ * of the process, the heap's above all, and the caller's next native call waits for it forever: Miles 4
+ * stops the game's thread around each mix (Extreme-G 2 hung loading its sounds). All the guest asks is
+ * that it runs no code of its own, so it is stopped at the machine lock instead (mach_lock), where it
+ * holds nothing. For real: the calling thread itself, a thread that never ran lifted code (one made
+ * suspended), and any thread once a module runs its original code (native32_set_native). */
+static int suspend_slot(HANDLE h) {
+    DWORD tid = GetThreadId(h);
+    for (int i = 0; i < g_mod_n; i++) if (g_mods[i].native) return -1;
+    return tid && tid != GetCurrentThreadId() ? tslot(tid, 0) : -1;
+}
+static void shim_SuspendThread(void) {
+    HANDLE h = (HANDLE)(uintptr_t)MEM32(g_esp + 4);
+    int k = suspend_slot(h);
+    g_esp += 4 + 4;
+    if (k < 0) {
+        mach_leave();                          /* itself, perhaps: not with the lock held */
+        DWORD was = SuspendThread(h);
+        mach_enter();
+        g_eax = was;
+        return;
+    }
+    if (!g_tresume[k]) g_tresume[k] = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (!g_tsusp[k]) ResetEvent(g_tresume[k]);
+    g_eax = (uint32_t)g_tsusp[k]++;
+}
+static void shim_ResumeThread(void) {
+    HANDLE h = (HANDLE)(uintptr_t)MEM32(g_esp + 4);
+    int k = suspend_slot(h);
+    g_esp += 4 + 4;
+    if (k < 0 || !g_tsusp[k]) { g_eax = ResumeThread(h); return; }
+    g_eax = (uint32_t)g_tsusp[k]--;
+    if (!g_tsusp[k]) SetEvent(g_tresume[k]);
 }
 
 /* RaiseException(0x406D1388): MSVC's SetThreadName, which only an attached
@@ -1425,6 +1471,7 @@ static void di_wrap(void*** obj, int w) {
 }
 
 static void di_wrap_devices(void*** di, int w);   /* dinput32.c */
+static void di_wrap_ex(void*** di, int w);
 static void dinput_create(const char* name, int nargs) {
     static FARPROC real[4];
     static const char* names[4] = { "DirectInputCreateA", "DirectInputCreateW", "DirectInputCreateEx",
@@ -1441,6 +1488,11 @@ static void dinput_create(const char* name, int nargs) {
     if (k < 2 && g_eax == 0 && a[2]) {
         di_wrap((void***)(uintptr_t)MEM32(a[2]), k);
         di_wrap_devices((void***)(uintptr_t)MEM32(a[2]), k);
+    }
+    if (k == 2 && g_eax == 0 && a[3]) {               /* IDirectInput7, A or W as the IID asked says */
+        int w = MEM32(a[2]) == 0x9A4CB685u;           /* IID_IDirectInput7W */
+        void*** di = (void***)(uintptr_t)MEM32(a[3]);
+        di_wrap(di, w), di_wrap_devices(di, w), di_wrap_ex(di, w);
     }
     g_esp += 4 + 4 * nargs;
 }
@@ -1717,6 +1769,8 @@ static native32_shim_t g_builtin[] = {
     { "RaiseException", shim_RaiseException },
     { "RtlUnwind", shim_RtlUnwind },
     { "TerminateThread", shim_TerminateThread },
+    { "SuspendThread", shim_SuspendThread },
+    { "ResumeThread", shim_ResumeThread },
     { "VirtualProtect", shim_VirtualProtect },
     { "VirtualAlloc", shim_VirtualAlloc },
     { "VirtualQuery", shim_VirtualQuery },

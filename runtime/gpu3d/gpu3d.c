@@ -46,7 +46,7 @@
 
 #include "gpu3d.h"
 
-gpu3d_settings g_gpu3d = { GPU3D_SHARP, GPU3D_FILTER_ANISOTROPIC, 4, 0 };
+gpu3d_settings g_gpu3d = { GPU3D_SHARP, GPU3D_FILTER_ANISOTROPIC, 4, 0, 0 };
 
 typedef HRESULT (WINAPI *compile_fn)(LPCVOID, SIZE_T, LPCSTR, const void*, void*, LPCSTR, LPCSTR,
                                      UINT, UINT, ID3DBlob**, ID3DBlob**);
@@ -199,7 +199,7 @@ static struct {
     ID3D11InputLayout* layout;
     ID3D11Buffer *cb_q, *cb_s, *vb, *ib, *vb2;   /* vb2: stage 1's coordinates, beside vb's vertices */
     int vpos, ipos;                          /* the rings' next free vertex and index */
-    ID3D11SamplerState *s_lin, *s_pt, *s_tex[NSAMP][3];
+    ID3D11SamplerState *s_lin, *s_pt, *s_tex[NSAMP][3][3];   /* filter, across, down */
     ID3D11RasterizerState* rs[4][2];         /* cull mode (D3DCULL_*) x multisampled */
     ID3D11BlendState *bs_opaque, *bs_over, *bs_none;
     ID3D11BlendState* bs[2][16][16];
@@ -216,6 +216,7 @@ static struct {
     ID3D11Texture2D *t3d, *t3d_res, *t3d_z;
     ID3D11RenderTargetView* rtv3d;
     ID3D11DepthStencilView* dsv3d;
+    ID3D11ShaderResourceView* srv3d;         /* twice the size (ss): to scale it down */
     ID3D11ShaderResourceView* zsrv;
     ID3D11PixelShader* ps_z[2];              /* one sample, multisampled */
     /* gpu3d_depth: its target, the copy to read, and what was read */
@@ -223,7 +224,7 @@ static struct {
     ID3D11RenderTargetView* rtvz;
     float* z;
     int zw, zh, z_asked, z_in;
-    int w3d, h3d, ms3d;
+    int w3d, h3d, ms3d, ss3d;                /* its size (ss3d times the picture's), samples */
     int gw, gh;
     float wide;
     RECT pic, r3d;
@@ -309,8 +310,8 @@ static ID3DBlob* compile(compile_fn fn, const char* entry, const char* target) {
     return b;
 }
 
-static ID3D11SamplerState* sampler(D3D11_FILTER f, D3D11_TEXTURE_ADDRESS_MODE a, int aniso, float maxlod) {
-    D3D11_SAMPLER_DESC d = { f, a, a, a, 0, (UINT)aniso, D3D11_COMPARISON_NEVER, { 0 }, 0, maxlod };
+static ID3D11SamplerState* sampler(D3D11_FILTER f, D3D11_TEXTURE_ADDRESS_MODE a, D3D11_TEXTURE_ADDRESS_MODE v, int aniso, float maxlod) {
+    D3D11_SAMPLER_DESC d = { f, a, v, a, 0, (UINT)aniso, D3D11_COMPARISON_NEVER, { 0 }, 0, maxlod };
     ID3D11SamplerState* s = NULL;
     ID3D11Device_CreateSamplerState(G.dev, &d, &s);
     return s;
@@ -354,15 +355,16 @@ static int make_pipeline(void) {
     G.vb = buffer(MAXV * sizeof(gpu3d_vertex), D3D11_BIND_VERTEX_BUFFER);
     G.vb2 = buffer(MAXV * 8, D3D11_BIND_VERTEX_BUFFER);
     G.ib = buffer(MAXI * 2, D3D11_BIND_INDEX_BUFFER);
-    G.s_lin = sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_CLAMP, 1, 0);
-    G.s_pt = sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP, 1, 0);
+    G.s_lin = sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_CLAMP, 1, 0);
+    G.s_pt = sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_CLAMP, 1, 0);
     static const D3D11_TEXTURE_ADDRESS_MODE am[3] = { D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_MIRROR,
                                                       D3D11_TEXTURE_ADDRESS_CLAMP };
-    for (int a = 0; a < 3; a++) {
-        G.s_tex[GPU3D_FILTER_NEAREST][a] = sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, am[a], 1, 0);
-        G.s_tex[GPU3D_FILTER_BILINEAR][a] = sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, am[a], 1, 0);
-        G.s_tex[GPU3D_FILTER_TRILINEAR][a] = sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, am[a], 1, D3D11_FLOAT32_MAX);
-        G.s_tex[GPU3D_FILTER_ANISOTROPIC][a] = sampler(D3D11_FILTER_ANISOTROPIC, am[a], 16, D3D11_FLOAT32_MAX);
+    for (int i = 0; i < 9; i++) {
+        int a = i / 3, v = i % 3;
+        G.s_tex[GPU3D_FILTER_NEAREST][a][v] = sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, am[a], am[v], 1, 0);
+        G.s_tex[GPU3D_FILTER_BILINEAR][a][v] = sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, am[a], am[v], 1, 0);
+        G.s_tex[GPU3D_FILTER_TRILINEAR][a][v] = sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, am[a], am[v], 1, D3D11_FLOAT32_MAX);
+        G.s_tex[GPU3D_FILTER_ANISOTROPIC][a][v] = sampler(D3D11_FILTER_ANISOTROPIC, am[a], am[v], 16, D3D11_FLOAT32_MAX);
     }
     for (int c = 0; c < 4; c++)
         for (int m = 0; m < 2; m++) {
@@ -389,7 +391,7 @@ static int make_pipeline(void) {
 /* ---- where things go on the picture ---------------------------------------- */
 
 static void release_3d(void) {
-    RELEASE(G.zsrv, ID3D11ShaderResourceView);
+    RELEASE(G.zsrv, ID3D11ShaderResourceView); RELEASE(G.srv3d, ID3D11ShaderResourceView);
     RELEASE(G.rtv3d, ID3D11RenderTargetView); RELEASE(G.dsv3d, ID3D11DepthStencilView);
     RELEASE(G.t3d, ID3D11Texture2D); RELEASE(G.t3d_res, ID3D11Texture2D); RELEASE(G.t3d_z, ID3D11Texture2D);
     G.w3d = G.h3d = 0;
@@ -399,21 +401,25 @@ static void release_3d(void) {
  * for (fewer if the adapter can't). */
 static void make_3d(int w, int h) {
     int ms = g_gpu3d.msaa < 1 ? 1 : g_gpu3d.msaa > 8 ? 8 : g_gpu3d.msaa;
+    int ss = g_gpu3d.ss == 2 && 2 * w <= 16384 && 2 * h <= 16384 ? 2 : 1;
     UINT q = 0;
+    w *= ss, h *= ss;
     while (ms > 1 && (FAILED(ID3D11Device_CheckMultisampleQualityLevels(G.dev, DXGI_FORMAT_B8G8R8A8_UNORM, ms, &q)) || !q))
         ms /= 2;
-    if (w == G.w3d && h == G.h3d && ms == G.ms3d && G.t3d) return;
+    if (w == G.w3d && h == G.h3d && ms == G.ms3d && ss == G.ss3d && G.t3d) return;
     release_3d();
     if (w <= 0 || h <= 0) return;
     D3D11_TEXTURE2D_DESC td = { (UINT)w, (UINT)h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, { (UINT)ms, 0 },
                                 D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0 };
+    if (ss > 1 && ms == 1) td.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
     ID3D11Device_CreateTexture2D(G.dev, &td, NULL, &G.t3d);
     ID3D11Device_CreateRenderTargetView(G.dev, (ID3D11Resource*)G.t3d, NULL, &G.rtv3d);
     if (ms > 1) {
         td.SampleDesc.Count = 1;
-        td.BindFlags = 0;
+        td.BindFlags = ss > 1 ? D3D11_BIND_SHADER_RESOURCE : 0;
         ID3D11Device_CreateTexture2D(G.dev, &td, NULL, &G.t3d_res);
     }
+    if (ss > 1) ID3D11Device_CreateShaderResourceView(G.dev, (ID3D11Resource*)(ms > 1 ? G.t3d_res : G.t3d), NULL, &G.srv3d);
     td.Format = DXGI_FORMAT_R32_TYPELESS;
     td.SampleDesc.Count = ms;
     td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
@@ -430,7 +436,7 @@ static void make_3d(int w, int h) {
         if (ms == 1) sd.Texture2D.MipLevels = 1;
         ID3D11Device_CreateShaderResourceView(G.dev, (ID3D11Resource*)G.t3d_z, &sd, &G.zsrv);
     }
-    G.w3d = w, G.h3d = h, G.ms3d = ms;
+    G.w3d = w, G.h3d = h, G.ms3d = ms, G.ss3d = ss;
 }
 
 /* The picture: the 2D's shape, as large as fits (whole multiples for integer
@@ -745,11 +751,15 @@ static void* map(ID3D11Buffer* b, D3D11_MAP how) {
 static void unmap(ID3D11Buffer* b) { ID3D11DeviceContext_Unmap(G.ctx, (ID3D11Resource*)b, 0); }
 
 /* 2D layer k drawn into rect r of rt: the over layer with the scaling chosen
- * (integer's whole multiples are the rect's), the under one smoothly. */
+ * (integer's whole multiples are the rect's), the under one smoothly.
+ * Layer 2: the 3D at twice the size, each pixel the middle of its four (the
+ * under layer keeps its pixels whole in it: averaged again, it would blur). */
 static void quad(int k, const RECT* r, ID3D11RenderTargetView* rt, int over) {
+    ID3D11ShaderResourceView* from = k == 2 ? G.srv3d : G.s2d[k];
     struct { float src[2], dst[2]; int mode, over, pad[2]; } cb = {
-        { (float)G.w2d[k], (float)G.h2d[k] }, { (float)(r->right - r->left), (float)(r->bottom - r->top) },
-        k && !over ? GPU3D_SMOOTH : g_gpu3d.scale == GPU3D_INTEGER ? GPU3D_NEAREST : g_gpu3d.scale, over, { 0, 0 } };
+        { (float)(k == 2 ? G.w3d : G.w2d[k]), (float)(k == 2 ? G.h3d : G.h2d[k]) },
+        { (float)(r->right - r->left), (float)(r->bottom - r->top) },
+        k == 2 || (k && !over && G.ss3d < 2) ? GPU3D_SMOOTH : k && !over ? GPU3D_SHARP : g_gpu3d.scale == GPU3D_INTEGER ? GPU3D_NEAREST : g_gpu3d.scale, over, { 0, 0 } };
     void* m = map(G.cb_q, D3D11_MAP_WRITE_DISCARD);
     if (!m) return;
     memcpy(m, &cb, sizeof cb);
@@ -767,13 +777,19 @@ static void quad(int k, const RECT* r, ID3D11RenderTargetView* rt, int over) {
     ID3D11DeviceContext_PSSetConstantBuffers(G.ctx, 0, 1, &G.cb_q);
     ID3D11SamplerState* ss[2] = { G.s_lin, G.s_pt };
     ID3D11DeviceContext_PSSetSamplers(G.ctx, 0, 2, ss);
-    ID3D11DeviceContext_PSSetShaderResources(G.ctx, 0, 1, &G.s2d[k]);
+    ID3D11DeviceContext_PSSetShaderResources(G.ctx, 0, 1, &from);
     ID3D11DeviceContext_Draw(G.ctx, 3, 0);
     ID3D11ShaderResourceView* none = NULL;
     ID3D11DeviceContext_PSSetShaderResources(G.ctx, 0, 1, &none);
 }
 
 /* ---- the 3D ------------------------------------------------------------------ */
+
+/* The picture's part of the 3D target. */
+static RECT pic_3d(void) {
+    RECT r = { (G.pic.left - G.r3d.left) * G.ss3d, 0, (G.pic.right - G.r3d.left) * G.ss3d, G.h3d };
+    return r;
+}
 
 void gpu3d_begin(const gpu3d_image* under, int key) {
     if (!G.ok || !G.t3d) return;
@@ -782,7 +798,7 @@ void gpu3d_begin(const gpu3d_image* under, int key) {
     ID3D11DeviceContext_ClearRenderTargetView(G.ctx, G.rtv3d, black);
     ID3D11DeviceContext_ClearDepthStencilView(G.ctx, G.dsv3d, D3D11_CLEAR_DEPTH, 1.0f, 0);
     if (under && upload_2d(1, under, key, 0xFF000000u)) {
-        RECT r = { G.pic.left - G.r3d.left, 0, G.pic.right - G.r3d.left, G.h3d };   /* the picture's part of it */
+        RECT r = pic_3d();
         quad(1, &r, G.rtv3d, 0);
     }
     G.began = 1;
@@ -796,7 +812,7 @@ void gpu3d_overlay(const gpu3d_image* img, int key) {
     flush();
     if (!G.began) { gpu3d_begin(img, key); return; }
     if (upload_2d(1, img, key, 0)) {
-        RECT r = { G.pic.left - G.r3d.left, 0, G.pic.right - G.r3d.left, G.h3d };
+        RECT r = pic_3d();
         quad(1, &r, G.rtv3d, 1);
     }
 }
@@ -837,12 +853,13 @@ static ID3D11DepthStencilState* depth_for(const gpu3d_state* s) {
     return *slot;
 }
 
-static ID3D11SamplerState* sampler_of(int linear, int clamp) {
+static ID3D11SamplerState* sampler_of(int linear, int clamp, int clampv) {
     int f = g_gpu3d.filter;
     if (f <= GPU3D_FILTER_GAME || f >= NSAMP) f = linear ? GPU3D_FILTER_BILINEAR : GPU3D_FILTER_NEAREST;
-    return G.s_tex[f][clamp == 1 ? 2 : clamp == 2 ? 1 : 0];   /* wrap, clamp, mirror -> the sampler table's order */
+    static const int at[3] = { 0, 2, 1 };                     /* wrap, clamp, mirror -> the sampler table's order */
+    return G.s_tex[f][at[clamp]][at[clampv ? clampv - 1 : clamp]];
 }
-static ID3D11SamplerState* sampler_for(const gpu3d_state* s) { return sampler_of(s->linear, s->clamp); }
+static ID3D11SamplerState* sampler_for(const gpu3d_state* s) { return sampler_of(s->linear, s->clamp, s->clampv); }
 
 /* Vertices and indices go into rings, so a draw doesn't wait on the GPU until one wraps. */
 static int put(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni, const float* uv2, int* base_v, int* base_i) {
@@ -913,7 +930,7 @@ static void draw(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni, con
         ID3D11DeviceContext_PSSetSamplers(G.ctx, 2, 1, &s);
     }
     if (t2) {
-        ID3D11SamplerState* s = sampler_of(st->linear2, st->clamp2);
+        ID3D11SamplerState* s = sampler_of(st->linear2, st->clamp2, st->clampv2);
         ID3D11DeviceContext_PSSetShaderResources(G.ctx, 2, 1, &t2->srv);
         ID3D11DeviceContext_PSSetSamplers(G.ctx, 3, 1, &s);
     }
@@ -1026,8 +1043,8 @@ const float* gpu3d_depth(int w, int h) {
         G.z_asked = 0, G.z_in = 1;
     }
     if (!G.z_asked) {
-        float kx = (float)(G.pic.right - G.pic.left) / w, ky = (float)G.h3d / h;
-        float cb[8] = { kx, ky, (float)(G.pic.left - G.r3d.left), 0 };
+        float kx = (float)(G.pic.right - G.pic.left) * G.ss3d / w, ky = (float)G.h3d / h;
+        float cb[8] = { kx, ky, (float)(G.pic.left - G.r3d.left) * G.ss3d, 0 };
         void* p = map(G.cb_q, D3D11_MAP_WRITE_DISCARD);
         if (!p) return G.z_in ? G.z : NULL;
         memcpy(p, cb, sizeof cb);
@@ -1080,7 +1097,8 @@ void gpu3d_present(const gpu3d_image* over, int key) {
             src = G.t3d_res;
         }
         ID3D11DeviceContext_OMSetRenderTargets(G.ctx, 0, NULL, NULL);
-        ID3D11DeviceContext_CopySubresourceRegion(G.ctx, (ID3D11Resource*)G.bb, 0, G.r3d.left, G.r3d.top, 0,
+        if (G.srv3d) quad(2, &G.r3d, G.bb_rtv, 0);
+        else ID3D11DeviceContext_CopySubresourceRegion(G.ctx, (ID3D11Resource*)G.bb, 0, G.r3d.left, G.r3d.top, 0,
                                                   (ID3D11Resource*)src, 0, NULL);
     }
     if (over && upload_2d(0, over, G.began ? key : -1, 0)) quad(0, &G.pic, G.bb_rtv, G.began);

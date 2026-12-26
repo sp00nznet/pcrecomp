@@ -1,4 +1,4 @@
-# runtime/gpu3d: a DirectX 3-6 game's 3D on Direct3D 11
+# runtime/gpu3d: a DirectX 3-7 game's 3D on Direct3D 11
 
 The games of 1995-1999 hand Direct3D screen-space triangles: `D3DTLVERTEX`, transformed, lit and
 clipped by the game itself, drawn with the fixed-function state of the cards of the day. A lifted
@@ -12,7 +12,7 @@ each frame in the rasterizer.
 Direct3D shim is (execute buffers or `DrawPrimitive`, on whichever DirectDraw shim it has), it hands
 gpu3d the vertices with a state block in Direct3D's own values, and gpu3d does the rest.
 
-If your game is on `native32` and uses Direct3D 5 or 6 through Windows' own DirectDraw, you may not
+If your game is on `native32` and uses Direct3D 5, 6 or 7 through Windows' own DirectDraw, you may not
 need to write a shim at all: go to [d3d6](#direct3d-6-over-the-real-directdraw-d3d6). `gpu3d` is Windows
 only. Off Windows, `win32hle` has [its own Direct3D](../runtime/win32hle/README.md).
 
@@ -23,6 +23,7 @@ only. Off Windows, `win32hle` has [its own Direct3D](../runtime/win32hle/README.
 | `gpu3d_selftest.c` | the checks, offscreen: no window and no game |
 | `d3d6_selftest.c` | d3d6's DirectX 3 path, on the real DirectDraw, with no game |
 | `d3d6.h`, `d3d6.c` | Direct3D 6 on gpu3d for a game on the real DirectDraw (a native32 title): see below |
+| `d3d7.c` | Direct3D 7, part of `d3d6.c`: see [Direct3D 7](#direct3d-7-d3d7_attach) |
 | `cmake/pcrecomp_gpu3d.cmake` | `pcrecomp_gpu3d(<target>)`: the file and its libraries |
 
 ## Why its own module, and why not the whole of Direct3D
@@ -247,6 +248,18 @@ was drawn in the order. The game's present (a blit of the back buffer to the pri
 through gpu3d: the original picture in gpu3d's window. `g_d3d6_counts` has the draws, uploads,
 layers and time a frame for a title's frame-rate line. Pilot: Shogo (shogo-recomp); stage 1 came
 with KISS Psycho Circus (kiss-recomp).
+
+## Direct3D 7: d3d7_attach
+
+After the game's `DirectDrawCreateEx`, `d3d7_attach(ddraw7)`. The surfaces, `windowed`, `force16` and the present are
+`d3d6_attach`'s own hooks (`IDirectDrawSurface7` keeps their slots); `IDirect3D7`, its device and its vertex buffers are
+`d3d7.c`'s and need nothing of Windows' Direct3D. The device says "Direct3D HAL", a card of 1999 without transform and
+lighting of its own. A game that leaves those to Direct3D has them done on the CPU: matrices, materials and up to eight
+lights, fog by distance, generated and transformed texture coordinates, and triangles cut at the near plane. Left out,
+and logged once each: state blocks, vertex blending, user clip planes, stencil, a third texture stage. A game may probe
+the card through the older `DirectDrawCreate` first (Test Drive 6 does): attach `d3d6_attach` there too.
+
+There is no self-test of its own yet; Test Drive 6 is the one title on it.
 
 ## Adopting it
 

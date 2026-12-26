@@ -14,8 +14,8 @@
  * "name"="string", "name"=dword:0000000a and "name"=hex:01,02 lines (@ is the
  * default value). Every section names a private subtree, even an empty one.
  *
- * ponytail: no RegEnumKey, and the W functions go to the real
- * registry; add them when a game needs them.
+ * ponytail: the W functions go to the real registry; add them when a game
+ * needs them.
  */
 #pragma comment(lib, "advapi32.lib")
 
@@ -98,6 +98,8 @@ static void reg_save(void) {
     FILE* f = fopen(g_reg_file, "w");
     if (!f) return;
     fprintf(f, "REGEDIT4\n");
+    for (int i = 0; i < g_reg_nroots; i++)      /* a subtree the game deleted whole stays private */
+        if (reg_key(g_reg_roots[i], 0) < 0) fprintf(f, "\n[%s]\n", g_reg_roots[i]);
     for (int k = 0; k < g_reg_nkeys; k++) {
         if (reg_private(g_reg_keys[k]) != 1) continue;
         fprintf(f, "\n[%s]\n", g_reg_keys[k]);
@@ -141,6 +143,8 @@ static LONG WINAPI reg_QueryValueExA(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPD
 static LONG WINAPI reg_SetValueExA(HKEY, LPCSTR, DWORD, DWORD, const BYTE*, DWORD);
 static LONG WINAPI reg_EnumValueA(HKEY, DWORD, LPSTR, LPDWORD, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
 static LONG WINAPI reg_DeleteValueA(HKEY, LPCSTR);
+static LONG WINAPI reg_EnumKeyExA(HKEY, DWORD, LPSTR, LPDWORD, LPDWORD, LPSTR, LPDWORD, PFILETIME);
+static LONG WINAPI reg_DeleteKeyA(HKEY, LPCSTR);
 static LONG WINAPI reg_CloseKey(HKEY);
 /* A game flushes the whole hives after saving its options (Road Rash, every
  * race). A private subtree is saved on every change already, and Windows
@@ -207,6 +211,7 @@ int native32_registry(const char* file) {
         { "RegQueryValueExA", reg_QueryValueExA }, { "RegSetValueExA", reg_SetValueExA },
         { "RegDeleteValueA", reg_DeleteValueA }, { "RegCloseKey", reg_CloseKey },
         { "RegEnumValueA", reg_EnumValueA },
+        { "RegEnumKeyExA", reg_EnumKeyExA }, { "RegDeleteKeyA", reg_DeleteKeyA },
         { "RegFlushKey", reg_FlushKey },
     };
     for (int i = 0; i < (int)(sizeof funcs / sizeof funcs[0]); i++) native32_redirect(funcs[i].name, funcs[i].fn);
@@ -306,6 +311,51 @@ static LONG WINAPI reg_DeleteValueA(HKEY h, LPCSTR name) {
     if (v) { free(v->data); *v = g_reg_vals[--g_reg_nvals]; reg_save(); }
     LeaveCriticalSection(&g_reg_lock);
     return v ? ERROR_SUCCESS : ERROR_FILE_NOT_FOUND;
+}
+
+/* The i'th key right under `path`, or -1. */
+static int reg_child(const char* path, DWORD i) {
+    size_t n = strlen(path);
+    for (int k = 0; k < g_reg_nkeys; k++) {
+        const char* p = g_reg_keys[k];
+        if (!strncmp(p, path, n) && p[n] == '\\' && !strchr(p + n + 1, '\\') && !i--) return k;
+    }
+    return -1;
+}
+
+static LONG WINAPI reg_EnumKeyExA(HKEY h, DWORD i, LPSTR name, LPDWORD nname, LPDWORD res, LPSTR cls, LPDWORD ncls, PFILETIME t) {
+    if (!reg_mine(h)) return RegEnumKeyExA(h, i, name, nname, res, cls, ncls, t);
+    LONG r = ERROR_NO_MORE_ITEMS;
+    EnterCriticalSection(&g_reg_lock);
+    const char* path = g_reg_keys[(uint32_t)(uintptr_t)h - REG_HANDLE0];
+    int k = *path ? reg_child(path, i) : -1;
+    if (k >= 0) {
+        const char* leaf = g_reg_keys[k] + strlen(path) + 1;
+        r = strlen(leaf) >= *nname ? ERROR_MORE_DATA : ERROR_SUCCESS;
+        if (!r) strcpy(name, leaf), *nname = (DWORD)strlen(leaf);
+    }
+    LeaveCriticalSection(&g_reg_lock);
+    if (ncls) *ncls = 0;
+    if (t) memset(t, 0, sizeof *t);
+    return r;
+}
+
+/* A key with keys under it stays, as on Windows NT. Its place is only
+ * emptied: a handle is its number. */
+static LONG WINAPI reg_DeleteKeyA(HKEY h, LPCSTR sub) {
+    char path[MAX_PATH];
+    if (!reg_path((uint32_t)(uintptr_t)h, sub, path)) return RegDeleteKeyA(h, sub);
+    EnterCriticalSection(&g_reg_lock);
+    int k = reg_key(path, 0);
+    LONG r = k < 0 ? ERROR_FILE_NOT_FOUND : reg_child(path, 0) >= 0 ? ERROR_ACCESS_DENIED : ERROR_SUCCESS;
+    if (!r) {
+        g_reg_keys[k][0] = 0;
+        for (int i = g_reg_nvals - 1; i >= 0; i--)
+            if (g_reg_vals[i].key == k) free(g_reg_vals[i].data), g_reg_vals[i] = g_reg_vals[--g_reg_nvals];
+        reg_save();
+    }
+    LeaveCriticalSection(&g_reg_lock);
+    return r;
 }
 
 static LONG WINAPI reg_CloseKey(HKEY h) { return reg_mine(h) ? ERROR_SUCCESS : RegCloseKey(h); }

@@ -70,6 +70,7 @@ static void rect(float x0, float y0, float x1, float y1, uint32_t c0, uint32_t c
 }
 
 int main(int argc, char** argv) {
+    if (argc > 1 && !strcmp(argv[1], "ss")) g_gpu3d.ss = 2;   /* all of it again, twice the size */
     if (!gpu3d_open(NULL, W, H)) { printf("FAIL no Direct3D 11\n"); return 1; }
     printf("adapter: %s\n", gpu3d_adapter());
     g_gpu3d.msaa = 1;
@@ -266,6 +267,32 @@ int main(int argc, char** argv) {
         expect("2D rows: holes again after it", 15, 305, 0xFF0000, 1);
     }
 
+    {   /* addressing across and down apart: the 2x2 texture three times each way */
+        static const struct { int u, v; uint32_t right, down; } m[] = {      /* the color 1.25 across, and 1.25 down */
+            { 0, 0, 0xFF0000, 0xFF0000 }, { 1, 0, 0x00FF00, 0x0000FF }, { 1, 1, 0x00FF00, 0xFF0000 }, { 0, 2, 0xFF0000, 0x0000FF },
+            { 2, 1, 0x00FF00, 0xFF0000 },
+        };
+        ti.bits = tex4;
+        gpu3d_tex* four = NULL;
+        gpu3d_texture(&four, 1, &ti);
+        for (int i = 0; i < 5; i++) {
+            gpu3d_state s = base();
+            s.tex = four, s.clamp = m[i].u, s.clampv = m[i].v;
+            gpu3d_vertex v[4] = { { 100, 100, .5f, 1, ~0u, 0, 0, 0 }, { 220, 100, .5f, 1, ~0u, 0, 3, 0 },
+                                  { 220, 220, .5f, 1, ~0u, 0, 3, 3 }, { 100, 220, .5f, 1, ~0u, 0, 0, 3 } };
+            uint16_t ix[6] = { 0, 1, 2, 0, 2, 3 };
+            gpu3d_begin(NULL, -1);
+            gpu3d_triangles(v, 4, ix, 6, &s);
+            gpu3d_present(NULL, -1);
+            char what[60];
+            snprintf(what, sizeof what, "addressing %d across, %d down: right", m[i].u, m[i].v);
+            expect(what, 150, 110, m[i].right, 1);
+            snprintf(what, sizeof what, "addressing %d across, %d down: below", m[i].u, m[i].v);
+            expect(what, 110, 150, m[i].down, 1);
+        }
+        gpu3d_texture_free(&four);
+    }
+
     for (int ms = 1; ms <= 4; ms += 3) {   /* the depth, read back in the game's coordinates, the 3D wider than them */
         const float* z = NULL;
         g_gpu3d.msaa = ms;
@@ -282,6 +309,18 @@ int main(int argc, char** argv) {
         check(ms > 1 ? "depth read back, multisampled" : "depth read back",
               z && z[150 * 640 + 101] == 0.25f && z[150 * 640 + 198] == 0.25f && z[150 * 640 + 98] == 1 &&
               z[150 * 640 + 201] == 1 && z[98 * 640 + 150] == 1);
+    }
+
+    for (int ms = 1; ms <= 4; ms += 3) {   /* a pixel half covered: averaged with ss, with one sample too */
+        g_gpu3d.msaa = ms, g_gpu3d.ss = 2;
+        gpu3d_view(640, 480, 1.5f), gpu3d_view(640, 480, 1.0f);
+        gpu3d_state s = base();
+        gpu3d_begin(NULL, -1);
+        rect(100, 100, 150, 200, 0xFFFF0000, 0xFFFF0000, 0, &s);
+        gpu3d_present(NULL, -1);
+        expect("ss: inside", 120, 150, 0xFF0000, 0);
+        expect("ss: its edge", 150, 150, 0x800000, 2);
+        expect("ss: outside", 152, 150, 0, 0);
     }
 
     {   /* the mouse: a client point to the game's */

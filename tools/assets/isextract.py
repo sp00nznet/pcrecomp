@@ -159,7 +159,8 @@ class FileDescriptor:
             self.expanded_size = struct.unpack_from('<I', data, offset + 0x0A)[0]
             self.compressed_size = struct.unpack_from('<I', data, offset + 0x0E)[0]
             self.data_offset = struct.unpack_from('<I', data, offset + 0x26)[0]
-            self.md5 = data[offset + 0x2A:offset + 0x3A]
+            # InstallShield 5.0 (version 0x01000004, major 0) keeps no MD5: the next descriptor starts there.
+            self.md5 = data[offset + 0x2A:offset + 0x3A] if major_version == 5 else b'\x00' * 16
             self.volume = None
         else:
             self.flags = struct.unpack_from('<H', data, offset + 0x00)[0]
@@ -679,6 +680,9 @@ def _selftest():
     assert fd5.name_offset == 0x1111 and fd5.directory_index == 3
     assert fd5.expanded_size == 999 and fd5.data_offset == 0x4000
     assert fd5.is_obfuscated
+    v5[0x2A:0x3A] = md5
+    assert FileDescriptor(bytes(v5), 0, major_version=5).md5 == md5
+    assert not any(FileDescriptor(bytes(v5), 0, major_version=0).md5), '5.0 has no MD5'
 
     # Deobfuscation must be an involution-free but *resumable* stream: running
     # it over two halves has to match running it over the whole.

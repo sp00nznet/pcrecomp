@@ -74,6 +74,7 @@ typedef struct {
     gpu3d_tex* tex2;           /* stage 1's texture (NULL: D3DTA_TEXTURE is white) */
     int linear2, clamp2;       /* its filter and addressing, as linear and clamp */
     const float* uv2;          /* stage 1's coordinates: u, v for each vertex of the draw; NULL: the first set */
+    int clampv, clampv2;       /* addressing down, where it is not as across (clamp, clamp2): 1 wrap, 2 clamp, 3 mirror; 0 the same */
 } gpu3d_state;
 
 enum { GPU3D_SHARP, GPU3D_SMOOTH, GPU3D_CRT, GPU3D_NEAREST, GPU3D_INTEGER };   /* present's order */
@@ -85,8 +86,10 @@ typedef struct {
     int filter;                /* the 3D's textures, GPU3D_FILTER_*: the game's choice, or better */
     int msaa;                  /* the 3D's samples a pixel: 1, 2, 4, 8 */
     int vsync;                 /* presents wait for the display */
+    int ss;                    /* 2: the 3D is drawn twice as large each way and scaled down, over the samples (its
+                                * textures and cut-out edges too); 0 or 1: at the picture's size */
 } gpu3d_settings;
-extern gpu3d_settings g_gpu3d;   /* { sharp, anisotropic, 4, 0 }; change them any time */
+extern gpu3d_settings g_gpu3d;   /* { sharp, anisotropic, 4, 0, 0 }; change them any time */
 
 /* Direct3D 11 for hwnd's client area (a swap chain of its own: flip model,
  * Alt+Enter left to the title), or with hwnd NULL offscreen at w x h. The

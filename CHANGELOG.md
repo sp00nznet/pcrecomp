@@ -5,6 +5,71 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### gpu3d: twice the size, scaled down (`g_gpu3d.ss`)
+- 2: the 3D is drawn twice as large each way and averaged, on top of the samples: cut-out edges, thin lines and
+  textures in the distance stop crawling. 0 (the default) or 1: nothing changes. The self-test has its cases.
+
+### gpu3d: `g_d3d6.stretch`, Hor+ for a game that squeezes a wider view into its screen
+- A title asked for each draw with where it lies across: its x's about the view's middle times the answer. A game whose
+  projection is made wider keeps culling and clipping by it, and its 3D goes out to the sides while its panel stays as it
+  was. NULL (the default): nothing changes. Extreme-G 2's wider view uses it.
+
+### gpu3d: Direct3D 7
+- `d3d7_attach` (`d3d6.h`, `d3d7.c`): Direct3D 7 for a game on Windows' own DirectDraw, as `d3d6_attach` is Direct3D 6:
+  one hardware device, `DrawPrimitive` in every form, vertex buffers, and transform, lighting, fog and generated texture
+  coordinates on the CPU, cut at the near plane. Test Drive 6. What it leaves out (state blocks, vertex blending, user
+  clip planes, stencil) is logged once each.
+- Vertices already on the screen are cut at a viewport smaller than the target too, as Direct3D does unless told not
+  to. Test Drive 6 draws its map through one, and the road ran on over the whole picture.
+
+### native32: DirectInput 7
+- `DirectInputCreateEx`'s `IDirectInput7` is wrapped as the older ones are (`EnumDevices`, `CreateDevice` and its own
+  `CreateDeviceEx`), so the pad and a harness's keys reach a game that asks for it. Test Drive 6.
+
+### native32: the private registry's keys, listed and deleted
+- `native32_registry` answers `RegEnumKeyExA` and `RegDeleteKeyA` for its private subtrees. Test Drive 6 deletes its own
+  settings from the leaves up, which went to Windows with a private handle and never ended. `reg32_selftest.c`.
+- A private subtree the game deleted whole is still named in the file, so it is private in the next run too.
+
+### gpu3d: the texture addressing states that set both ways
+- `D3DRENDERSTATE_TEXTUREADDRESS` and `D3DTSS_ADDRESS` set across and down at once in Direct3D. `d3d6` kept them and read
+  only the ones for each way, so a game that uses them always repeated its textures. They set both now.
+
+### gpu3d: one-level mip chains of any size
+- On a desktop with a display driver, DirectDraw refuses a mip chain (`DDSCAPS_MIPMAP`) whose size is no power of two.
+  `d3d6` asks again without the chain when it has one level. In a window, most of Extreme-G 2 came out white, its texts
+  too; under `--headless` there is no driver and nothing was refused, so no headless run showed it.
+
+### gpu3d: a texture's addressing across and down are apart
+- `D3DRENDERSTATE_TEXTUREADDRESSV` and `D3DTSS_ADDRESSV` were not read: down was addressed as across. `gpu3d_state`'s new
+  `clampv` and `clampv2` hold it (0, as before: the same as across). Extreme-G 2 clamps one way and repeats the other.
+
+### gpu3d: `g_d3d6.texture_caps`
+- Bits a title adds to the texture caps `GetCaps` reports. The RGB device's caps, which stand in for a hardware device's,
+  are without `D3DPTEXTURECAPS_ALPHA`: Extreme-G 2 took clamping for missing as well and asked for 264-wide textures.
+
+### native32: SuspendThread and ResumeThread between guest threads
+- A guest thread suspended by another is stopped at the machine lock, where it holds nothing, instead of wherever it is:
+  inside a native call it could hold the process heap's lock, and the caller's next allocation waited for it forever.
+  Miles 4 suspends the game's thread around each mix; Extreme-G 2 hung as it loaded its sounds.
+
+### isextract: no false MD5 warnings on InstallShield 5.0
+- A cabinet of version `0x01000004` keeps no MD5s; the start of the next file's record was read as one, and every file
+  of Extreme-G 2's disc "mismatched".
+
+### native32: GetDeviceState comes back too
+- `native32_input_reacquire` covers `GetDeviceState` as it did `GetDeviceData`: S.C.A.R.S. acquires its keyboard once,
+  and had none for good when its window was not in front at that moment.
+
+### gpu3d: an indexed draw takes only the vertices it uses
+- S.C.A.R.S. names its whole buffer, 1024 or 4096 vertices, at each of a frame's 700 polygons: all were copied and
+  sent, and nothing was batched. Now the range its indices span.
+
+### gpu3d: FindDevice finds the hardware device
+- Windows' own `FindDevice` finds no hardware (there is no HAL any more). A search by `bHardware` or by the HAL's
+  GUID now finds the device `EnumDevices` already lists, with descriptions of the caller's size. S.C.A.R.S. asks
+  Direct3D 5 for its device this way and closed without one. A DirectX 3 caller's result is no longer written past its end.
+
 ### Lifter: a register in an address may be 0
 - A register added to a table's address, or to a register that may hold one, is lifted as `RECOMP_INDEX(reg)`:
   `[eax + 0x1001E910]`, or `[eax + esi]` after `mov esi, 0x1001E910`. In a flat-memory build MSVC (19.44, `/O1` and
