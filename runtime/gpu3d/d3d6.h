@@ -61,6 +61,10 @@ extern d3d6_settings g_d3d6;   /* { 1, 1.0, 0, 0, 0, 1, NULL, 0, 0, 0, 1 } */
  * depth the games of the day drew in (force16). */
 void d3d6_attach(void* ddraw);
 
+/* After the game's DirectDrawCreateEx, with the IDirectDraw7 it got: Direct3D 7
+ * the same way (d3d7.c), its transform and lighting done here. */
+void d3d7_attach(void* ddraw7);
+
 /* The game's window (its primary's clipper's), known from the first
  * present; NULL before. gpu3d draws into it unless offscreen. For
  * present_attach, and a harness's posted input. */

@@ -5,6 +5,12 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### gpu3d: Direct3D 7
+- `d3d7_attach` (`d3d6.h`, `d3d7.c`): Direct3D 7 for a game on Windows' own DirectDraw, as `d3d6_attach` is Direct3D 6:
+  one hardware device, `DrawPrimitive` in every form, vertex buffers, and transform, lighting, fog and generated texture
+  coordinates on the CPU, cut at the near plane. Test Drive 6. What it leaves out (state blocks, vertex blending, user
+  clip planes, stencil) is logged once each.
+
 ### native32: DirectInput 7
 - `DirectInputCreateEx`'s `IDirectInput7` is wrapped as the older ones are (`EnumDevices`, `CreateDevice` and its own
   `CreateDeviceEx`), so the pad and a harness's keys reach a game that asks for it. Test Drive 6.
