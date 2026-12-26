@@ -46,6 +46,8 @@ static volatile LONG g_mouse_dx, g_mouse_dy, g_mouse_dz;
 static volatile uint8_t g_mouse_btn[8], g_keys256[256];
 
 void native32_input_synthetic(int on) { g_di_synth = on; }
+static int g_di_keep;
+void native32_input_reacquire(int on) { g_di_keep = on; }
 /* A device the guest waits on (SetEventNotification) is told input arrived. */
 static void di_signal(int kind) {
     for (int i = 0; i < 16; i++) if (g_di_devs[i].kind == kind && g_di_devs[i].ev) SetEvent(g_di_devs[i].ev);
@@ -130,6 +132,7 @@ static int di_kind(void* dev) {
 
 static HRESULT WINAPI di_acquire(void* self) {
     HRESULT hr = g_di_acquire(self);
+    if (g_di_keep && hr == E_ACCESSDENIED) hr = 0;      /* not in front: di_data tries again */
     return di_synth() && di_kind(self) ? 0 : hr;
 }
 static HRESULT WINAPI di_unacquire(void* self) {
@@ -165,7 +168,15 @@ static HRESULT WINAPI di_event(void* self, HANDLE ev) {
 }
 static HRESULT WINAPI di_data(void* self, DWORD cb, void* rg, DWORD* n, DWORD flags) {
     int kind = di_synth() ? di_kind(self) : 0, i;
-    if (!kind) return g_di_data(self, cb, rg, n, flags);
+    if (!kind) {
+        DWORD want = n ? *n : 0;
+        HRESULT hr = g_di_data(self, cb, rg, n, flags);
+        if (g_di_keep && (hr == DIERR_NOTACQUIRED || hr == DIERR_INPUTLOST) && g_di_acquire(self) >= 0) {
+            if (n) *n = want;
+            hr = g_di_data(self, cb, rg, n, flags);
+        }
+        return hr;
+    }
     if (!n) return E_POINTER;
     for (i = 0; i < 16 && g_di_devs[i].dev != self; i++) ;
     LONG last = g_di_seq[kind], cur = g_di_devs[i].seq;

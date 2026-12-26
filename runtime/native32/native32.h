@@ -304,6 +304,11 @@ void native32_on_present_take(int (*cb)(void* surface, int version, const void* 
  * native32_headless, where real devices cannot be acquired; dx/dy/dz add up
  * until the next GetDeviceState; b is the button (0 left), dik a DIK_ code. */
 void native32_input_synthetic(int on);
+/* Off by default. For a game that acquires its devices once, at start, and drops
+ * the keyboard for good when its window is not in front just then (a click
+ * elsewhere, a launcher): that Acquire answers yes, and a buffered read
+ * (GetDeviceData) of a device not acquired tries again. */
+void native32_input_reacquire(int on);
 void native32_input_mouse(int dx, int dy, int dz);
 void native32_input_button(int b, int down);
 void native32_input_key(int dik, int down);
