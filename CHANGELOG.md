@@ -5,6 +5,14 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Lifter: a register in an address may be 0
+- A register added to a table's address, or to a register that may hold one, is lifted as `RECOMP_INDEX(reg)`:
+  `[eax + 0x1001E910]`, or `[eax + esi]` after `mov esi, 0x1001E910`. In a flat-memory build MSVC (19.44, `/O1` and
+  `/O2`) took such a register for a pointer, so not 0, and dropped the code behind a later `test reg, reg; jz`. Found on
+  Test Drive 6's Bink films, which ran off their buffers when built with cl and played when built with clang-cl. It
+  costs nothing, and clang-cl and gcc builds do not change. A title built with cl needs a new lift. `test_table_index.py`.
+- A title with a `recomp_types.h` of its own needs `#define RECOMP_INDEX(r) (r)` in it.
+
 ### runtime/dos32/mss.c: a title's own dos32_on_poll stays
 - Installing the Miles driver replaced the host's `dos32_on_poll`; it is now called after the library's, as `sb.c` does.
   A title that runs its script from there (a virtual clock) works with Miles too. Once only, however often the

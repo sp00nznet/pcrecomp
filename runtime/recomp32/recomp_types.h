@@ -315,6 +315,20 @@ void     recomp_set_if(uint32_t on);   /* popf */
 void     recomp_hlt(void);
 void     recomp_set_seg(int sreg, uint32_t selector);
 
+/* A register in an address that may be a table's: `mov cl, [eax + 0x1001E910]`,
+ * or `[eax + esi]` with the table in either. Once it has read or written through
+ * a register plus a constant, MSVC (19.44, /O1 and /O2) takes the register for a
+ * pointer, so not 0, and drops the code behind a later `test eax, eax; jz`: Bink
+ * lost the branch for code 0 and its films ran off the end of their buffers.
+ * Split in two and put together again the register is the same number, the
+ * instruction is the same one, and nothing is assumed (of two registers the lifter
+ * marks one: two marks in one address MSVC does compute). A g_mem_base added at run
+ * time (neither flat nor fixed when built) is no constant: nothing to do there. */
+#if defined(_MSC_VER) && !defined(__clang__) && (defined(RECOMP_FLAT_MEMORY) || defined(RECOMP_MEM_BASE))
+#define RECOMP_INDEX(r) (((uint32_t)(r) >> 1) * 2u + ((uint32_t)(r) & 1u))
+#else
+#define RECOMP_INDEX(r) (r)
+#endif
 #define MEM8(addr)   (*(volatile uint8_t  *)ADDR(addr))
 #define MEM16(addr)  (*(volatile uint16_t *)ADDR(addr))
 #define MEM32(addr)  (*(volatile uint32_t *)ADDR(addr))
