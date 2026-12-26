@@ -340,10 +340,11 @@ static int cut_screen(int* nv, int ni, int sides) {
         int a = g_i[i], b = g_i[i + 1], e = g_i[i + 2], k = *nv;
         if (a >= n || b >= n || e >= n) continue;
         m = clip_tri(a, b, e, sides, nv, m);
-        int flat = g_v[a].sz == g_v[b].sz && g_v[b].sz == g_v[e].sz;   /* its depth to the bit: the map's corners hide the map by being as near */
+        /* its depth to the bit, and so its rhw too (the shader multiplies by w): the map's corners hide the map by being as near */
+        int flat = g_v[a].sz == g_v[b].sz && g_v[b].sz == g_v[e].sz, flatw = g_v[a].rhw == g_v[b].rhw && g_v[b].rhw == g_v[e].rhw;
         for (; k < *nv; k++) {
             const float* c = g_clip[k];
-            g_v[k].sx = ox + c[0] / c[3] * hw, g_v[k].sy = oy - c[1] / c[3] * hh, g_v[k].rhw = 1.0f / c[3];
+            g_v[k].sx = ox + c[0] / c[3] * hw, g_v[k].sy = oy - c[1] / c[3] * hh, g_v[k].rhw = flatw ? g_v[a].rhw : 1.0f / c[3];
             g_v[k].sz = flat ? g_v[a].sz : c[2] / c[3];
         }
     }
