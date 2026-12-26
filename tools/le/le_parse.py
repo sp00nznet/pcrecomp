@@ -49,6 +49,32 @@ class LEError(Exception):
 
 
 class LEImage:
+    @classmethod
+    def from_dos4g(cls, data):
+        """Read an LE bound after an MZ loader and DOS/16M BW modules.
+
+        BW counts full pages plus a tail, while MZ includes the partial
+        page in its page count. LE offsets are relative to the nested MZ.
+        Do not scan the payload for signatures.
+        """
+        if data[:2] != b"MZ" or len(data) < 64:
+            raise LEError("missing DOS/4G loader")
+        tail, pages = struct.unpack_from("<HH", data, 2)
+        if not pages or tail >= 512:
+            raise LEError("invalid DOS/4G loader length")
+        pos = (pages - bool(tail)) * 512 + tail
+        while data[pos:pos + 2] == b"BW":
+            if pos + 6 > len(data):
+                raise LEError("truncated DOS/16M header")
+            tail, pages = struct.unpack_from("<HH", data, pos + 2)
+            size = pages * 512 + tail
+            if tail >= 512 or size < 6:
+                raise LEError("invalid DOS/16M module length")
+            pos += size
+        if pos + 64 > len(data) or data[pos:pos + 2] != b"MZ":
+            raise LEError("missing bound MZ executable")
+        return cls(data[pos:])
+
     def __init__(self, data):
         self.data = data
         if data[:2] != b"MZ":
@@ -249,6 +275,92 @@ def _plausible_code(img, lo, target, window=4096):
         if ins.mnemonic in ("ret", "retf", "jmp", "iretd"):
             return True
     return False
+
+
+def relocated_immediates(img, lo, relocs, start, end):
+    """Yield (fixup site, target) candidates for PUSH imm32 and MOV r32,imm32.
+
+    The opcode and the entire offset must be in [start, end). This is a
+    byte-pattern search, not an instruction boundary check. The caller
+    distinguishes callback arguments from data and other relocated values.
+    """
+    if not lo <= start <= end <= lo + len(img):
+        raise ValueError("Invalid immediate interval")
+    for r in relocs:
+        at = r["at"]
+        if r["type"] != SRC_OFF32 or not start < at <= end - 4:
+            continue
+        opcode = img[at - lo - 1]
+        if opcode == 0x68 or 0xB8 <= opcode <= 0xBF:
+            yield at, r["target"]
+
+
+def relocated_stores(img, lo, relocs, start, end):
+    """Yield (fixup site, target) for candidate MOV [mem], imm32 stores.
+
+    Some libraries build callback tables at runtime. Check that the fixup
+    names the immediate, not the destination displacement. The caller picks
+    the source interval and decides which stored values are code addresses.
+    """
+    from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+    from capstone.x86 import X86_OP_MEM
+
+    if not lo <= start <= end <= lo + len(img):
+        raise ValueError("Invalid store interval")
+    md = Cs(CS_ARCH_X86, CS_MODE_32)
+    md.detail = True
+    for r in relocs:
+        at = r["at"]
+        if r["type"] != SRC_OFF32 or not start <= at <= end - 4:
+            continue
+        # C7 /0, optional SIB, and up to four displacement bytes.
+        for pc in range(at - 2, max(start, at - 7) - 1, -1):
+            if img[pc - lo] != 0xC7:
+                continue
+            ins = next(md.disasm(bytes(img[pc - lo:at - lo + 4]), pc, count=1), None)
+            if (ins and ins.mnemonic == "mov" and ins.operands[0].type == X86_OP_MEM
+                    and ins.imm_size == 4 and pc + ins.imm_offset == at):
+                yield at, r["target"]
+                break
+
+
+def relocated_callbacks(img, lo, relocs, start, end):
+    """Candidate flat callbacks passed or stored by code in [start, end).
+
+    Require targets in the same code interval. A target that is itself
+    an OFF32 fixup points at a relocated pointer slot (often a vtable).
+    Leave other embedded data and program-specific exclusions to the caller.
+    """
+    relocs = list(relocs)
+    slots = {r["at"] for r in relocs if r["type"] == SRC_OFF32}
+    return sorted({target for scan in (relocated_immediates, relocated_stores)
+                   for _, target in scan(img, lo, relocs, start, end)
+                   if start <= target < end and target not in slots})
+
+
+def watcom_destructors(img, lo, relocs, end, tables):
+    """Read Watcom C++ tag-3 lists in flat code [lo, end).
+
+    Supply (linear table address, number of pairs) for each verified list.
+    The leading 3 is a tag, independent of the list length. Each pair has
+    two absolute LE fixups, a code callback followed by its object address.
+    Table locations and any code following a list remain caller decisions.
+    """
+    if not lo < end <= lo + len(img):
+        raise ValueError("Invalid destructor code interval")
+    slots = {r["at"]: r["target"] for r in relocs if r["type"] == SRC_OFF32}
+    callbacks = set()
+    for table, count in tables:
+        stop = table + 4 + 8 * count
+        if count < 1 or table < lo or stop > end or struct.unpack_from("<I", img, table - lo)[0] != 3:
+            raise ValueError(f"Invalid destructor list at {table:08x}")
+        for at in range(table + 4, stop, 8):
+            callback, obj = struct.unpack_from("<II", img, at - lo)
+            if (slots.get(at) != callback or slots.get(at + 4) != obj
+                    or not lo <= callback < end or not end <= obj < lo + len(img)):
+                raise ValueError(f"Invalid destructor pair at {at:08x}")
+            callbacks.add(callback)
+    return sorted(callbacks)
 
 
 def code_pointers(objs, relocs, img=None, lo=0):

@@ -10,7 +10,8 @@
  *
  * The card plays as the mixer pulls it. One generator voice (audio_play_gen) reads the DMA
  * channel at the DSP's rate and runs the FM chip at its own, both taken to the output's rate
- * by linear interpolation. A block ends when the mixer has taken its last byte; the program's
+ * by linear interpolation. The 4-bit ADPCM path holds each decoded sample for one DSP period.
+ * A block ends when the mixer has taken its last sample. The program's
  * handler sees the interrupt at its next poll. FM writes keep their timing within a block:
  * each is stamped with the clock and played at its place between two mixes, a block late.
  *
@@ -18,11 +19,16 @@
  *
  * ponytail: an FM timer reads as expired as soon as it is started: detection code waits
  * ~80 us in a loop of port reads, which takes no time here. No timer interrupts (a
- * Sound Blaster never wired them). Not here: recording, ADPCM,
+ * Sound Blaster never wired them). Not here: recording, 2- and 3-bit ADPCM,
  * the MPU-401, the mixer chip's volumes (kept, not applied) and moving the card's interrupt or
  * DMA through the mixer's 80h and 81h (they read as the host set them).
  */
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include "compat.h"
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +38,7 @@
 #include "audio.h"
 #include "opl3.h"
 #include "sb.h"
+#include "sb_adpcm.h"
 
 static CRITICAL_SECTION lock;
 static int base = 0x220, irq_line = 7, dma_ch = 1, dma16_ch;   /* dma16_ch 0: a Pro */
@@ -120,7 +127,7 @@ static void dma_out(uint32_t p, uint8_t v) {
 
 /* ---- the DSP ------------------------------------------------------------------------------ */
 
-enum { IDLE, SINGLE, AUTO, SILENCE };
+enum { IDLE, SINGLE, AUTO, SILENCE, ADPCM4 };
 static struct {
     int resetting;
     uint8_t q[64], last;                                 /* what it has for the program to read */
@@ -135,6 +142,9 @@ static struct {
     uint32_t len;                                        /* the block's length */
     double pos;                                          /* between prev and cur, 0..1 */
     int prev[2], cur[2];
+    sb_adpcm4 decoder;
+    int adpcm_ticks;  /* remaining sample time, in 1 / (rate * mixer rate) seconds */
+    int reference;
     volatile LONG irq;                                   /* a block ended: raise the interrupt */
     int pending;                                         /* the 16's mixer register 82h: 1 the 8-bit one, 2 the 16-bit */
     uint8_t mix_idx, mix[256];
@@ -184,6 +194,12 @@ static void run(void) {
     case 0x40: dsp.rate = 1000000 / (256 - dsp.arg[0]); dsp.frames = 0; break;
     case 0x41: case 0x42: dsp.rate = dsp.arg[0] << 8 | dsp.arg[1]; dsp.frames = dma16_ch != 0; break;
     case 0x48: dsp.block = n; break;
+    case 0x74: case 0x75:
+        start(ADPCM4, n + 1, 0, 0, 0);
+        dsp.reference = dsp.cmd == 0x75;
+        sb_adpcm4_start(&dsp.decoder, -1);
+        dsp.adpcm_ticks = 0;
+        break;
     case 0x80: start(SILENCE, n + 1, 0, 0, 0); break;
     case 0xD0: case 0xD5: dsp.paused = 1; break;
     case 0xD1: dsp.speaker = 1; break;
@@ -229,6 +245,7 @@ static void dsp_write(uint8_t v) {
 
 static void dsp_reset(void) {
     dsp.mode = IDLE; dsp.paused = 0; dsp.need = 0; dsp.speaker = dma16_ch != 0; dsp.irq = 0; dsp.pending = 0;
+    sb_adpcm4_start(&dsp.decoder, 128);
     dsp.qr = dsp.qw = 0;
     reply(0xAA);
 }
@@ -267,6 +284,38 @@ static void fetch(void) {
         return;
     }
     read_frame(dsp.cur);
+}
+
+/* Hold each nibble for one sample period. The reference counts towards
+ * the DMA length but produces no sample. Keep the low nibble even after
+ * the DMA controller has reached terminal count and masked the channel. */
+static int adpcm_frame(int orate) {
+    if (dsp.reference) {
+        int v = dma_read(dma_ch);
+        if (v < 0) return 0;
+        sb_adpcm4_start(&dsp.decoder, v);
+        dsp.reference = 0;
+        --dsp.left;
+    }
+    /* One decoder sample spans orate ticks, one output frame spans rate.
+     * Use integer time so a fractional ratio cannot delay the final IRQ. */
+    while (dsp.adpcm_ticks < dsp.rate && (dsp.left || dsp.decoder.pending)) {
+        int v = 0;
+        if (!dsp.decoder.pending) {
+            v = dma_read(dma_ch);
+            if (v < 0) return 0;
+            --dsp.left;
+        }
+        sb_adpcm4_next(&dsp.decoder, v);
+        dsp.adpcm_ticks += orate;
+    }
+    int sample = dsp.adpcm_ticks ? (dsp.decoder.sample - 128) * 256 : 0;
+    dsp.adpcm_ticks -= dsp.rate;
+    if (dsp.adpcm_ticks <= 0 && !dsp.left && !dsp.decoder.pending) {
+        dsp.mode = IDLE;
+        block_end();
+    }
+    return sample;
 }
 
 /* ---- the FM chip -------------------------------------------------------------------------- */
@@ -318,9 +367,14 @@ static void render(int16_t* out, int frames, void* user) {
         int s[2];
         for (int c = 0; c < 2; c++) s[c] = fm_a[c] + (int)((int64_t)(fm_b[c] - fm_a[c]) * fm_phase / orate);
         if (dsp.mode != IDLE && !dsp.paused && dsp.rate > 0) {
-            for (dsp.pos += (double)dsp_frames() / orate; dsp.pos >= 1.0; dsp.pos -= 1.0) fetch();
-            if (dsp.speaker)
-                for (int c = 0; c < 2; c++) s[c] += dsp.prev[c] + (int)((dsp.cur[c] - dsp.prev[c]) * dsp.pos);
+            if (dsp.mode == ADPCM4) {
+                int sample = adpcm_frame(orate);
+                if (dsp.speaker) { s[0] += sample; s[1] += sample; }
+            } else {
+                for (dsp.pos += (double)dsp_frames() / orate; dsp.pos >= 1.0; dsp.pos -= 1.0) fetch();
+                if (dsp.speaker)
+                    for (int c = 0; c < 2; c++) s[c] += dsp.prev[c] + (int)((dsp.cur[c] - dsp.prev[c]) * dsp.pos);
+            }
         }
         for (int c = 0; c < 2; c++) out[f * 2 + c] = (int16_t)(s[c] > 32767 ? 32767 : s[c] < -32768 ? -32768 : s[c]);
     }

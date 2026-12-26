@@ -116,44 +116,56 @@ int recomp_mem_read8(CPU *cpu, uint32_t addr, uint8_t *out);   /* 1 = handled */
 #endif
 
 /* ---------- Memory access ---------- */
-static inline uint8_t mem_read8(CPU *cpu, uint16_t seg, uint16_t off)
+/* Truncate the effective offset once, before translating it. The bytes
+ * of one operand are consecutive in the flat real-mode memory model.
+ * Keep hook calls in increasing address order for devices with latches. */
+static inline uint8_t mem_read8_at(CPU *cpu, uint32_t addr)
 {
 #ifdef RECOMP_MEM_HOOK
     uint8_t v;
-    if (recomp_mem_read8(cpu, seg_off(seg, off), &v)) return v;
+    if (recomp_mem_read8(cpu, addr, &v)) return v;
 #endif
-    return cpu->mem[seg_off(seg, off)];
+    return cpu->mem[addr];
+}
+
+static inline uint16_t mem_read16_at(CPU *cpu, uint32_t addr)
+{
+    uint16_t lo = mem_read8_at(cpu, addr);
+    return lo | ((uint16_t)mem_read8_at(cpu, addr + 1) << 8);
+}
+
+static inline void mem_write8_at(CPU *cpu, uint32_t addr, uint8_t val)
+{
+#ifdef RECOMP_MEM_HOOK
+    if (recomp_mem_write8(cpu, addr, val)) return;
+#endif
+    cpu->mem[addr] = val;
+}
+
+static inline void mem_write16_at(CPU *cpu, uint32_t addr, uint16_t val)
+{
+    mem_write8_at(cpu, addr, (uint8_t)val);
+    mem_write8_at(cpu, addr + 1, (uint8_t)(val >> 8));
+}
+
+static inline uint8_t mem_read8(CPU *cpu, uint16_t seg, uint16_t off)
+{
+    return mem_read8_at(cpu, seg_off(seg, off));
 }
 
 static inline uint16_t mem_read16(CPU *cpu, uint16_t seg, uint16_t off)
 {
-#ifdef RECOMP_MEM_HOOK
-    return (uint16_t)mem_read8(cpu, seg, off) |
-           ((uint16_t)mem_read8(cpu, seg, (uint16_t)(off + 1)) << 8);
-#else
-    uint32_t addr = seg_off(seg, off);
-    return (uint16_t)cpu->mem[addr] | ((uint16_t)cpu->mem[addr + 1] << 8);
-#endif
+    return mem_read16_at(cpu, seg_off(seg, off));
 }
 
 static inline void mem_write8(CPU *cpu, uint16_t seg, uint16_t off, uint8_t val)
 {
-#ifdef RECOMP_MEM_HOOK
-    if (recomp_mem_write8(cpu, seg_off(seg, off), val)) return;
-#endif
-    cpu->mem[seg_off(seg, off)] = val;
+    mem_write8_at(cpu, seg_off(seg, off), val);
 }
 
 static inline void mem_write16(CPU *cpu, uint16_t seg, uint16_t off, uint16_t val)
 {
-#ifdef RECOMP_MEM_HOOK
-    mem_write8(cpu, seg, off, (uint8_t)(val & 0xFF));
-    mem_write8(cpu, seg, (uint16_t)(off + 1), (uint8_t)(val >> 8));
-#else
-    uint32_t addr = seg_off(seg, off);
-    cpu->mem[addr] = (uint8_t)(val & 0xFF);
-    cpu->mem[addr + 1] = (uint8_t)(val >> 8);
-#endif
+    mem_write16_at(cpu, seg_off(seg, off), val);
 }
 
 /* 32-bit memory access from a 16-bit segment. A 386 in 16-bit code reads
@@ -162,15 +174,17 @@ static inline void mem_write16(CPU *cpu, uint16_t seg, uint16_t off, uint16_t va
  * at 16 bits, so it is computed as uint16_t on purpose. */
 static inline uint32_t mem_read32(CPU *cpu, uint16_t seg, uint16_t off)
 {
-    uint32_t lo = mem_read16(cpu, seg, off);
-    uint32_t hi = mem_read16(cpu, seg, (uint16_t)(off + 2));
+    uint32_t addr = seg_off(seg, off);
+    uint32_t lo = mem_read16_at(cpu, addr);
+    uint32_t hi = mem_read16_at(cpu, addr + 2);
     return lo | (hi << 16);
 }
 
 static inline void mem_write32(CPU *cpu, uint16_t seg, uint16_t off, uint32_t val)
 {
-    mem_write16(cpu, seg, off, (uint16_t)(val & 0xFFFF));
-    mem_write16(cpu, seg, (uint16_t)(off + 2), (uint16_t)(val >> 16));
+    uint32_t addr = seg_off(seg, off);
+    mem_write16_at(cpu, addr, (uint16_t)val);
+    mem_write16_at(cpu, addr + 2, (uint16_t)(val >> 16));
 }
 
 /* Data segment shortcuts (most common) */
@@ -218,16 +232,34 @@ static inline uint16_t pop16(CPU *cpu)
 static inline void push32(CPU *cpu, uint32_t val)
 {
     cpu->sp = (uint16_t)(cpu->sp - 4);
-    mem_write16(cpu, cpu->ss, cpu->sp, (uint16_t)(val & 0xFFFF));
-    mem_write16(cpu, cpu->ss, (uint16_t)(cpu->sp + 2), (uint16_t)(val >> 16));
+    mem_write32(cpu, cpu->ss, cpu->sp, val);
 }
 
 static inline uint32_t pop32(CPU *cpu)
 {
-    uint32_t lo = mem_read16(cpu, cpu->ss, cpu->sp);
-    uint32_t hi = mem_read16(cpu, cpu->ss, (uint16_t)(cpu->sp + 2));
+    uint32_t val = mem_read32(cpu, cpu->ss, cpu->sp);
     cpu->sp = (uint16_t)(cpu->sp + 4);
-    return lo | (hi << 16);
+    return val;
+}
+
+/* The internal mask need not store the fixed bit, but every FLAGS image
+ * visible on the guest stack has bit 1 set. */
+static inline uint16_t cpu_flags16(const CPU *cpu)
+{
+    return cpu->flags | 0x0002;
+}
+
+/* Transfer to a real-mode guest vector. The caller supplies the return
+ * IP, which can point into the instruction for inline 8087 operands. */
+static inline void cpu_interrupt16(CPU *cpu, uint8_t vector, uint16_t resume)
+{
+    push16(cpu, cpu_flags16(cpu));
+    cpu->flags &= ~(FLAG_IF | FLAG_TF);
+    push16(cpu, cpu->cs);
+    push16(cpu, resume);
+    uint32_t target = mem_read32(cpu, 0, vector * 4);
+    cpu->ip = (uint16_t)target;
+    cpu->cs = (uint16_t)(target >> 16);
 }
 
 /* ---------- Flags computation ---------- */

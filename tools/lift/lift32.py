@@ -496,7 +496,8 @@ class Lifter:
         # SS_BASE, 0 again once ss is flat.
         if self._ss_fn and seg in (0, X86_REG_SS) and mem.base in (X86_REG_ESP, X86_REG_EBP):
             return f"SS_BASE + ({addr})"
-        if self._seg_fn and seg in (0, X86_REG_DS) and mem.base not in (X86_REG_ESP, X86_REG_EBP):
+        if self._seg_fn and (seg == X86_REG_DS or
+                             (not seg and mem.base not in (X86_REG_ESP, X86_REG_EBP))):
             return f"DS_BASE + ({addr})"
         if seg == X86_REG_ES and (self.dos or W9X):
             return f"ES_BASE + ({addr})"
@@ -621,7 +622,11 @@ class Lifter:
         which also retires the `shift.by-zero` divergence the harness carried.
         """
         aligned = res if width >= 32 else f"((uint32_t)({res}) << {32 - width})"
-        return (f"if ({count}) {{ _flag_a = recomp_flags_pack({aligned}, _cf, 0, 0); "
+        packed = f"recomp_flags_pack({aligned}, _cf, 0, 0)"
+        if width < 32:
+            # SF and ZF use the aligned result, PF uses the original low byte.
+            packed = f"({packed} & ~4u) | (recomp_parity8((uint8_t)({res})) << 2)"
+        return (f"if ({count}) {{ _flag_a = {packed}; "
                 f"_flag_b = 0; _flag_k = FK_EFLAGS; }}")
 
     def _flag_capture(self, a, b, width=32):
@@ -1137,6 +1142,17 @@ class Lifter:
             lines.append("  _flag_k = FK_EFLAGS; _flag_a = _ov ? 0x801u : 0u; _flag_b = 0; _cf = _ov; }")
             self._flag_state = None
 
+        elif m == 'imul' and self.precise_carry and len(ops) in (2, 3):
+            # Truncated signed product. Widen before multiplying, then test
+            # whether sign extension of the stored result recovers it.
+            t = f"int{ops[0].size * 8}_t"
+            a, b = (self._fmt_read(op) for op in ops[-2:])
+            lines.append(f"{{ int64_t _product = (int64_t)({t})({a}) * ({t})({b}); {comment}")
+            lines.append(f"  {self._fmt_write(ops[0], '(uint32_t)_product')};")
+            lines.append(f"  _cf = _product != ({t})_product; _flag_k = FK_EFLAGS; "
+                         "_flag_a = _cf ? 0x801u : 0u; _flag_b = 0; }")
+            self._flag_state = None
+
         elif m == 'imul':
             # The low half of a product is the same signed or unsigned, so the
             # multiply is unsigned: a signed one that overflows is undefined in
@@ -1340,9 +1356,12 @@ class Lifter:
                 w  = op_bits(ops[0])
                 wr = self._fmt_write(ops[0], '_rv')
                 mask = '0xFFFFFFFFu' if w == 32 else f'{(1 << w) - 1}u'
-                # Through-carry rotates are w+1 bits wide (the carry is the
-                # extra bit); the plain ones are w.
-                modulo = w + 1 if m in ('rcl', 'rcr') else w
+                # A full plain rotation refreshes CF even though the data
+                # returns unchanged. Only through-carry rotates can discard
+                # complete turns. All four mask the count to five bits.
+                count = f"(({b}) & 31)"
+                if m in ('rcl', 'rcr'):
+                    count += f" % {w + 1}u"
                 if m == 'rcr':
                     step = (f"uint32_t _rb = _rv & 1u; "
                             f"_rv = ((_rv >> 1) | (_cf << {w - 1})) & {mask}; _cf = _rb;")
@@ -1355,7 +1374,7 @@ class Lifter:
                 else:  # rol
                     step = (f"uint32_t _rb = (_rv >> {w - 1}) & 1u; "
                             f"_rv = ((_rv << 1) | _rb) & {mask}; _cf = _rb;")
-                lines.append(f"{{ uint32_t _rv = ({a}) & {mask}, _rn = (({b}) & 31) % {modulo}u; "
+                lines.append(f"{{ uint32_t _rv = ({a}) & {mask}, _rn = {count}; "
                              f"for (uint32_t _i=0;_i<_rn;_i++){{ {step} }} "
                              f"if (_rn) {{ _flag_a = recomp_eflags_setcf(_flag_k, _flag_a, _flag_b, _cf, _df); "
                              f"_flag_b = 0; _flag_k = FK_EFLAGS; }} {wr}; }} {comment}")
@@ -1600,6 +1619,12 @@ class Lifter:
             else:
                 acc = {1: 'LO8(eax)', 2: 'LO16(eax)', 4: 'eax'}[size]
                 load = f"_a = {acc}; _b = {mem}(edi); edi += {step};"
+            # Like CMP, CMPS/SCAS set SF, OF, PF and AF at the element width.
+            # Keep the unshifted pair for the repetition test and borrow.
+            shift = 32 - 8 * size
+            pair = (f"_flag_a = _a << {shift}; _flag_b = _b << {shift}; " if shift
+                    else "_flag_a = _a; _flag_b = _b; ")
+            kind = f"FK_NARROW(FK_CMP, {shift})" if shift else "FK_CMP"
             if rep in ('rep', 'repe', 'repz'):
                 stop = '_a != _b'          # repeat while equal
             elif rep in ('repne', 'repnz'):
@@ -1613,8 +1638,9 @@ class Lifter:
             # returned the first node for any key.
             if stop is None:
                 lines.append(f"{{ uint32_t _a, _b; {load} "
-                             f"_flag_a = _a; _flag_b = _b; "
+                             f"{pair}"
                              f"_cf = (uint32_t)CMP_B(_a, _b); }} {comment}")
+                self._flag_width = self._insn_flag_width = 8 * size
                 self._flag_state = ('cmp', "_flag_a, _flag_b")
             else:
                 # With ECX = 0 nothing is compared and the flags are left as
@@ -1623,8 +1649,8 @@ class Lifter:
                 # strstr falls out of its search loop on exactly that.
                 lines.append(f"if (ecx) {{ uint32_t _a = 0, _b = 0; "
                              f"while (ecx) {{ {load} ecx--; if ({stop}) break; }} "
-                             f"_flag_a = _a; _flag_b = _b; "
-                             f"_cf = (uint32_t)CMP_B(_a, _b); _flag_k = FK_CMP; }} {comment}")
+                             f"{pair}"
+                             f"_cf = (uint32_t)CMP_B(_a, _b); _flag_k = {kind}; }} {comment}")
                 self._flag_state = None
             self._flag_seq += 1
 
@@ -2071,7 +2097,7 @@ class Lifter:
             # An fxam result is carried as 0x10000 | its C3..C0 bits (tested as
             # >= 0x10000: the fcom "less" state is -1, which has bit 16 set) and
             # reported verbatim.
-            sw = FPU_STATUS
+            sw = self._fpu_status()
             if ops and ops[0].type == X86_OP_REG:
                 lines.append(f"eax = (eax & 0xFFFF0000u) | {sw}; {comment}")
             elif ops and ops[0].type == X86_OP_MEM:
@@ -2208,11 +2234,16 @@ class Lifter:
             lines.append(f"{{ double _x = fp_pop(); _st[0] = atan2(_st[0], _x); }} {comment}")
 
         elif m == 'fprem' or m == 'fprem1':
-            # One fmod is the WHOLE reduction, so C2 ("incomplete, go again")
-            # must read clear: fnstsw builds the status word from _fpu_cmp,
-            # and 1 is the state whose word has C2 = 0. Code after fprem only
-            # tests C2; C0/C1/C3 hold quotient bits nothing here reads.
-            lines.append(f"_st[0] = fmod(_st[0], _st[1]); _fpu_cmp = 1; {comment}")
+            # remquo returns at least the three quotient bits required
+            # by C0, C3 and C1. Use magnitudes for the status word. FPREM
+            # truncates, so undo rounding up before publishing those bits.
+            lines.append("{ int _q = 0; double _x = _st[0], _y = _st[1];")
+            lines.append("  double _r = remquo(fabs(_x), fabs(_y), &_q);")
+            if m == 'fprem':
+                lines.append("  if (_r < 0) --_q; _st[0] = fmod(_x, _y);")
+            else:
+                lines.append("  _st[0] = signbit(_x) ? -_r : _r;")
+            lines.append(f"  _fpu_cmp = 0x10000 | ((_q & 4) << 6) | ((_q & 2) << 13) | ((_q & 1) << 9); }} {comment}")
 
         elif m == 'fscale':
             lines.append(f"_st[0] *= pow(2.0, (double)(int)_st[1]); {comment}")
@@ -2230,17 +2261,11 @@ class Lifter:
             # The 28-byte environment, as far as it is modelled: the control
             # word and C0-C3. MSVC's fprem helpers (the FDIV-bug workaround)
             # store it, put the first fprem's condition bits in the status
-            # word and load it back. TOP, the tags (written as empty) and the
-            # pointers are not modelled, and a load ignores them.
+            # word and load it back. DOS also keeps TOP. The tags (written
+            # as empty) and pointers are not modelled.
             addr = self._fmt_mem_addr(ops[0].mem)
-            if m == 'fldenv':
-                lines.append(f"{{ uint32_t _e = {addr}; _fpu_cw = MEM16(_e); "
-                             f"_fpu_cmp = (int)(0x10000u | (MEM16(_e + 4) & 0x4700u)); }} {comment}")
-            else:
-                lines.append(f"{{ uint32_t _e = {addr}; MEM32(_e) = 0xFFFF0000u | _fpu_cw; "
-                             f"MEM32(_e + 4) = 0xFFFF0000u | {FPU_STATUS}; MEM32(_e + 8) = 0xFFFFFFFFu; "
-                             f"MEM32(_e + 12) = MEM32(_e + 16) = MEM32(_e + 20) = 0; MEM32(_e + 24) = 0xFFFF0000u; "
-                             f"_fpu_cw |= 0x3F; }} {comment}")
+            env = self._fpu_env(load=m == 'fldenv')
+            lines.append(f"{{ uint32_t _e = {addr}; {env} }} {comment}")
 
         elif m == 'fbld':
             addr = self._fmt_mem_addr(ops[0].mem)
@@ -2554,6 +2579,23 @@ class Lifter:
         elif m == 'hlt':
             lines.append(f"RECOMP_REGS_OUT(); recomp_hlt(); RECOMP_REGS_IN(); {comment}")
         return lines
+
+    def _fpu_status(self):
+        # The DOS x87 stack counts pushes up, TOP counts down.
+        if self.dos:
+            return f"({FPU_STATUS} | (((0u - (uint32_t)_fp_top) & 7u) << 11))"
+        return FPU_STATUS
+
+    def _fpu_env(self, *, load):
+        """The 28-byte environment at _e, also the header of an FSAVE image."""
+        if load:
+            top = " _fp_top = -(int)((MEM16(_e + 4) >> 11) & 7);" if self.dos else ""
+            return ("_fpu_cw = MEM16(_e); "
+                    "_fpu_cmp = (int)(0x10000u | (MEM16(_e + 4) & 0x4700u));" + top)
+        return ("MEM32(_e) = 0xFFFF0000u | _fpu_cw; "
+                f"MEM32(_e + 4) = 0xFFFF0000u | {self._fpu_status()}; MEM32(_e + 8) = 0xFFFFFFFFu; "
+                "MEM32(_e + 12) = MEM32(_e + 16) = MEM32(_e + 20) = 0; MEM32(_e + 24) = 0xFFFF0000u; "
+                "_fpu_cw |= 0x3F;")
 
     def _fmt_fpu_src(self, ops) -> str:
         """Format an FPU source operand."""

@@ -262,6 +262,13 @@ of the same name, with a test that compiles and runs each case. Found in
 SimEarth (1990), where one routine pushes `0x9D` and returns to it later, while
 building [Lovelock](https://github.com/nicholasgower/Lovelock).
 
+### Soar Qin ([@soarqin](https://github.com/soarqin))
+**DOS programs one basic block at a time** (#365): the block discovery and lifting for COM, MZ and
+LE programs that manage their own return addresses, with the DOS interrupt hooks, the VGA latches and
+the Sound Blaster's 4-bit ADPCM beside them, out of the 52 DOS games of their
+[DOS Ports](https://github.com/soarqin/dos-recomp). On the way they corrected the flags
+that lift32 gave CMPS, SCAS, narrow shifts, full rotations and `fprem` in every title.
+
 ---
 
 ## Issue reports and testing

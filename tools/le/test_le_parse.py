@@ -15,7 +15,10 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from le_parse import LEImage, code_pointers, to_pe  # noqa: E402
+from le_parse import (  # noqa: E402
+    LEError, LEImage, code_pointers, relocated_callbacks, relocated_immediates,
+    relocated_stores, to_pe, watcom_destructors,
+)
 
 PAGE = 0x1000
 
@@ -74,6 +77,18 @@ def main():
             print("FAIL", what)
             bad += 1
 
+    # A partial MZ page followed by two BW modules. Ignore decoy signatures.
+    loader = b"MZ" + struct.pack("<HH", 80, 1) + bytes(74)
+    bw = b"BW" + struct.pack("<HH", 8, 1) + b"MZLE" + bytes(510)
+    nested = LEImage.from_dos4g(loader + bw * 2 + build())
+    check("bound DOS/4G image", nested.build(0x400000) == le.build(0x400000))
+    for invalid in (loader + b"BW", loader + b"BW" + bytes(4), loader + bw[:-1]):
+        try:
+            LEImage.from_dos4g(invalid)
+        except LEError:
+            continue
+        check("reject bad BW module", False)
+
     img, lo, objs, relocs = le.build(0x400000)
     r32 = lambda va: struct.unpack_from("<I", img, va - lo)[0]
     check("objects moved to the base", objs[0]["addr"] == 0x400000 and objs[1]["addr"] == 0x410000)
@@ -82,6 +97,74 @@ def main():
     check("data fixup applied", r32(0x410000) == 0x400010)
     check("code bytes kept", img[0] == 0xC3 and img[0x10] == 0xC3)
     check("table entries seed functions", code_pointers(objs, relocs, img, lo) == [0x400000, 0x400010])
+
+    stores = bytes.fromhex("c7 00 10004000 c7 84 88 00004100 20004000 b8 30004000")
+    sites = [{"at": lo + i, "target": struct.unpack_from("<I", stores, i)[0], "type": 7}
+             for i in (2, 9, 13, 18)]
+    check("relocated stores ignore displacement and register immediate",
+          list(relocated_stores(stores, lo, sites, lo, lo + len(stores))) ==
+          [(lo + 2, 0x400010), (lo + 13, 0x400020)])
+    check("store outside interval", not list(relocated_stores(stores, lo, sites, lo + 1, lo + 16)))
+
+    code = bytes.fromhex("68 10004000 b8 20004000 bf 30004000 a1 40004000 68 50004000")
+    sites = [{"at": lo + i, "target": struct.unpack_from("<I", code, i)[0], "type": 7}
+             for i in (1, 6, 11, 16, 21)]
+    sites[-1]["type"] = 8  # Relative, even though the preceding byte matches.
+    check("push and register immediates only",
+          list(relocated_immediates(code, lo, sites, lo, lo + len(code))) ==
+          [(lo + 1, 0x400010), (lo + 6, 0x400020), (lo + 11, 0x400030)])
+    check("opcode and operand inside interval",
+          list(relocated_immediates(code, lo, sites, lo + 1, lo + 14)) == [(lo + 6, 0x400020)])
+    check("immediate at interval end",
+          list(relocated_immediates(code, lo, sites, lo + 10, lo + 15)) == [(lo + 11, 0x400030)])
+    try:
+        list(relocated_immediates(code, lo, sites, lo, lo + len(code) + 1))
+    except ValueError:
+        pass
+    else:
+        check("reject invalid immediate interval", False)
+
+    # Immediate arguments, a stored callback, an out-of-code target and
+    # a vtable address. Only the vtable slot has its own OFF32 fixup.
+    calls = bytes.fromhex("68 1f004000 b8 18004000 c7 01 1e004000 68 20004000")
+    calls += bytes(3) + struct.pack("<I", lo + 30) + bytes(4)
+    fixups = [{"at": lo + i, "target": struct.unpack_from("<I", calls, i)[0], "type": 7}
+              for i in (1, 6, 12, 17, 24)]
+    check("callback arguments and stores exclude slots and data",
+          relocated_callbacks(calls, lo, iter(fixups), lo, lo + 32) == [lo + 30, lo + 31])
+    check("callback source starts at instruction",
+          relocated_callbacks(calls, lo, fixups, lo + 1, lo + 32) == [lo + 30])
+
+    # One entry in the first list, two in the second, same tag. The
+    # last pair ends exactly at the code boundary. Repeat a callback.
+    end = lo + 36
+    records = bytearray(struct.pack("<10I", 0, 3, lo, end, 3, lo + 1, end, lo, end + 1, 0))
+    pairs = [{"at": lo + i, "target": struct.unpack_from("<I", records, i)[0], "type": 7}
+             for i in (8, 12, 20, 24, 28, 32)]
+    lists = [(lo + 4, 1), (lo + 16, 2)]
+    check("Watcom tag and lengths are independent",
+          watcom_destructors(records, lo, pairs, end, lists) == [lo, lo + 1])
+    for label, image, sites, tables in (
+            ("missing object fixup", records, pairs[:-1], lists),
+            ("relative callback", records, [dict(pairs[0], type=8)] + pairs[1:], lists),
+            ("bad tag", bytes(40), pairs, lists),
+            ("truncated list", records, pairs, [(lo + 16, 3)]),
+            ("negative offset", records, pairs, [(lo - 4, 1)]),
+            ("empty list", records, pairs, [(lo + 4, 0)])):
+        try:
+            watcom_destructors(image, lo, sites, end, tables)
+        except ValueError:
+            continue
+        check("reject " + label, False)
+    for i, value in ((8, end), (12, lo), (12, lo + len(records))):
+        copy = records[:]
+        struct.pack_into("<I", copy, i, value)
+        sites = [dict(r, target=value) if r["at"] == lo + i else r for r in pairs]
+        try:
+            watcom_destructors(copy, lo, sites, end, lists)
+        except ValueError:
+            continue
+        check("reject out-of-range destructor pair", False)
 
     pe = to_pe(img, lo, objs, relocs, le.entry(objs))
     e = struct.unpack_from("<I", pe, 0x3C)[0]

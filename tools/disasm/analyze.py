@@ -22,6 +22,274 @@ from typing import Optional
 from decode16 import Decoder, Instruction, OpType
 
 
+def load_com(data, load_seg):
+    """Return (image, SS, SP, CS, IP) for a flat COM with a full 64 KiB segment.
+
+    Reserve the first 256 bytes for the host to populate the PSP. As with
+    load_mz, the image ends at the last loaded byte, before any free memory.
+    """
+    if not 0 < len(data) <= 0xFF00:
+        raise ValueError('COM image must fit after the PSP in one segment')
+    return bytes(0x100) + data, load_seg, 0xFFFE, load_seg, 0x100
+
+
+def load_mz(data, load_seg):
+    """Load the resident MZ image and return (bytes, SS, SP, CS, IP).
+
+    Apply relocations once, before decoding. Do not also pass reloc_words
+    to the lifter. Appended overlays stay in the original file.
+    """
+    mz = Analyzer(data)
+    ss, sp, _, ip, cs = struct.unpack_from('<5H', data, 14)
+    image = _relocate(mz, load_seg, mz.relocation_sites())
+    return image, (ss + load_seg) & 0xFFFF, sp, (cs + load_seg) & 0xFFFF, ip
+
+
+def load_dos(data, load_seg, *, entry, com=False):
+    """Return (image, SS, SP) after checking the relocated (CS, IP).
+
+    Select COM explicitly. An MZ header can also occur in a .COM file,
+    and a flat image can start with the bytes 'MZ'.
+    """
+    image, ss, sp, cs, ip = (load_com if com else load_mz)(data, load_seg)
+    if (cs, ip) != entry:
+        raise ValueError(f'expected entry {entry[0]:04x}:{entry[1]:04x}, got {cs:04x}:{ip:04x}')
+    return image, ss, sp
+
+
+def _relocate(mz, load_seg, sites):
+    image = bytearray(mz.data[mz.hdr_size:mz.img_size])
+    if not image:
+        raise ValueError('empty MZ load module')
+    for at in sites:
+        word, = struct.unpack_from('<H', image, at)
+        struct.pack_into('<H', image, at, (word + load_seg) & 0xFFFF)
+    return bytes(image)
+
+
+def load_mz_overlays(data, load_seg, *, origin_seg=0):
+    """Yield (relocated image, relocation sites) for page-aligned MZ overlays.
+
+    Skip the resident module. Each following module starts at the next
+    512-byte page, with no other trailers or gaps. Use the same relocation
+    factor for each module and leave overlay placement to the caller.
+    origin_seg is the link-time paragraph of the overlay window when
+    relocation sites are relative to the entire program.
+    """
+    for _, part, sites in _mz_overlays(data, load_seg, origin_seg):
+        yield part, sites
+
+
+def _mz_overlays(data, load_seg, origin_seg):
+    """Keep the MZ e_ovno word with its image for numbered LINK dispatch."""
+    view = memoryview(data)
+    at = (Analyzer(view).img_size + 511) & ~511
+    while at < len(view):
+        mz = Analyzer(view[at:])
+        sites = tuple(mz.relocation_sites(origin_seg=origin_seg))
+        yield mz.overlay_number, _relocate(mz, load_seg, sites), sites
+        at += (mz.img_size + 511) & ~511
+
+
+def link_overlay_stubs(image, start, count, *, bias_table, number_table):
+    """Yield (stub offset, overlay number, IP) for six-byte LINK INT 3Fh stubs.
+
+    All offsets are relative to the resident load image. The word after the
+    interrupt indexes two word tables. The second word is an entry offset
+    relative to the bias for that index. The caller assigns dispatch segments.
+    """
+    end = start + count * 6
+    if not 0 <= start <= end <= len(image):
+        raise ValueError('invalid LINK overlay stub range')
+    for at in range(start, end, 6):
+        if image[at:at + 2] != b'\xcd\x3f':
+            raise ValueError(f'expected INT 3Fh at {at:#x}')
+        index, off = struct.unpack_from('<HH', image, at + 2)
+        if (min(bias_table, number_table) < 0 or
+                max(bias_table, number_table) + 2 * index + 2 > len(image)):
+            raise ValueError(f'LINK overlay index {index} outside image at {at:#x}')
+        bias, = struct.unpack_from('<H', image, bias_table + 2 * index)
+        number, = struct.unpack_from('<H', image, number_table + 2 * index)
+        yield at, number, (off + bias) & 0xFFFF
+
+
+def place_mz_overlays(raw, base, image, overlay_seg, *, origin_seg=0, on_overlay=None):
+    """Return a separate analysis image and (segment, size) for each overlay.
+
+    Keep the relocated resident image intact. Place page-aligned MZ parts
+    on paragraph boundaries, independently of their link-time origin.
+    Call on_overlay(part, sites) on each relocated part in file order.
+    """
+    body, segments = _place_mz_overlays(raw, base, image, overlay_seg, origin_seg, on_overlay)
+    return body, [(seg, size) for _, seg, size in segments]
+
+
+def _place_mz_overlays(raw, base, image, overlay_seg, origin_seg, on_overlay):
+    offset = (overlay_seg - base) * 16
+    if not 0 <= base <= overlay_seg <= 0xffff or offset < len(image):
+        raise ValueError('invalid LINK overlay placement')
+    body = bytearray(image)
+    body.extend(bytes(offset - len(body)))
+    segments = []
+    for number, part, sites in _mz_overlays(raw, base, origin_seg):
+        seg = base + len(body) // 16
+        if seg > 0xffff:
+            raise ValueError('LINK overlay segment overflow')
+        if on_overlay is not None:
+            on_overlay(part, sites)
+        segments.append((number, seg, len(part)))
+        body.extend(part)
+        body.extend(bytes(-len(body) % 16))
+    return body, segments
+
+
+def link_mz_overlays(raw, base, image, overlay_seg, start, count, *,
+                     bias_table, number_table, on_overlay=None, origin_seg=0, header_numbers=False):
+    """Build a separate analysis image and stub roots for Microsoft LINK.
+
+    Keep the relocated resident image intact. Place overlays consecutively
+    from overlay_seg on paragraph boundaries, preserving their original
+    relocation factor. Call on_overlay(part, sites) for each relocated part
+    before replacing the INT 3Fh stubs with far jumps in the analysis copy.
+    Stub CS is the paragraph containing the first stub. By default the
+    overlay table uses one-based file order. Set header_numbers=True when
+    the table refers to the actual MZ overlay numbers, which can have gaps.
+    """
+    body, parts = _place_mz_overlays(raw, base, image, overlay_seg, origin_seg, on_overlay)
+    segments = {}
+    for ordinal, (number, seg, size) in enumerate(parts, 1):
+        key = number if header_numbers else ordinal
+        if not key:
+            raise ValueError('invalid LINK overlay number 0 in MZ header')
+        if key in segments:
+            raise ValueError(f'duplicate LINK overlay number {key}')
+        segments[key] = seg, size
+    roots = []
+    stubs = link_overlay_stubs(image, start, count, bias_table=bias_table, number_table=number_table)
+    for at, number, ip in stubs:
+        if number not in segments:
+            raise ValueError(f'invalid LINK overlay number {number} at {at:#x}')
+        seg, size = segments[number]
+        if ip >= size:
+            raise ValueError(f'invalid LINK overlay target {number}:{ip:04x} at {at:#x}')
+        struct.pack_into('<BHH', body, at, 0xea, ip, seg)
+        roots.append((base + start // 16, at - (start & ~15)))
+    return body, roots
+
+
+def _checked_sites(image, sites):
+    for at in sites:
+        if not 0 <= at <= len(image) - 2:
+            raise ValueError(f'relocation outside image at {at:#x}')
+        yield at
+
+
+def relocated_far_pointers(image, sites, start, end):
+    """Yield (pointer offset, (CS, IP)) in relocation order within image[start:end].
+
+    sites gives image-relative offsets of relocated segment words, including
+    those recovered by an unpacker. Only read complete 16:16 pointers.
+    """
+    if not 0 <= start <= end <= len(image):
+        raise ValueError('invalid far pointer range')
+    for at in _checked_sites(image, sites):
+        if start <= at - 2 and at + 2 <= end:
+            off, seg = struct.unpack_from('<HH', image, at - 2)
+            yield at - 2, (seg, off)
+
+
+def relocated_far_tables(image, sites, start, end, *, min_count):
+    """Yield (table offset, targets) for maximal runs of relocated 16:16 pointers."""
+    if min_count < 1:
+        raise ValueError('expected a positive minimum table length')
+    pointers = dict(relocated_far_pointers(image, sites, start, end))
+    for first in sorted(pointers):
+        if first - 4 in pointers:
+            continue
+        targets = []
+        at = first
+        while at in pointers:
+            targets.append(pointers[at])
+            at += 4
+        if len(targets) >= min_count:
+            yield first, tuple(targets)
+
+
+def relocated_far_immediates(image, sites, *, cx_dx=False):
+    """Yield (relocation offset, form, (CS, IP)) for 16-bit pointer candidates.
+
+    Match two PUSH immediates, MOV AX,off / MOV DX,seg, or adjacent MOV
+    stores through the same disp8 addressing mode. The caller distinguishes
+    callbacks from data pointers using the form and the program's layout.
+    Set cx_dx for compilers that also pass offsets in CX before MOV DX,seg.
+    """
+    for at in _checked_sites(image, sites):
+        seg, = struct.unpack_from('<H', image, at)
+        if at >= 1 and at + 5 <= len(image) and image[at - 1] == image[at + 2] == 0x68:
+            off, = struct.unpack_from('<H', image, at + 3)
+            yield at, 'push', (seg, off)
+        if at >= 4 and image[at - 1] == 0xBA:
+            mov = image[at - 4]
+            if mov == 0xB8 or (cx_dx and mov == 0xB9):
+                off, = struct.unpack_from('<H', image, at - 3)
+                yield at, 'ax_dx' if mov == 0xB8 else 'cx_dx', (seg, off)
+        # C7 /0 [base+disp8],imm16. Both stores may carry a segment override.
+        if at < 8 or image[at - 3] != 0xC7 or image[at - 2] & 0xF8 != 0x40:
+            continue
+        first = at - 8
+        overrides = (0x26, 0x2E, 0x36, 0x3E)
+        if image[first] == 0xC7:
+            if first and image[first - 1] in overrides:
+                continue
+        else:
+            if at < 10 or image[at - 10] != image[at - 4] or image[at - 4] not in overrides:
+                continue
+            first -= 1
+        disp, off = struct.unpack_from('<bH', image, first + 2)
+        high_disp, = struct.unpack_from('<b', image, at - 1)
+        if image[first:first + 2] == image[at - 3:at - 1] and high_disp == disp + 2:
+            yield at, 'store', (seg, off)
+
+
+def relocated_far_calls(image, sites, start, end):
+    """Yield (opcode offset, (CS, IP)) for 9A ptr16:16 in a known code region."""
+    for ptr, target in relocated_far_pointers(image, sites, start, end):
+        if ptr > start and image[ptr - 1] == 0x9A:
+            yield ptr - 1, target
+
+
+def mz_far_pointers(exe, image, start, end):
+    """Yield (segment, offset) pairs wholly inside image[start:end].
+
+    Use the original EXE for relocation sites and the loaded image for
+    values. Callers select a known pointer region, since a relocated word
+    alone does not distinguish code pointers from ordinary segment values.
+    """
+    mz = Analyzer(exe)
+    if len(image) != mz.img_size - mz.hdr_size:
+        raise ValueError('invalid MZ far pointer range or image size')
+    for _, target in relocated_far_pointers(image, mz.relocation_sites(), start, end):
+        yield target
+
+
+def mz_pushed_far_pointers(exe, image, callees):
+    """Find PUSH segment / PUSH offset / CALL FAR to known pointer consumers.
+
+    Only the first PUSH must have a relocated operand. Match the complete
+    loaded CS:IP of the callee, since unrelated calls also pass data pointers.
+    """
+    mz = Analyzer(exe)
+    if len(image) != mz.img_size - mz.hdr_size:
+        raise ValueError('invalid MZ image size')
+    targets = frozenset(callees)
+    for at, form, target in relocated_far_immediates(image, mz.relocation_sites()):
+        if form != 'push' or at + 10 > len(image) or image[at + 5] != 0x9A:
+            continue
+        ip, cs = struct.unpack_from('<HH', image, at + 6)
+        if (cs, ip) in targets:
+            yield target
+
+
 @dataclass
 class Function:
     """A detected function in the binary."""
@@ -91,8 +359,24 @@ class Analyzer:
         self.call_graph = {}
         self.strings = {}
 
+        self.overlay_number = h[13]
         self.hdr_size = hdr_size
         self.img_size = img_size
+
+    def relocation_sites(self, *, origin_seg=0):
+        """Yield image-relative segment-word offsets in MZ relocation order."""
+        if not 0 <= origin_seg <= 0xffff:
+            raise ValueError('invalid MZ relocation origin')
+        count, = struct.unpack_from('<H', self.data, 6)
+        table, = struct.unpack_from('<H', self.data, 24)
+        end = table + count * 4
+        if count and (table < 0x1C or end > self.hdr_size):
+            raise ValueError('MZ relocation table outside header')
+        for off, seg in struct.iter_unpack('<HH', self.data[table:end]):
+            at = (seg - origin_seg) * 16 + off
+            if not 0 <= at <= self.img_size - self.hdr_size - 2:
+                raise ValueError(f'MZ relocation outside image at {seg:04X}:{off:04X}')
+            yield at
 
     def find_overlays(self):
         """Locate all overlay modules in the file."""

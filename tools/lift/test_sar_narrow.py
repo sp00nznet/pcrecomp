@@ -55,16 +55,13 @@ def main():
                         " (void)_cf; (void)_flag_a; (void)_flag_b; (void)_flag_k;\n%s\n"
                         "    if (eax != 0x%Xu) { printf(\"FAIL case %d: %%08X\\n\", eax); bad++; } }"
                         % (before, emit(enc), after, i))
-        src = ("#include <stdint.h>\n#include <stdio.h>\n#define LO16(r) ((uint16_t)(r))\n#define LO8(r) ((uint8_t)(r))\n"
-               "#define SET_LO16(r, v) ((r) = ((r) & 0xFFFF0000u) | (uint16_t)(v))\n"
-               "#define SET_LO8(r, v) ((r) = ((r) & 0xFFFFFF00u) | (uint8_t)(v))\n"
-               "static uint32_t recomp_flags_pack(uint32_t a, uint32_t b, uint32_t c, uint32_t d)"
-               " { return a ^ b ^ c ^ d; }\n#define FK_EFLAGS 0\n#define FK_SHIFT(k) 0\n"
+        runtime = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "runtime", "recomp32"))
+        src = ('#include "recomp_types.h"\n'
                "int main(void) { int bad = 0;\n%s\n  return bad; }\n" % "\n".join(body))
         d = tempfile.mkdtemp()
         cfile, exe = os.path.join(d, "t.c"), os.path.join(d, "t.exe")
         open(cfile, "w").write(src)
-        r = subprocess.run([cc, "/nologo", cfile, "/Fe" + exe, "/Fo" + d + "\\\\"], capture_output=True, text=True)
+        r = subprocess.run([cc, "/nologo", "/I" + runtime, cfile, "/Fe" + exe, "/Fo" + d + "\\\\"], capture_output=True, text=True)
         if r.returncode:
             print("note: could not compile the check (%s); shape checked only" % r.stdout.strip()[:200])
         else:

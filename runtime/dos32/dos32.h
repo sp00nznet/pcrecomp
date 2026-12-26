@@ -31,6 +31,28 @@ typedef struct { uint32_t vbase, size; const uint8_t* bytes; } dos32_module;
  * is now at p. */
 void dos32_module_at(int m, uint32_t p);
 
+/* The default interrupt handlers' addresses, one per vector: nothing is stored there. Below 64K as
+ * DOS/4GW's are: a program that saves a vector with int 21h 35h and puts it back while it keeps only
+ * DX expects EDX's high half to stay 0 (Jagged Alliance's keyboard, in its atexit list). */
+#define DOS32_HOSTVEC_VA   0x00000E00u
+
+/* For a flat dispatcher chaining to a saved protected-mode handler.
+ * Return its interrupt number, or -1 for any other address. */
+static inline int dos32_default_vector(uint32_t va) {
+    uint32_t n = va - DOS32_HOSTVEC_VA;
+    return n < 256 ? (int)n : -1;
+}
+
+/* An optional interrupt service runs for direct interrupts and DPMI real-mode
+ * calls alike. Return nonzero to supply the result, zero for the usual host. */
+typedef struct {
+    uint32_t eax, ebx, ecx, edx, esi, edi, ebp, flags;
+    uint16_t ds, es;
+    int rm;     /* real-mode pointers use segment:offset */
+} dos32_regs;
+
+int dos32_selector_limit(uint16_t selector, uint32_t* limit);
+
 typedef struct {
     const char* root;      /* host folder that is drive C: */
     const char* overlay;   /* optional: a folder laid over root for files opened
@@ -56,6 +78,12 @@ typedef struct {
                             * whole environment must fit in 128 bytes) */
     const char* cd_label;  /* optional: the disc's volume label, which int 21h 4Eh finds on D: when asked
                             * for one (CX=8). NULL: such a search finds the first file, as before */
+    int (*interrupt)(int vector, dos32_regs* regs);
+    int planar_vga;       /* 1: use latched A000 byte helpers for mode 12h */
+    /* Optional replay source for port 40h. Sample on each read instead
+     * of latching the count. A counter 0 command restarts the byte pair. */
+    uint8_t (*pit_read)(double seconds, uint32_t divisor, int second_byte);
+    uint16_t conv_segment; /* first DPMI 0100h paragraph, 0 for the usual 0800h */
 } dos32_config;
 
 /* Map guest memory, load the image, and run the program to its exit on the

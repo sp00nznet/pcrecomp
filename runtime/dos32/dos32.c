@@ -202,10 +202,6 @@ int (*dos32_port_out)(uint32_t port, uint8_t v);
                                     * under 7C00h (The Need for Speed) */
 #define CONV_HI      0x0009F000u
 #define VRAM_SIZE    0x00400000u   /* 4 MB, 1024x768x8 with room */
-/* The default interrupt handlers' addresses, one per vector: nothing is stored there. Below 64K as
- * DOS/4GW's are: a program that saves a vector with int 21h 35h and puts it back while it keeps only
- * DX expects EDX's high half to stay 0 (Jagged Alliance's keyboard, in its atexit list). */
-#define HOSTVEC_VA   0x00000E00u
 #ifdef DOS32_SMALL_HOST
 #ifndef DOS32_MEM
 #define DOS32_MEM    0x04000000u   /* 64 MB in all */
@@ -261,6 +257,13 @@ static void once(const char* what, uint32_t a, uint32_t b) {
 static struct { uint32_t base, limit; uint8_t used; } sel[NSEL];
 
 static uint32_t sel_base(uint32_t s) { return sel[(s >> 3) & (NSEL - 1)].base; }
+
+int dos32_selector_limit(uint16_t selector, uint32_t* limit) {
+    unsigned i = selector >> 3;
+    if (i >= NSEL || !sel[i].used) return 0;
+    if (limit) *limit = sel[i].limit;
+    return 1;
+}
 
 static void sel_set(uint32_t s, uint32_t base, uint32_t limit) {
     s = (s >> 3) & (NSEL - 1);
@@ -341,7 +344,8 @@ static void hostvec_default(void);
 static void int_stub(void) { recomp_int(stub_n); g_esp += 4; }
 
 recomp_func_t recomp_lookup_manual(uint32_t va) {
-    if (!g_cs_base && va - HOSTVEC_VA < 256) { hostvec_n = va - HOSTVEC_VA; return hostvec_default; }
+    int vector = dos32_default_vector(va);
+    if (!g_cs_base && vector >= 0) { hostvec_n = vector; return hostvec_default; }
     if (va - 0x1000u < COMMIT_SIZE - 0x1000u && R8(va) == 0xCD && R8(va + 2) == 0xC3) { stub_n = R8(va + 1); return int_stub; }
     recomp_func_t f = module_lookup(va);
     return f || !dos32_code_at ? f : dos32_code_at(va);
@@ -422,7 +426,7 @@ static uint8_t pic_mask[2];
  * checks for a spurious IRQ 7 reads it (Miles' AIL/32 Sound Blaster driver). */
 static uint8_t pic_isr[2], pic_read_isr[2];
 
-static int vec_hooked(int v) { return pmvec[v].off - HOSTVEC_VA >= 256; }
+static int vec_hooked(int v) { return dos32_default_vector(pmvec[v].off) < 0; }
 
 typedef struct {
     uint32_t eax, ebx, ecx, edx, esi, edi, ebp, esp;
@@ -640,6 +644,7 @@ void dos32_mouse_move(double dx, double dy, int buttons) {
 static int vmode = 3;
 static int vw = 80, vh = 25, vpitch = 80;
 static int vesa_lfb;
+static uint8_t vga_latch[4];
 static int xw;                        /* mode X / 12h: the plane in the window */
 static uint32_t vbank;                /* current 64 KB bank in banked modes */
 static uint8_t* vram;                 /* host copy of video memory past the window */
@@ -704,6 +709,12 @@ static void set_mode(int mode, int clear) {
     if (mode == 0x13) memcpy(crtc, crtc13, sizeof crtc13);
     if (mode == 0x12) {   /* 640x480, 16 colours: four planes, as mode X (Syndicate's missions) */
         vw = 640; vh = 480; vpitch = 80; seq[2] = 15; gc[5] = 0; crtc[0x0C] = crtc[0x0D] = 0; xw = 0;
+        if (C->planar_vga) {
+            memset(vga_latch, 0, sizeof vga_latch);
+            memset(gc, 0, sizeof gc);
+            gc[8] = 0xff;
+            seq_idx = gc_idx = 0;
+        }
         memset(vram, 0, 0x40000);
     }
     else if (mode == 0x13) { vw = 320; vh = 200; vpitch = 320; seq[2] = 15; seq[4] = 0x0E; gc[5] = 0x40; }
@@ -739,11 +750,10 @@ static void set_bank(uint32_t bank) {
  * or the one read). Write mode 1 copies (the latches) come in through
  * recomp_vga_movs. A byte written with its old value under a multi-plane mask
  * reaches only plane xw: a known ceiling, rare in practice. */
-/* Mode 12h (640x480x16) keeps its four planes the same way; only the frame
- * reads them differently. ponytail: write mode 0 with all bits and plain
- * Map Mask writes only (no set/reset, no bit mask), and the attribute
- * palette taken as identity: what Syndicate does. */
+/* Mode 12h defaults to the same window. With planar_vga the lifted
+ * program uses explicit reads and writes and the planes stay current. */
 #define MODEX ((vmode == 0x13 && !(seq[4] & 8)) || vmode == 0x12)
+#define LATCHED12 (vmode == 0x12 && C->planar_vga)
 #define PLANE(p) (vram + (uint32_t)(p) * 0x10000u)
 
 static void modex_flush(void) {
@@ -768,7 +778,48 @@ static void modex_show(int plane) {
 
 static int lowest(int m) { for (int p = 0; p < 4; p++) if (m >> p & 1) return p; return xw; }
 
+/* Explicit VGA accesses bypass the window entirely. Reads fill all four
+ * latches, even when only one plane is returned to the CPU. */
+uint8_t recomp_vga_read8(uint32_t va) {
+    if (!LATCHED12 || va - 0xA0000u >= 0x10000u) return R8(va);
+    uint8_t match = 0xff;
+    for (int p = 0; p < 4; ++p) {
+        uint8_t v = vga_latch[p] = PLANE(p)[(uint16_t)va];
+        if (gc[7] & (1u << p)) match &= (gc[2] & (1u << p)) ? v : (uint8_t)~v;
+    }
+    return (gc[5] & 8) ? match : vga_latch[gc[4] & 3];
+}
+
+void recomp_vga_write8(uint32_t va, uint8_t value) {
+    if (!LATCHED12 || va - 0xA0000u >= 0x10000u) { R8(va) = value; return; }
+    unsigned mode = gc[5] & 3, rotate = gc[3] & 7;
+    uint8_t rotated = (value >> rotate) | (value << (8 - rotate));
+    uint8_t mask = mode == 3 ? gc[8] & rotated : gc[8];
+    for (int p = 0; p < 4; ++p) {
+        unsigned bit = 1u << p;
+        if (!(seq[2] & bit)) continue;
+        uint8_t* dst = &PLANE(p)[(uint16_t)va];
+        uint8_t old = vga_latch[p], v = rotated;
+        if (mode == 1) { *dst = old; continue; }
+        if (mode == 2) v = (value & bit) ? 255 : 0;
+        else if (mode == 3 || (gc[1] & bit)) v = (gc[0] & bit) ? 255 : 0;
+        switch (gc[3] & 24) {
+        case 8: v &= old; break;
+        case 16: v |= old; break;
+        case 24: v ^= old; break;
+        }
+        *dst = (v & mask) | (old & ~mask);
+    }
+}
+
 int recomp_vga_movs(uint32_t edi, uint32_t esi, uint32_t n, uint32_t esz, int df) {
+    if (LATCHED12) {
+        for (; n; --n, edi += df * esz, esi += df * esz)
+            for (unsigned i = 0; i < esz; ++i)
+                recomp_vga_write8(edi + i, recomp_vga_read8(esi + i));
+        return 1;
+    }
+    if (edi - 0xA0000u >= 0x10000u) return 0;
     if (!MODEX || (gc[5] & 3) != 1 || esi - 0xA0000u >= 0x10000u) return 0;
     modex_flush();      /* the planes are now current; copy on them */
     int m = seq[2] & 15;
@@ -810,7 +861,7 @@ int dos32_frame(uint32_t* out, int maxw, int maxh, int* w, int* h) {
                 uint8_t wv = R8(0xA0000 + a);
                 p = 0;
                 for (int pl = 0; pl < 4; pl++) {
-                    uint8_t b = (pl == xw || ((seq[2] >> pl & 1) && wv != PLANE(xw)[a])) ? wv : PLANE(pl)[a];
+                    uint8_t b = !LATCHED12 && (pl == xw || ((seq[2] >> pl & 1) && wv != PLANE(xw)[a])) ? wv : PLANE(pl)[a];
                     p |= (uint8_t)((b >> bit & 1) << pl);
                 }
             }
@@ -1042,11 +1093,7 @@ static int alloc_handle(int fd) {
 }
 
 /* ---- registers for int handlers ---------------------------------------- */
-typedef struct {
-    uint32_t eax, ebx, ecx, edx, esi, edi, ebp, flags;
-    uint16_t ds, es;
-    int rm;     /* a real-mode call from DPMI 0300h: pointers are seg:off */
-} regs_t;
+typedef dos32_regs regs_t;
 
 #define AL(r) ((uint8_t)(r)->eax)
 #define AH(r) ((uint8_t)((r)->eax >> 8))
@@ -1343,8 +1390,26 @@ static void int10(regs_t* r) {
         case 0x03: SET16(r->ebx, vmode | (vesa_lfb ? 0x4000 : 0)); SET16(r->eax, 0x004F); break;
         case 0x05: if (BH(r) == 0) set_bank(DX(r)); else SET16(r->edx, vbank);
             SET16(r->eax, 0x004F); break;
-        case 0x06: if (BL(r) == 1 || BL(r) == 0) {} SET16(r->ebx, vpitch); SET16(r->ecx, vw);
-            SET16(r->edx, VRAM_SIZE / vpitch); SET16(r->eax, 0x004F); break;
+        case 0x06: {  /* logical scanline length, one byte per pixel in our VBE modes */
+            unsigned op = BL(r);
+            if (vmode < 0x100 || vh <= 0 || vw <= 0 || op > 3) {
+                SET16(r->eax, 0x014F); break;
+            }
+            uint32_t limit = VRAM_SIZE / vh;
+            if (limit > UINT16_MAX) limit = UINT16_MAX;
+            uint32_t pitch = op == 3 ? limit : op == 1 ? (uint32_t)vpitch : CX(r);
+            if (pitch < (uint32_t)vw || pitch > limit) {
+                SET16(r->eax, 0x014F); break;
+            }
+            if (op == 0 || op == 2) {
+                EnterCriticalSection(&video_lock);
+                vpitch = (int)pitch;
+                LeaveCriticalSection(&video_lock);
+            }
+            uint32_t lines = VRAM_SIZE / pitch;
+            SET16(r->ebx, pitch); SET16(r->ecx, pitch);
+            SET16(r->edx, lines > UINT16_MAX ? UINT16_MAX : lines);
+            SET16(r->eax, 0x004F); break; }
         case 0x07: SET16(r->eax, 0x004F); SET16(r->ecx, 0); SET16(r->edx, 0); break;
         default: once("int 10h 4Fh", AL(r), 0); SET16(r->eax, 0x014F); break;
         }
@@ -1403,6 +1468,9 @@ static void int33(regs_t* r) {
     case 0x0A: case 0x0F: case 0x10: case 0x13: case 0x1A: case 0x1D: break;
     case 0x1B: SET16(r->ebx, 50); SET16(r->ecx, 50); SET16(r->edx, 50); break;
     case 0x24: SET16(r->ebx, 0x0626); SET16(r->ecx, 0x0400); break;
+    case 0x31:
+        SET16(r->eax, mouse.minx); SET16(r->ebx, mouse.miny);
+        SET16(r->ecx, mouse.maxx); SET16(r->edx, mouse.maxy); break;
     default: once("int 33h", AX(r), 0); break;
     }
 }
@@ -1451,7 +1519,7 @@ static void int31(regs_t* r) {
         else FAIL(r, 8); break;
     case 0x0200: SET16(r->ecx, rmvec[BL(r)] >> 16); SET16(r->edx, rmvec[BL(r)]); OK(r); break;
     case 0x0201: rmvec[BL(r)] = (uint32_t)CX(r) << 16 | DX(r); OK(r); break;
-    case 0x0202: SET16(r->ecx, SEL_CODE); r->edx = HOSTVEC_VA; OK(r); break;
+    case 0x0202: SET16(r->ecx, SEL_CODE); r->edx = DOS32_HOSTVEC_VA; OK(r); break;
     case 0x0203: OK(r); break;
     case 0x0204: SET16(r->ecx, pmvec[BL(r)].sel); r->edx = pmvec[BL(r)].off; OK(r); break;
     case 0x0205: pmvec[BL(r)].sel = CX(r); pmvec[BL(r)].off = r->edx;
@@ -1713,6 +1781,7 @@ static void int2f(regs_t* r) {
 }
 
 static void run_int(int n, regs_t* r) {
+    if (C->interrupt && C->interrupt(n, r)) return;
     if (C->log && n != 0x33 && n != 0x16 && !(n == 0x21 && (AH(r) == 0x2C || AH(r) == 0x2A))) LOG("dos32: int %02Xh ax=%04X bx=%04X cx=%04X dx=%04X (0x%08X)\n",
                                              n, AX(r), BX(r), CX(r), DX(r), g_cur_func);
     switch (n) {
@@ -1817,6 +1886,11 @@ static uint8_t in8(uint32_t port) {
     case 0x21: return pic_mask[0];
     case 0xA1: return pic_mask[1];
     case 0x40:                 /* counter 0, low byte then high, from the latch or as it runs */
+        if (C->pit_read) {
+            int second = pit_latch;
+            pit_latch ^= 1;
+            return C->pit_read(gtime(), pit_div ? pit_div : 65536, second);
+        }
         if (!pit_latch) pit_latch = 0x10000 | pit_count();
         if (pit_latch & 0x10000) { pit_latch ^= 0x30000; return (uint8_t)pit_latch; }
         { uint8_t v = (uint8_t)(pit_latch >> 8); pit_latch = 0; return v; }
@@ -1829,7 +1903,7 @@ static uint8_t in8(uint32_t port) {
     case 0x3C9: { uint8_t v = dac[dac_r][dac_rc]; if (++dac_rc == 3) { dac_rc = 0; dac_r = (dac_r + 1) & 255; } return v; }
     case 0x3C5: return seq[seq_idx & 7];
     case 0x3CF: return gc[gc_idx & 15];
-    case 0x3D5: return crtc[crtc_idx & 31];
+    case 0x3D5: return crtc_idx < sizeof crtc ? crtc[crtc_idx] : 0xFF;
     case 0x3DA: case 0x3BA: {
         int v = retrace();
         attr_data = 0;
@@ -1856,7 +1930,7 @@ static void out8(uint32_t port, uint8_t v) {
     case 0x21: pic_mask[0] = v; return;
     case 0xA1: pic_mask[1] = v; return;
     case 0x43: pit_mode_byte = v; pit_lohi = 0;
-        if (!(v & 0xC0)) pit_latch = (v & 0x30) ? 0 : 0x10000 | pit_count();   /* counter 0: a mode, or a latch */
+        if (!(v & 0xC0)) pit_latch = (C->pit_read || (v & 0x30)) ? 0 : 0x10000 | pit_count();
         return;
     case 0x40:
         if (!pit_lohi) { pit_div = (pit_div & 0xFF00) | v; pit_lohi = 1; }
@@ -1881,7 +1955,7 @@ static void out8(uint32_t port, uint8_t v) {
     case 0x3C9: dac[dac_w][dac_c] = v & 63; if (++dac_c == 3) { dac_c = 0; dac_w = (dac_w + 1) & 255; } return;
     case 0x3C4: seq_idx = v; return;
     case 0x3C5:
-        if ((seq_idx & 7) == 2 && MODEX) { modex_flush(); seq[2] = v; modex_show(lowest(v & 15)); return; }
+        if ((seq_idx & 7) == 2 && MODEX && !LATCHED12) { modex_flush(); seq[2] = v; modex_show(lowest(v & 15)); return; }
         if ((seq_idx & 7) == 4 && vmode == 0x13 && ((seq[4] ^ v) & 8)) {
             if (!(v & 8)) { memset(vram, 0, 0x40000); xw = 0; memset(LIN(0xA0000), 0, 0x10000); }
             LOG("dos32: VGA %s\n", v & 8 ? "chained" : "unchained (mode X)");
@@ -1891,12 +1965,13 @@ static void out8(uint32_t port, uint8_t v) {
         return;
     case 0x3CE: gc_idx = v; return;
     case 0x3CF:
-        if ((gc_idx & 15) == 4 && MODEX && (v & 3) != xw) { gc[4] = v; modex_show(v & 3); return; }
+        if ((gc_idx & 15) == 4 && MODEX && !LATCHED12 && (v & 3) != xw) { gc[4] = v; modex_show(v & 3); return; }
         gc[gc_idx & 15] = v; return;
     case 0x3D4: crtc_idx = v; return;
     case 0x3D5:
-        crtc[crtc_idx & 31] = v;
-        if ((crtc_idx & 31) < 0x13 && (crtc_idx & 31) != 0x0C && (crtc_idx & 31) != 0x0D) crtc_geometry();
+        if (crtc_idx >= sizeof crtc) return;   /* no extended SVGA registers */
+        crtc[crtc_idx] = v;
+        if (crtc_idx < 0x13 && crtc_idx != 0x0C && crtc_idx != 0x0D) crtc_geometry();
         return;
     case 0x3C0:
         if (!attr_data) attr_idx = v & 31; else if (attr_idx == 0x13) {
@@ -2074,6 +2149,9 @@ static void put_str(uint32_t at, const char* s) { while (*s) R8(at++) = (uint8_t
     X(seq_idx) X(seq) X(crtc_idx) X(crtc) X(gc_idx) X(gc) X(cwd) X(dta) X(mouse)
 #define STATE_SIZE_OF(v) + sizeof(v)
 static const uint32_t state_size = 0 STATE_VARS(STATE_SIZE_OF);
+static uint32_t snapshot_size(void) {
+    return state_size + (C->planar_vga ? sizeof vga_latch : 0);
+}
 #define STATE_PAGE 4096u
 static char* run_frame;          /* dos32_run's frame: host stack depth is measured from it */
 
@@ -2104,10 +2182,11 @@ static int pages_in(FILE* f, uint8_t* p, uint32_t bytes) {
 int dos32_state_save(const char* path, uint32_t where) {
     FILE* f = fopen(path, "wb");
     if (!f) return -1;
-    uint32_t head[5] = { 0x53323344u /* "D32S" */, 1, state_size, where, STACK_DEPTH() };
+    uint32_t head[5] = { 0x53323344u /* "D32S" */, 1, snapshot_size(), where, STACK_DEPTH() };
     int ok = fwrite(head, sizeof head, 1, f) == 1;
 #define STATE_OUT(v) ok = ok && fwrite(&(v), sizeof(v), 1, f) == 1;
     STATE_VARS(STATE_OUT)
+    if (C->planar_vga) { STATE_OUT(vga_latch) }
     EnterCriticalSection(&video_lock);
     ok = ok && pages_out(f, M, HEAP_HI) && pages_out(f, LIN(LFB_VA), VRAM_SIZE) && pages_out(f, vram, VRAM_SIZE);
     LeaveCriticalSection(&video_lock);
@@ -2120,7 +2199,7 @@ int dos32_state_load(const char* path, uint32_t where) {
     FILE* f = fopen(path, "rb");
     if (!f) return -1;
     uint32_t head[5], esp_now = g_esp, esp_then, depth = STACK_DEPTH();
-    if (fread(head, sizeof head, 1, f) != 1 || head[0] != 0x53323344u || head[1] != 1 || head[2] != state_size) {
+    if (fread(head, sizeof head, 1, f) != 1 || head[0] != 0x53323344u || head[1] != 1 || head[2] != snapshot_size()) {
         fclose(f); return -1;
     }
     /* Saved at a different place in the program (or the host's own call
@@ -2135,6 +2214,7 @@ int dos32_state_load(const char* path, uint32_t where) {
     int ok = 1;
 #define STATE_IN(v) ok = ok && fread(&(v), sizeof(v), 1, f) == 1;
     STATE_VARS(STATE_IN)
+    if (C->planar_vga) { STATE_IN(vga_latch) }
     ok = ok && pages_in(f, M, HEAP_HI) && pages_in(f, LIN(LFB_VA), VRAM_SIZE) && pages_in(f, vram, VRAM_SIZE);
     scq_r = scq_w = 0; kb_r = kb_w = 0;
     mouse.pending = 0; mouse.rdx = mouse.rdy = 0;
@@ -2179,6 +2259,11 @@ static void reset_machine(void) {
 }
 
 int dos32_run(const dos32_config* cfg) {
+    uint32_t first = cfg->conv_segment ? cfg->conv_segment * 16u : CONV_LO;
+    if (first < 0x1000 || first >= CONV_HI) {
+        fprintf(stderr, "dos32: invalid conventional memory segment %04X\n", cfg->conv_segment);
+        return 255;
+    }
     char frame;
     run_frame = &frame;
     C = cfg;
@@ -2194,6 +2279,7 @@ int dos32_run(const dos32_config* cfg) {
 #define STATE_KEEP(v) memcpy(p, &(v), sizeof(v)); p += sizeof(v);
         STATE_VARS(STATE_KEEP)
     } else reset_machine();
+    conv.lo = first;
 
     /* 4 GB of address space, so every 32-bit guest address is ours; only what
      * is used is committed. */
@@ -2234,7 +2320,7 @@ int dos32_run(const dos32_config* cfg) {
     sel_set(SEL_PSP, 0x100, 0xFF);
     sel_set(SEL_ENV, 0, 0x7F);
     sel_set(SEL_BIOS, 0x400, 0xFFFF);
-    for (int i = 0; i < 256; i++) { pmvec[i].sel = SEL_CODE; pmvec[i].off = HOSTVEC_VA + i; }
+    for (int i = 0; i < 256; i++) { pmvec[i].sel = SEL_CODE; pmvec[i].off = DOS32_HOSTVEC_VA + i; }
 
     /* Low memory (see the top of this file). */
     uint32_t e = 0;
@@ -2261,11 +2347,16 @@ int dos32_run(const dos32_config* cfg) {
     }
     R16(0x463) = 0x3D4;     /* BIOS: CRTC base */
     R8(0x449) = 3;          /* BIOS: video mode */
+    R16(0x44A) = 80;        /* text columns, page size and last row */
+    R16(0x44C) = 4096;
+    R8(0x484) = 24;
+    R16(0x485) = 16;
 
     for (int i = 0; i < NFILES; i++) fh[i] = i <= 4 ? i : -1;
     snprintf(cwd, sizeof cwd, "%s", cfg->cwd);
     mouse_ranges();
     if (!again) last_real = now_s();
+    pit_latch = 0;
     pit_next = bios_next = gtime() + 65536 / 1193182.0;
     recomp_yield_hook = yield_hook;
 

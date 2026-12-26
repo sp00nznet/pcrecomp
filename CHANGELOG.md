@@ -5,6 +5,22 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### recomp16, dos32: DOS programs one basic block at a time
+- Contributed by @soarqin (#365), from the 52 DOS games of their [DOS Ports](https://github.com/soarqin/dos-recomp).
+  For programs that switch stacks, chain vectors or patch their own code: `blocks16.py` and
+  `blocks32.py` follow the blocks from the entry points, `step16.py` and `step32.py` lift one
+  block per dispatch with the guest's own return addresses. `analyze.py` loads COM and MZ images,
+  LINK overlays and relocated far pointers; `le_parse.py` finds a DOS/4G image in a bound file.
+  How to use it: PIPELINE.md and DOS32.md.
+- dos32: hooks for the program's interrupts and the PIT (`cfg.interrupt`, `cfg.pit_read`), mode 12h
+  through the VGA's latches (`cfg.planar_vga`), the first free conventional segment
+  (`cfg.conv_segment`), VBE scan line lengths, int 33h `31h`. `sb.c` plays Creative's 4-bit ADPCM.
+  The CRTC registers past the standard ones read 0xFF, so a probe for an SVGA chip finds none.
+- For every title: lift32 gives CMPS and SCAS flags at the element's width, PF of narrow shifts from the
+  low byte, CF after a full rotation, the quotient bits of `fprem`, and for DOS programs the x87's TOP
+  in the status word. lift16 reads the far pointer of `les` and `lds` as one operand, which no longer
+  wraps at the end of a segment.
+
 ### dos32: waiting for a key takes time on the virtual clock
 - Under `dos32_virtual_clock`, int 21h 07h/08h and int 16h 00h/10h stood still at their moment, so a key a test run
   was to press later never came (H.U.R.L.'s title screen). `dos32_selftest.c`.
