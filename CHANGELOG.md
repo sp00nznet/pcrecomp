@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### gpu3d: the texture addressing states that set both ways
+- `D3DRENDERSTATE_TEXTUREADDRESS` and `D3DTSS_ADDRESS` set across and down at once in Direct3D. `d3d6` kept them and read
+  only the ones for each way, so a game that uses them always repeated its textures. They set both now.
+
 ### gpu3d: one-level mip chains of any size
 - On a desktop with a display driver, DirectDraw refuses a mip chain (`DDSCAPS_MIPMAP`) whose size is no power of two.
   `d3d6` asks again without the chain when it has one level. In a window, most of Extreme-G 2 came out white, its texts

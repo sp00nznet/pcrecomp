@@ -646,6 +646,7 @@ static HRESULT WINAPI d_endprim(dev_t* o, DWORD f) { (void)o; (void)f; return DD
 static HRESULT WINAPI d_getrs(dev_t* o, D3DRENDERSTATETYPE s, LPDWORD v) { *v = (unsigned)s < 256 ? o->rs[s] : 0; return D3D_OK; }
 static HRESULT WINAPI d_setrs(dev_t* o, D3DRENDERSTATETYPE s, DWORD v) {
     if ((unsigned)s < 256) o->rs[s] = v;
+    if (s == D3DRENDERSTATE_TEXTUREADDRESS) o->rs[D3DRENDERSTATE_TEXTUREADDRESSU] = o->rs[D3DRENDERSTATE_TEXTUREADDRESSV] = v;   /* both ways */
     if (s == D3DRENDERSTATE_TEXTUREMAPBLEND) o->texop_legacy = 1;
     if (s == D3DRENDERSTATE_TEXTUREHANDLE && v) lg("not answered: TEXTUREHANDLE (texture handles)");
     return D3D_OK;
@@ -924,6 +925,7 @@ static HRESULT WINAPI d_gettss(dev_t* o, DWORD s, D3DTEXTURESTAGESTATETYPE t, LP
 }
 static HRESULT WINAPI d_settss(dev_t* o, DWORD s, D3DTEXTURESTAGESTATETYPE t, DWORD v) {
     if (s < 2 && (unsigned)t < 32) o->tss[s][t] = v;
+    if (s < 2 && t == D3DTSS_ADDRESS) o->tss[s][D3DTSS_ADDRESSU] = o->tss[s][D3DTSS_ADDRESSV] = v;   /* both ways */
     if (s == 0 && (t == D3DTSS_COLOROP || t == D3DTSS_ALPHAOP)) o->texop_legacy = 0;
     if (s >= 2 && t == D3DTSS_COLOROP && v != D3DTOP_DISABLE) lg("not drawn: stage 2's color op or later");
     return D3D_OK;

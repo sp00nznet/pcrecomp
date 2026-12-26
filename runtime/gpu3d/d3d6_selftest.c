@@ -120,6 +120,58 @@ int main(void) {
     expect("the square", 200, 150, 0xFF0000);
     expect("beside it", 400, 150, 0x000000);
 
+    /* TEXTUREADDRESS sets both ways: an 8x8 green texture, its last column and row blue, drawn from 0 to 2 */
+    IDirectDrawSurface* ts;
+    IDirect3DTexture* tx;
+    D3DTEXTUREHANDLE th = 0;
+    memset(&d, 0, sizeof d);
+    d.dwSize = sizeof d, d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT, d.dwWidth = d.dwHeight = 8;
+    d.ddsCaps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_SYSTEMMEMORY;
+    d.ddpfPixelFormat = (DDPIXELFORMAT){ .dwSize = sizeof(DDPIXELFORMAT), .dwFlags = DDPF_RGB, .dwRGBBitCount = 16,
+                                         .dwRBitMask = 0xF800, .dwGBitMask = 0x07E0, .dwBBitMask = 0x001F };
+    check("a texture", IDirectDraw_CreateSurface(dd2, &d, &ts, NULL) == DD_OK && IDirectDrawSurface_Lock(ts, NULL, &d, DDLOCK_WAIT, NULL) == DD_OK);
+    for (int y = 0; y < 8; y++) for (int i = 0; i < 8; i++) ((WORD*)((char*)d.lpSurface + y * d.lPitch))[i] = i == 7 || y == 7 ? 0x001F : 0x07E0;
+    check("its handle", IDirectDrawSurface_Unlock(ts, NULL) == DD_OK && IDirectDrawSurface_QueryInterface(ts, &IID_IDirect3DTexture, (void**)&tx) == S_OK &&
+                        IDirect3DTexture_GetHandle(tx, dev, &th) == D3D_OK && th);
+    IDirect3DExecuteBuffer_Lock(eb, &e);
+    v = (D3DTLVERTEX*)e.lpData;
+    for (int i = 0; i < 4; i++) v[i].color = 0xFFFFFFFF, v[i].tu = i & 1 ? 2.0f : 0, v[i].tv = i & 2 ? 2.0f : 0;
+    p = (char*)e.lpData + at;
+    OP(D3DOP_STATERENDER, sizeof(D3DSTATE), 2);
+    st = (D3DSTATE*)p;
+    st[0].drstRenderStateType = D3DRENDERSTATE_TEXTUREHANDLE, st[0].dwArg[0] = th;
+    st[1].drstRenderStateType = D3DRENDERSTATE_TEXTUREADDRESS, st[1].dwArg[0] = D3DTADDRESS_CLAMP, p += 2 * sizeof *st;
+    OP(D3DOP_PROCESSVERTICES, sizeof(D3DPROCESSVERTICES), 1);
+    pv = (D3DPROCESSVERTICES*)p;
+    memset(pv, 0, sizeof *pv);
+    pv->dwFlags = D3DPROCESSVERTICES_COPY, pv->dwCount = 4, p += sizeof *pv;
+    OP(D3DOP_TRIANGLE, sizeof(D3DTRIANGLE), 2);
+    t = (D3DTRIANGLE*)p;
+    memset(t, 0, 2 * sizeof *t);
+    t[0].v1 = 0, t[0].v2 = 1, t[0].v3 = 2, t[1].v1 = 1, t[1].v2 = 3, t[1].v3 = 2, p += 2 * sizeof *t;
+    OP(D3DOP_EXIT, 0, 0);
+    x.dwInstructionLength = (DWORD)(p - (char*)e.lpData) - at;
+    IDirect3DExecuteBuffer_Unlock(eb);
+    IDirect3DExecuteBuffer_SetExecuteData(eb, &x);
+    check("a textured square", IDirect3DDevice_BeginScene(dev) == D3D_OK && IDirect3DDevice_Execute(dev, eb, NULL, D3DEXECUTE_UNCLIPPED) == D3D_OK &&
+                               IDirect3DDevice_EndScene(dev) == D3D_OK && IDirectDrawSurface_Flip(front, NULL, DDFLIP_WAIT) == DD_OK);
+    expect("the texture", 125, 112, 0x00FF00);
+    expect("clamped across", 250, 112, 0x0000FF);
+    expect("clamped down", 125, 175, 0x0000FF);
+
+    /* DirectX 6's D3DTSS_ADDRESS does the same */
+    IDirectDrawSurface4* b4;
+    IDirect3D3* d3;
+    IDirect3DDevice3* dev3;
+    DWORD au = 0, av = 0;
+    check("a DirectX 6 device", IDirectDrawSurface_QueryInterface(back, &IID_IDirectDrawSurface4, (void**)&b4) == S_OK &&
+                                IDirectDraw_QueryInterface(dd, &IID_IDirect3D3, (void**)&d3) == S_OK &&
+                                IDirect3D3_CreateDevice(d3, &g_dev, b4, &dev3, NULL) == D3D_OK);
+    IDirect3DDevice3_SetTextureStageState(dev3, 0, D3DTSS_ADDRESS, D3DTADDRESS_MIRROR);
+    IDirect3DDevice3_GetTextureStageState(dev3, 0, D3DTSS_ADDRESSU, &au), IDirect3DDevice3_GetTextureStageState(dev3, 0, D3DTSS_ADDRESSV, &av);
+    check("D3DTSS_ADDRESS sets both ways", au == D3DTADDRESS_MIRROR && av == D3DTADDRESS_MIRROR);
+    IDirectDrawSurface4_Release(b4);
+
     /* the film: a DirectDraw of its own (Overboard!), another mode, a primary alone */
     IDirectDrawSurface_Release(back), IDirectDrawSurface_Release(front);
     memset(&d, 0, sizeof d);
