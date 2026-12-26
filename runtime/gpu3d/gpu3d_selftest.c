@@ -70,6 +70,7 @@ static void rect(float x0, float y0, float x1, float y1, uint32_t c0, uint32_t c
 }
 
 int main(int argc, char** argv) {
+    if (argc > 1 && !strcmp(argv[1], "ss")) g_gpu3d.ss = 2;   /* all of it again, twice the size */
     if (!gpu3d_open(NULL, W, H)) { printf("FAIL no Direct3D 11\n"); return 1; }
     printf("adapter: %s\n", gpu3d_adapter());
     g_gpu3d.msaa = 1;
@@ -308,6 +309,18 @@ int main(int argc, char** argv) {
         check(ms > 1 ? "depth read back, multisampled" : "depth read back",
               z && z[150 * 640 + 101] == 0.25f && z[150 * 640 + 198] == 0.25f && z[150 * 640 + 98] == 1 &&
               z[150 * 640 + 201] == 1 && z[98 * 640 + 150] == 1);
+    }
+
+    for (int ms = 1; ms <= 4; ms += 3) {   /* a pixel half covered: averaged with ss, with one sample too */
+        g_gpu3d.msaa = ms, g_gpu3d.ss = 2;
+        gpu3d_view(640, 480, 1.5f), gpu3d_view(640, 480, 1.0f);
+        gpu3d_state s = base();
+        gpu3d_begin(NULL, -1);
+        rect(100, 100, 150, 200, 0xFFFF0000, 0xFFFF0000, 0, &s);
+        gpu3d_present(NULL, -1);
+        expect("ss: inside", 120, 150, 0xFF0000, 0);
+        expect("ss: its edge", 150, 150, 0x800000, 2);
+        expect("ss: outside", 152, 150, 0, 0);
     }
 
     {   /* the mouse: a client point to the game's */

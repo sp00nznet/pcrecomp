@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### gpu3d: twice the size, scaled down (`g_gpu3d.ss`)
+- 2: the 3D is drawn twice as large each way and averaged, on top of the samples: cut-out edges, thin lines and
+  textures in the distance stop crawling. 0 (the default) or 1: nothing changes. The self-test has its cases.
+
 ### gpu3d: `g_d3d6.stretch`, Hor+ for a game that squeezes a wider view into its screen
 - A title asked for each draw with where it lies across: its x's about the view's middle times the answer. A game whose
   projection is made wider keeps culling and clipping by it, and its 3D goes out to the sides while its panel stays as it
