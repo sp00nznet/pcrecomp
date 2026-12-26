@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### runtime/dos32/mss.c: a title's own dos32_on_poll stays
+- Installing the Miles driver replaced the host's `dos32_on_poll`; it is now called after the library's, as `sb.c` does.
+  A title that runs its script from there (a virtual clock) works with Miles too.
+
 ### tools/le/watcom_sym.py: a Watcom program's own symbols
 - Reads the debug section a Watcom linker leaves at the end of an MZ, LE, NE or PE file: every function and variable by
   name, with its object file. Some retail games shipped with it. Function starts for a lift, addresses by name for a host.

@@ -72,6 +72,13 @@ static uint32_t the_driver(void) {
 /* ---- drivers -------------------------------------------------------------------------- */
 
 static void poll_samples(void);
+static void (*next_poll)(void);      /* the title's own, called after ours */
+static void watch_samples(void) {    /* once: a program can install its driver again, with another module's hook on ours by then */
+    static int watching;
+    if (watching++) return;
+    next_poll = dos32_on_poll;
+    dos32_on_poll = poll_samples;
+}
 
 /* AIL_install_DIG_INI(HDIGDRIVER *dig): AIL_INIT_SUCCESS. */
 void mss_install_dig_ini(void (*lifted)(void)) {
@@ -79,7 +86,7 @@ void mss_install_dig_ini(void (*lifted)(void)) {
     uint32_t p = ARG(0), d = the_driver();
     if (p) M32(p) = d;
     audio_master(127);
-    dos32_on_poll = poll_samples;
+    watch_samples();
     fprintf(stderr, "[mss] digital driver installed (host mixer)\n");
     ret(d ? 0 : 2);
 }
@@ -87,7 +94,7 @@ void mss_install_dig_ini(void (*lifted)(void)) {
 /* AIL_install_DIG_driver_file(name, IO_PARMS *): the driver. */
 void mss_install_dig_file(void (*lifted)(void)) {
     (void)lifted;
-    dos32_on_poll = poll_samples;
+    watch_samples();
     ret(the_driver());
 }
 
@@ -254,6 +261,7 @@ static void poll_samples(void) {
         if (s->stream) continue;                       /* a stream ends when its loader stops */
         if (s->ended || !audio_playing(s->voice)) finish(s);
     }
+    if (next_poll) next_poll();
 }
 
 /* ---- callbacks and user data ------------------------------------------------------------ */
