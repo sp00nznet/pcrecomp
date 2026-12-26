@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### tools/le/watcom_sym.py: a Watcom program's own symbols
+- Reads the debug section a Watcom linker leaves at the end of an MZ, LE, NE or PE file: every function and variable by
+  name, with its object file. Some retail games shipped with it. Function starts for a lift, addresses by name for a host.
+
 ### dplay32: the server's player
 - `CreatePlayer`'s `DPPLAYER_SERVERPLAYER` is kept, told to the other machines, and given back by `EnumPlayers`
   and `GetPlayerFlags`. Test Drive 5 finds the host by it: without, the host waited for a host to start the race.

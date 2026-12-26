@@ -176,6 +176,7 @@ or IDA, whatever the architecture.
 | Tool | What it does |
 |------|--------------|
 | `le_parse.py` | An LE image (the MZ stub + LE that DOS/4GW, PMODE/W and DOS/32A load) laid out at a chosen base with every fixup applied. `--pe` re-wraps it as a PE32 so disasm32 and lift32 run unchanged; `--seeds` lists the code addresses its fixup tables name, for `disasm32 --seed-functions`. `test_le_parse.py` checks it on a hand-built image |
+| `watcom_sym.py` | The symbols in the WATCOM debug section some programs still carry at their end (MZ, LE, NE or PE): name, segment and offset, object file, code or data. `test_watcom_sym.py` checks it on a made-up section |
 | `ail32.py` | A Miles AIL/32 sound driver (a one-object LX "DLL") laid out at a fixed base, with its entry points, so it can be lifted with the game |
 
 **Win16 NE** (`tools/ne/`, see [tools/ne/README.md](../tools/ne/README.md))
