@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### isextract: no false MD5 warnings on InstallShield 5.0
+- A cabinet of version `0x01000004` keeps no MD5s; the start of the next file's record was read as one, and every file
+  of Extreme-G 2's disc "mismatched".
+
 ### native32: GetDeviceState comes back too
 - `native32_input_reacquire` covers `GetDeviceState` as it did `GetDeviceData`: S.C.A.R.S. acquires its keyboard once,
   and had none for good when its window was not in front at that moment.
