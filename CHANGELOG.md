@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### native32: GetDeviceState comes back too
+- `native32_input_reacquire` covers `GetDeviceState` as it did `GetDeviceData`: S.C.A.R.S. acquires its keyboard once,
+  and had none for good when its window was not in front at that moment.
+
 ### gpu3d: an indexed draw takes only the vertices it uses
 - S.C.A.R.S. names its whole buffer, 1024 or 4096 vertices, at each of a frame's 700 polygons: all were copied and
   sent, and nothing was batched. Now the range its indices span.

@@ -149,7 +149,14 @@ static HRESULT WINAPI di_coop(void* self, HWND w, DWORD flags) {
 }
 static HRESULT WINAPI di_state(void* self, DWORD cb, void* out) {
     int kind = di_synth() ? di_kind(self) : 0;
-    if (!kind || !out) return g_di_state(self, cb, out);
+    if (!kind || !out) {
+        HRESULT hr = g_di_state(self, cb, out);
+        if (g_di_keep && out && (hr == DIERR_NOTACQUIRED || hr == DIERR_INPUTLOST)) {
+            hr = g_di_acquire(self) >= 0 ? g_di_state(self, cb, out) : hr;
+            if (hr == DIERR_NOTACQUIRED || hr == DIERR_INPUTLOST) memset(out, 0, cb), hr = 0;   /* not in front: nothing is held */
+        }
+        return hr;
+    }
     memset(out, 0, cb);
     if (kind == 2) {
         memcpy(out, (const void*)g_keys256, cb < 256 ? cb : 256);
