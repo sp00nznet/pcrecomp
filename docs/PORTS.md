@@ -1,5 +1,7 @@
 # Ports: consoles, Android and the browser
 
+For every port and where it stands on a PC, see [GAMES.md](GAMES.md).
+
 Two titles already run far from the PC they were made for:
 [SkiFree](https://github.com/sp00nznet/skifree) (13 targets, a decompile) and
 [Link's Awakening DX portable](https://github.com/sp00nznet/linksawakening-portable)

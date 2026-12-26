@@ -87,7 +87,8 @@ as a flip instead of drawing 400 frames a second; `d3d8`, `d3d9` and `dinput8`
 as system modules for a game that loads them by name; `SetThreadName`'s
 exception let through; 24-bit DCs that draw and take text; `hle_audio_tap`,
 to hear what a headless run played; and a saves folder only the mod overlay
-has, listed. Found and proved with stl-recomp and cncr-recomp on macOS and Linux.
+has, listed. Found and proved with stl-recomp and
+[cncr-recomp](https://github.com/cpressland/cncr-recomp) on macOS and Linux.
 
 **A game controller, imported exception frames, and a faster disassembler**
 (#329-#333, #338): win32hle's DirectInput shows a game the host's controller as
@@ -96,7 +97,7 @@ give a non-exclusive mouse its relative movement; `SetCursorPos` places the
 pointer by the picture shown, which a Direct3D game needs; XInput loads by name;
 lift/eh32 finds the frames installed through another DLL's `_EH_prolog` (209
 functions with a catch in MFC42.dll had no landing pad); and disasm32 decodes each
-address once, which takes D3DX 9 from 23 minutes to 3 (his measurement) and a
+address once, which takes D3DX 9 from 23 minutes to 3 (their measurement) and a
 fifth to a half off the time of our larger titles, with the same catalog byte for
 byte. Found and proved with Star Trek: Legacy.
 
@@ -124,7 +125,8 @@ root, as it does on Windows. Each came with tests.
 ### neurocontrarian ([@neurocontrarian](https://github.com/neurocontrarian))
 **Operation Flashpoint on win32hle** (#168, #169, #170, #171, #172, #173,
 #174, #175): a run of fixes and speed-ups found by bringing Operation
-Flashpoint: Cold War Assault up as a native Linux build. `VirtualFree
+Flashpoint: Cold War Assault up as a native Linux build,
+[ofp-recomp](https://github.com/neurocontrarian/ofp-recomp). `VirtualFree
 (MEM_RELEASE)` fails as on Windows for an address inside a reservation (it
 was freeing the game's whole memory pool), and a handle closed during a wait
 counts as signalled. A based host can give the guest the 4 GB a
@@ -216,7 +218,7 @@ with `DPAID_INet`, the one address type its TCP/IP provider takes. 7th Level's
 G-Nome asks for it before it builds the address it connects with, and without
 an answer hosting and joining never got past the provider list; with it, copies
 of the game host, join and play a match, weapon fire and all. Found and proved
-with g-nome-recomp.
+with [g-nome-recomp](https://github.com/rages4calm/g-nome-recomp).
 
 **Shipping G-Nome** (#287): `PCRECOMP_MUTE` sets the session's mute flag and no
 longer the player's volume level, which Windows keeps per program (a muted test
@@ -234,7 +236,8 @@ Windows, with `waveout_selftest.c`; MFC's MDI child gets its
 rectangle, and Enter presses a dialog's default button, with the calls
 Hellbender's start makes; and `build_selftests.sh` on Ubuntu 24.04's pkgconf,
 which answers depth 1 with nothing. Found and proved with Hellbender on Linux,
-from the title through 22 missions.
+from the title through 22 missions; their
+[OpenHellbender](https://github.com/CodaLilitari/OpenHellbender) grew out of ours.
 
 **Signed compares on MSVC 19.51** (#291): with Visual Studio 2026's 19.51 at
 `/O1` and `/O2`, a byte or word shifted up to bit 31 and cast to `int32_t` is
@@ -245,7 +248,8 @@ bits and compare unsigned, with no change for any other compiler, and `cdq` goes
 through `TEST_S`. `test_signed_cmp.py` checks every byte and word at three
 optimization levels. Traced from Star Wars: Galactic Battlegrounds, where a unit
 id of -1 got past the check for negative ids and the game crashed as a map
-loaded.
+loaded. Their port of it is
+[OpenGalacticBattlegrounds](https://github.com/CodaLilitari/OpenGalacticBattlegrounds).
 
 ### Nicholas Gower ([@nicholasgower](https://github.com/nicholasgower))
 **Computed near `ret` in lift16** (#292): hand-written 16-bit asm jumps by
@@ -278,8 +282,8 @@ port of Caesar IV (2006), [caesar4-mac](https://github.com/ostoich/caesar4-mac),
 with its first mission played through and saving and loading working, and told us
 about it. A second port followed, Pharaoh and Cleopatra (1999),
 [pharaoh-mac](https://github.com/ostoich/pharaoh-mac).
-Then read what the port had cost him back into 18 findings, each with the file and
-the effect. Fixed from his descriptions so far: a `try` inside a catch block, thrown
+Then turned what the port had cost into 18 findings, each with the file and
+the effect. Fixed from those descriptions so far: a `try` inside a catch block, thrown
 objects never destroyed, SSE state lost on a thread switch, `fistp` of values that do
 not fit, exception frames the lifter missed, throws from a C runtime in the exe, jump
 tables past 256 entries, the ring options in difftest, and missing SSE/MMX packs and

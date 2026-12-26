@@ -156,7 +156,7 @@ time anyone ran it, it found the disassembler missing 7,331 functions.
 ### Typical Results
 
 A snapshot from three projects, to show the *shape* rather than to be current.
-Live counts are in the [README table](../README.md#the-projects-that-built-this).
+Live counts are in each project's own README, linked from [GAMES.md](GAMES.md#ours).
 
 | Project | Total Functions | SDK/Library | Custom | Unknown |
 |---------|----------------|-------------|--------|---------|

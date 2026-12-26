@@ -5,6 +5,14 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### docs: a shorter README, every port on one page, and the community up front
+- The README is about a third of its length: a few of our ports, the ports other people have built, a quick start,
+  and where everything else is.
+- New `docs/GAMES.md`: every public port, ours and other people's, with where it stands from its own README.
+- New `docs/TOOLS.md`: every tool, the how-tos, the 64-bit path, running off Windows, the requirements and starting a
+  new project, moved from the README. The part about running off Windows is brought up to date.
+- `CONTRIBUTORS.md`: links to people's own ports.
+
 ### dos32: the palette for a host that draws more
 - `dos32_palette`: the colours `dos32_frame` draws with now. For a host that shows more of a program's own picture
   than the program does (Extreme Pinball composes a whole table and shows a third of it).
