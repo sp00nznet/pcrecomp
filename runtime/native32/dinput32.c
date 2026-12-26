@@ -351,6 +351,8 @@ static HRESULT di_create_dev(int w, void* self, const GUID* g, void** out, void*
     HRESULT hr = g_di_create_dev[w](self, g, out, outer);
     int kind = !memcmp(g, &mouse, sizeof mouse) ? 1 : !memcmp(g, &kbd, sizeof kbd) ? 2 : 0;
     if (hr < 0 || !out || !*out || !kind) return hr;
+    for (int i = 0; i < 16; i++)     /* a released device's entry, its address used again: it is that one no more */
+        if (g_di_devs[i].dev == *out) memset(&g_di_devs[i], 0, sizeof g_di_devs[i]);
     for (int i = 0; i < 16; i++)
         if (!g_di_devs[i].dev) { g_di_devs[i].dev = *out; g_di_devs[i].kind = kind; g_di_devs[i].seq = g_di_seq[kind]; break; }
     void** vt = *(void***)*out;

@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### native32: input that a game sometimes never saw
+- The synthetic DirectInput devices were known by address, and a released one stayed on the list: when Windows gave its
+  address to the next device, a keyboard read as the mouse and heard no key for the whole run (Overboard!, 2 runs in 16).
+
 ### gpu3d: IDirectDraw2's EnumDisplayModes
 - With `force16`, `IDirectDraw2` lists each mode as 16-bit too, as `IDirectDraw` did: Overboard! asks there, needs
   640x480 in 16 bits and stopped at a display with none.
