@@ -5,6 +5,12 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### gpu3d: GetAvailableVidMem
+- `d3d6`, windowed, answers 64 MB where the driver says none, as its `GetCaps` already did: a game that fits its textures
+  to it (Overboard!, Recoil) had room for few, or none.
+- `g_d3d6.vidmem_max`, off by default: never more than that. Test Drive 5 reads it as a signed number, and a card of
+  today is below 0.
+
 ### recomp16, dos32: DOS programs one basic block at a time
 - Contributed by @soarqin (#365), from the 52 DOS games of their [DOS Ports](https://github.com/soarqin/dos-recomp).
   For programs that switch stacks, chain vectors or patch their own code: `blocks16.py` and

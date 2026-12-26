@@ -46,6 +46,8 @@ typedef struct {
                            * normal one, its display mode is only remembered (the desktop's never
                            * changes), and its flip chain is a primary and a back buffer of the
                            * mode's size, which Flip presents through gpu3d (with gpu only). 0: as Windows does */
+    unsigned vidmem_max;  /* the most GetAvailableVidMem answers, in bytes (windowed; 0: what the driver
+                           * says), for a game a card of today's size breaks: a card of the day had 64 MB */
 } d3d6_settings;
 extern d3d6_settings g_d3d6;   /* { 1, 1.0, 0, 0, 0, 1, NULL, 0, 0, 0, 1 } */
 
