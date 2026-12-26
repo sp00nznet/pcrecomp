@@ -266,6 +266,32 @@ int main(int argc, char** argv) {
         expect("2D rows: holes again after it", 15, 305, 0xFF0000, 1);
     }
 
+    {   /* addressing across and down apart: the 2x2 texture three times each way */
+        static const struct { int u, v; uint32_t right, down; } m[] = {      /* the color 1.25 across, and 1.25 down */
+            { 0, 0, 0xFF0000, 0xFF0000 }, { 1, 0, 0x00FF00, 0x0000FF }, { 1, 1, 0x00FF00, 0xFF0000 }, { 0, 2, 0xFF0000, 0x0000FF },
+            { 2, 1, 0x00FF00, 0xFF0000 },
+        };
+        ti.bits = tex4;
+        gpu3d_tex* four = NULL;
+        gpu3d_texture(&four, 1, &ti);
+        for (int i = 0; i < 5; i++) {
+            gpu3d_state s = base();
+            s.tex = four, s.clamp = m[i].u, s.clampv = m[i].v;
+            gpu3d_vertex v[4] = { { 100, 100, .5f, 1, ~0u, 0, 0, 0 }, { 220, 100, .5f, 1, ~0u, 0, 3, 0 },
+                                  { 220, 220, .5f, 1, ~0u, 0, 3, 3 }, { 100, 220, .5f, 1, ~0u, 0, 0, 3 } };
+            uint16_t ix[6] = { 0, 1, 2, 0, 2, 3 };
+            gpu3d_begin(NULL, -1);
+            gpu3d_triangles(v, 4, ix, 6, &s);
+            gpu3d_present(NULL, -1);
+            char what[60];
+            snprintf(what, sizeof what, "addressing %d across, %d down: right", m[i].u, m[i].v);
+            expect(what, 150, 110, m[i].right, 1);
+            snprintf(what, sizeof what, "addressing %d across, %d down: below", m[i].u, m[i].v);
+            expect(what, 110, 150, m[i].down, 1);
+        }
+        gpu3d_texture_free(&four);
+    }
+
     for (int ms = 1; ms <= 4; ms += 3) {   /* the depth, read back in the game's coordinates, the 3D wider than them */
         const float* z = NULL;
         g_gpu3d.msaa = ms;

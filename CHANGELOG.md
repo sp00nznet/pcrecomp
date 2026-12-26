@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### gpu3d: a texture's addressing across and down are apart
+- `D3DRENDERSTATE_TEXTUREADDRESSV` and `D3DTSS_ADDRESSV` were not read: down was addressed as across. `gpu3d_state`'s new
+  `clampv` and `clampv2` hold it (0, as before: the same as across). Extreme-G 2 clamps one way and repeats the other.
+
 ### gpu3d: `g_d3d6.texture_caps`
 - Bits a title adds to the texture caps `GetCaps` reports. The RGB device's caps, which stand in for a hardware device's,
   are without `D3DPTEXTURECAPS_ALPHA`: Extreme-G 2 took clamping for missing as well and asked for 264-wide textures.

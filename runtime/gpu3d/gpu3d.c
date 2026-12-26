@@ -199,7 +199,7 @@ static struct {
     ID3D11InputLayout* layout;
     ID3D11Buffer *cb_q, *cb_s, *vb, *ib, *vb2;   /* vb2: stage 1's coordinates, beside vb's vertices */
     int vpos, ipos;                          /* the rings' next free vertex and index */
-    ID3D11SamplerState *s_lin, *s_pt, *s_tex[NSAMP][3];
+    ID3D11SamplerState *s_lin, *s_pt, *s_tex[NSAMP][3][3];   /* filter, across, down */
     ID3D11RasterizerState* rs[4][2];         /* cull mode (D3DCULL_*) x multisampled */
     ID3D11BlendState *bs_opaque, *bs_over, *bs_none;
     ID3D11BlendState* bs[2][16][16];
@@ -309,8 +309,8 @@ static ID3DBlob* compile(compile_fn fn, const char* entry, const char* target) {
     return b;
 }
 
-static ID3D11SamplerState* sampler(D3D11_FILTER f, D3D11_TEXTURE_ADDRESS_MODE a, int aniso, float maxlod) {
-    D3D11_SAMPLER_DESC d = { f, a, a, a, 0, (UINT)aniso, D3D11_COMPARISON_NEVER, { 0 }, 0, maxlod };
+static ID3D11SamplerState* sampler(D3D11_FILTER f, D3D11_TEXTURE_ADDRESS_MODE a, D3D11_TEXTURE_ADDRESS_MODE v, int aniso, float maxlod) {
+    D3D11_SAMPLER_DESC d = { f, a, v, a, 0, (UINT)aniso, D3D11_COMPARISON_NEVER, { 0 }, 0, maxlod };
     ID3D11SamplerState* s = NULL;
     ID3D11Device_CreateSamplerState(G.dev, &d, &s);
     return s;
@@ -354,15 +354,16 @@ static int make_pipeline(void) {
     G.vb = buffer(MAXV * sizeof(gpu3d_vertex), D3D11_BIND_VERTEX_BUFFER);
     G.vb2 = buffer(MAXV * 8, D3D11_BIND_VERTEX_BUFFER);
     G.ib = buffer(MAXI * 2, D3D11_BIND_INDEX_BUFFER);
-    G.s_lin = sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_CLAMP, 1, 0);
-    G.s_pt = sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP, 1, 0);
+    G.s_lin = sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_CLAMP, 1, 0);
+    G.s_pt = sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_CLAMP, 1, 0);
     static const D3D11_TEXTURE_ADDRESS_MODE am[3] = { D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_MIRROR,
                                                       D3D11_TEXTURE_ADDRESS_CLAMP };
-    for (int a = 0; a < 3; a++) {
-        G.s_tex[GPU3D_FILTER_NEAREST][a] = sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, am[a], 1, 0);
-        G.s_tex[GPU3D_FILTER_BILINEAR][a] = sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, am[a], 1, 0);
-        G.s_tex[GPU3D_FILTER_TRILINEAR][a] = sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, am[a], 1, D3D11_FLOAT32_MAX);
-        G.s_tex[GPU3D_FILTER_ANISOTROPIC][a] = sampler(D3D11_FILTER_ANISOTROPIC, am[a], 16, D3D11_FLOAT32_MAX);
+    for (int i = 0; i < 9; i++) {
+        int a = i / 3, v = i % 3;
+        G.s_tex[GPU3D_FILTER_NEAREST][a][v] = sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, am[a], am[v], 1, 0);
+        G.s_tex[GPU3D_FILTER_BILINEAR][a][v] = sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, am[a], am[v], 1, 0);
+        G.s_tex[GPU3D_FILTER_TRILINEAR][a][v] = sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, am[a], am[v], 1, D3D11_FLOAT32_MAX);
+        G.s_tex[GPU3D_FILTER_ANISOTROPIC][a][v] = sampler(D3D11_FILTER_ANISOTROPIC, am[a], am[v], 16, D3D11_FLOAT32_MAX);
     }
     for (int c = 0; c < 4; c++)
         for (int m = 0; m < 2; m++) {
@@ -837,12 +838,13 @@ static ID3D11DepthStencilState* depth_for(const gpu3d_state* s) {
     return *slot;
 }
 
-static ID3D11SamplerState* sampler_of(int linear, int clamp) {
+static ID3D11SamplerState* sampler_of(int linear, int clamp, int clampv) {
     int f = g_gpu3d.filter;
     if (f <= GPU3D_FILTER_GAME || f >= NSAMP) f = linear ? GPU3D_FILTER_BILINEAR : GPU3D_FILTER_NEAREST;
-    return G.s_tex[f][clamp == 1 ? 2 : clamp == 2 ? 1 : 0];   /* wrap, clamp, mirror -> the sampler table's order */
+    static const int at[3] = { 0, 2, 1 };                     /* wrap, clamp, mirror -> the sampler table's order */
+    return G.s_tex[f][at[clamp]][at[clampv ? clampv - 1 : clamp]];
 }
-static ID3D11SamplerState* sampler_for(const gpu3d_state* s) { return sampler_of(s->linear, s->clamp); }
+static ID3D11SamplerState* sampler_for(const gpu3d_state* s) { return sampler_of(s->linear, s->clamp, s->clampv); }
 
 /* Vertices and indices go into rings, so a draw doesn't wait on the GPU until one wraps. */
 static int put(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni, const float* uv2, int* base_v, int* base_i) {
@@ -913,7 +915,7 @@ static void draw(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni, con
         ID3D11DeviceContext_PSSetSamplers(G.ctx, 2, 1, &s);
     }
     if (t2) {
-        ID3D11SamplerState* s = sampler_of(st->linear2, st->clamp2);
+        ID3D11SamplerState* s = sampler_of(st->linear2, st->clamp2, st->clampv2);
         ID3D11DeviceContext_PSSetShaderResources(G.ctx, 2, 1, &t2->srv);
         ID3D11DeviceContext_PSSetSamplers(G.ctx, 3, 1, &s);
     }

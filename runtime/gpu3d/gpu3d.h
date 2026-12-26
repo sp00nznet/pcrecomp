@@ -74,6 +74,7 @@ typedef struct {
     gpu3d_tex* tex2;           /* stage 1's texture (NULL: D3DTA_TEXTURE is white) */
     int linear2, clamp2;       /* its filter and addressing, as linear and clamp */
     const float* uv2;          /* stage 1's coordinates: u, v for each vertex of the draw; NULL: the first set */
+    int clampv, clampv2;       /* addressing down, where it is not as across (clamp, clamp2): 1 wrap, 2 clamp, 3 mirror; 0 the same */
 } gpu3d_state;
 
 enum { GPU3D_SHARP, GPU3D_SMOOTH, GPU3D_CRT, GPU3D_NEAREST, GPU3D_INTEGER };   /* present's order */

@@ -679,6 +679,10 @@ static int texop(const dev_t* o) {
 static float g_uv2[65536 * 2];   /* the draw's second coordinate set, if it has one */
 static int g_nuv2;
 
+/* gpu3d_state's clampv: 0, a game that never set it, is the same as across. */
+static int addressing_down(DWORD v) {
+    return v == D3DTADDRESS_WRAP ? 1 : v == D3DTADDRESS_CLAMP ? 2 : v == D3DTADDRESS_MIRROR ? 3 : 0;
+}
 static void state_of(dev_t* o, gpu3d_state* st) {
     const DWORD* rs = o->rs;
     memset(st, 0, sizeof *st);
@@ -692,7 +696,9 @@ static void state_of(dev_t* o, gpu3d_state* st) {
     DWORD mag = o->tss[0][D3DTSS_MAGFILTER];
     st->linear = mag ? mag >= D3DTFG_LINEAR : rs[D3DRENDERSTATE_TEXTUREMAG] == D3DFILTER_LINEAR;
     DWORD addr = o->tss[0][D3DTSS_ADDRESSU] ? o->tss[0][D3DTSS_ADDRESSU] : rs[D3DRENDERSTATE_TEXTUREADDRESSU];
+    DWORD addrv = o->tss[0][D3DTSS_ADDRESSV] ? o->tss[0][D3DTSS_ADDRESSV] : rs[D3DRENDERSTATE_TEXTUREADDRESSV];
     st->clamp = addr == D3DTADDRESS_CLAMP ? 1 : addr == D3DTADDRESS_MIRROR ? 2 : 0;
+    st->clampv = addressing_down(addrv);
     st->perspective = rs[D3DRENDERSTATE_TEXTUREPERSPECTIVE] != 0;
     st->colorkey = rs[D3DRENDERSTATE_COLORKEYENABLE] != 0;
     st->blend = rs[D3DRENDERSTATE_ALPHABLENDENABLE] != 0;
@@ -718,6 +724,7 @@ static void state_of(dev_t* o, gpu3d_state* st) {
             st->tex2 = texture_of(o->tex[1]);
         st->linear2 = t1[D3DTSS_MAGFILTER] >= D3DTFG_LINEAR;
         st->clamp2 = t1[D3DTSS_ADDRESSU] == D3DTADDRESS_CLAMP ? 1 : t1[D3DTSS_ADDRESSU] == D3DTADDRESS_MIRROR ? 2 : 0;
+        st->clampv2 = addressing_down(t1[D3DTSS_ADDRESSV]);
         st->uv2 = (t1[D3DTSS_TEXCOORDINDEX] & 0xFFFF) == 1 && g_nuv2 ? g_uv2 : NULL;
         if ((t1[D3DTSS_TEXCOORDINDEX] & 0xFFFF) > 1) lg("stage 1's coordinates from a third set: the first used");
     }
