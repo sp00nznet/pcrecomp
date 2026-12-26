@@ -14,7 +14,7 @@
  * "name"="string", "name"=dword:0000000a and "name"=hex:01,02 lines (@ is the
  * default value). Every section names a private subtree, even an empty one.
  *
- * ponytail: no RegEnumKey/RegEnumValue, and the W functions go to the real
+ * ponytail: no RegEnumKey, and the W functions go to the real
  * registry; add them when a game needs them.
  */
 #pragma comment(lib, "advapi32.lib")
@@ -139,6 +139,7 @@ static LONG WINAPI reg_CreateKeyA(HKEY, LPCSTR, PHKEY);
 static LONG WINAPI reg_CreateKeyExA(HKEY, LPCSTR, DWORD, LPSTR, DWORD, REGSAM, const LPSECURITY_ATTRIBUTES, PHKEY, LPDWORD);
 static LONG WINAPI reg_QueryValueExA(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
 static LONG WINAPI reg_SetValueExA(HKEY, LPCSTR, DWORD, DWORD, const BYTE*, DWORD);
+static LONG WINAPI reg_EnumValueA(HKEY, DWORD, LPSTR, LPDWORD, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
 static LONG WINAPI reg_DeleteValueA(HKEY, LPCSTR);
 static LONG WINAPI reg_CloseKey(HKEY);
 /* A game flushes the whole hives after saving its options (Road Rash, every
@@ -205,6 +206,7 @@ int native32_registry(const char* file) {
         { "RegCreateKeyA", reg_CreateKeyA }, { "RegCreateKeyExA", reg_CreateKeyExA },
         { "RegQueryValueExA", reg_QueryValueExA }, { "RegSetValueExA", reg_SetValueExA },
         { "RegDeleteValueA", reg_DeleteValueA }, { "RegCloseKey", reg_CloseKey },
+        { "RegEnumValueA", reg_EnumValueA },
         { "RegFlushKey", reg_FlushKey },
     };
     for (int i = 0; i < (int)(sizeof funcs / sizeof funcs[0]); i++) native32_redirect(funcs[i].name, funcs[i].fn);
@@ -258,6 +260,24 @@ static LONG WINAPI reg_QueryValueExA(HKEY h, LPCSTR name, LPDWORD res, LPDWORD t
         if (data && size && *size < v->size) r = ERROR_MORE_DATA;
         else if (data) memcpy(data, v->data, v->size);
         if (size) *size = v->size;
+    }
+    LeaveCriticalSection(&g_reg_lock);
+    return r;
+}
+
+static LONG WINAPI reg_EnumValueA(HKEY h, DWORD i, LPSTR name, LPDWORD nname, LPDWORD res, LPDWORD type, LPBYTE data, LPDWORD size) {
+    if (!reg_mine(h)) return RegEnumValueA(h, i, name, nname, res, type, data, size);
+    LONG r = ERROR_NO_MORE_ITEMS;
+    EnterCriticalSection(&g_reg_lock);
+    for (int k = 0; k < g_reg_nvals; k++) {
+        reg_value_t* v = &g_reg_vals[k];
+        if (v->key != (int)((uint32_t)(uintptr_t)h - REG_HANDLE0) || i--) continue;
+        r = strlen(v->name) >= *nname || (data && size && *size < v->size) ? ERROR_MORE_DATA : ERROR_SUCCESS;
+        if (!r) strcpy(name, v->name), *nname = (DWORD)strlen(name);
+        if (!r && data) memcpy(data, v->data, v->size);
+        if (type) *type = v->type;
+        if (size) *size = v->size;
+        break;
     }
     LeaveCriticalSection(&g_reg_lock);
     return r;
