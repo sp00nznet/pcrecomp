@@ -1016,13 +1016,13 @@ static HRESULT CALLBACK enum_one(GUID* g, LPSTR desc, LPSTR name, LPD3DDEVICEDES
     }
     return g_enum.cb ? g_enum.cb(g, desc, name, hal, hel, g_enum.ctx) : D3DENUMRET_OK;
 }
-static void know_devices(void) {
-    if (!g_d3d.real) return;
+static void know_devices_of(IDirect3D3* real) {   /* any version's: EnumDevices is one slot in all */
     g_enum.cb = NULL;
     g_ndev = 0;
-    g_d3d.real->lpVtbl->EnumDevices(g_d3d.real, enum_one, NULL);
+    real->lpVtbl->EnumDevices(real, enum_one, NULL);
     add_hal();
 }
+static void know_devices(void) { if (g_d3d.real) know_devices_of(g_d3d.real); }
 /* With no hardware device among Windows' (a VM, or any machine with no
  * Direct3D 6 HAL), one more: "Direct3D HAL", with the RGB device's caps on
  * its hardware side. A game that takes only hardware devices (Zipper's GameZ:
@@ -1084,9 +1084,35 @@ static HRESULT WINAPI x_vp(struct real3d_s* o, LPDIRECT3DVIEWPORT3* out, IUnknow
     *out = (LPDIRECT3DVIEWPORT3)v;
     return D3D_OK;
 }
+/* A device found, as the caller lays it out: its descriptions are DirectX 3's, 5's or 6's size. */
+static HRESULT found(LPD3DFINDDEVICERESULT r, const GUID* g, const D3DDEVICEDESC* hw, const D3DDEVICEDESC* sw) {
+    DWORD n = r->dwSize > 20 ? (r->dwSize - 20) / 2 : 0;
+    uint8_t* d = (uint8_t*)&r->ddHwDesc;
+    if (n < 0x40 || n > sizeof *hw) return DDERR_INVALIDPARAMS;
+    r->guid = *g;
+    memcpy(d, hw, n), memcpy(d + n, sw, n);
+    *(DWORD*)d = *(DWORD*)(d + n) = n;
+    return D3D_OK;
+}
+/* IDirect3D's real one here is an IDirect3D3, which answers in DirectX 6's size whatever the
+ * caller's is, past its end: so into one of ours first. Where Windows' own finds no hardware
+ * device, a search for one, by bHardware or by the HAL's GUID, finds the one add_hal lists.
+ * What it asks of the caps is not looked at: they are the RGB device's, which has all a card
+ * of the day had. */
 static HRESULT WINAPI x_find(struct real3d_s* o, LPD3DFINDDEVICESEARCH s, LPD3DFINDDEVICERESULT r) {
-    HRESULT hr = o->real->lpVtbl->FindDevice(o->real, s, r);
-    if (hr < 0) UNANSWERED("IDirect3D3::FindDevice");
+    D3DFINDDEVICERESULT full;
+    if (!s || !r) return DDERR_INVALIDPARAMS;
+    memset(&full, 0, sizeof full);
+    full.dwSize = sizeof full;
+    HRESULT hr = o->real->lpVtbl->FindDevice(o->real, s, o == &g_d3d2 ? r : &full);
+    if (hr >= 0) return o == &g_d3d2 ? hr : found(r, &full.guid, &full.ddHwDesc, &full.ddSwDesc);
+    if (((s->dwFlags & D3DFDS_HARDWARE) && s->bHardware) ||
+        ((s->dwFlags & D3DFDS_GUID) && !memcmp(&s->guid, &IID_IDirect3DHALDevice, sizeof(GUID)))) {
+        know_devices_of(o->real);
+        if (g_ndev && g_hal_ours)   /* add_hal's is the last */
+            return found(r, &g_guids[g_ndev - 1], &g_hal[g_ndev - 1], &g_hel[g_ndev - 1]);
+    }
+    UNANSWERED("IDirect3D3::FindDevice");
     return hr;
 }
 static HRESULT CALLBACK keep_fmt(LPDDPIXELFORMAT f, LPVOID ctx) {

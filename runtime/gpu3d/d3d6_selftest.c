@@ -66,6 +66,14 @@ int main(void) {
                                    IDirectDraw_SetDisplayMode(dd, 640, 480, 16) == DD_OK);
     check("IDirect3D", IDirectDraw_QueryInterface(dd, &IID_IDirect3D, (void**)&d3d) == S_OK);
     check("a device listed", IDirect3D_EnumDevices(d3d, on_device, NULL) == D3D_OK && g_dev.Data1);
+    struct { DWORD size; GUID guid; uint8_t desc[2][204]; DWORD after; } fr = { sizeof fr - 4 };   /* as a DirectX 5 game lays it out */
+    D3DFINDDEVICESEARCH fs = { sizeof fs };
+    fs.dwFlags = D3DFDS_HARDWARE | D3DFDS_COLORMODEL, fs.bHardware = TRUE, fs.dcmColorModel = D3DCOLOR_RGB;
+    int win = g_d3d6.windowed;
+    g_d3d6.windowed = 1;                /* the hardware device is listed for a window only */
+    HRESULT found = IDirect3D_FindDevice(d3d, &fs, (D3DFINDDEVICERESULT*)&fr);
+    check("FindDevice, hardware", found == D3D_OK && *(DWORD*)fr.desc[0] == 204 && *(DWORD*)fr.desc[1] == 204 && ((DWORD*)fr.desc[0])[1] && !fr.after);
+    g_d3d6.windowed = win;
 
     memset(&d, 0, sizeof d);
     d.dwSize = sizeof d, d.dwFlags = DDSD_CAPS | DDSD_BACKBUFFERCOUNT, d.dwBackBufferCount = 1;
