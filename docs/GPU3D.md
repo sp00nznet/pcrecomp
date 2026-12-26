@@ -49,6 +49,10 @@ Three layers, composited at each present:
 | 3D | the triangles, in the game's coordinates, drawn at the size of the picture on screen | `gpu3d_clear`, `gpu3d_triangles` |
 | over | what the game drew after its 3D (a cockpit, a HUD, text); pixels of the key value are holes | `gpu3d_present(image, key)` |
 
+`gpu3d_triangles` calls in a row with an equal `gpu3d_state` go to Direct3D 11 as one draw, in their
+order; anything else asked of gpu3d sends the waiting ones first. A title draws as the game did,
+a sprite at a time, and need not gather them itself.
+
 A frame without `gpu3d_begin` is the 2D alone (menus). The way a shim gets the layers apart is
 X-Wing's: when a frame's 3D begins it gives gpu3d the back buffer as the under layer and fills the
 3D's viewport with a key value (0x0001 in 5-6-5); whatever the game draws there afterwards is the

@@ -5,6 +5,11 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### gpu3d: draws in a row with one state are one draw
+- `gpu3d_triangles` calls with an equal `gpu3d_state` wait and go to Direct3D 11 together, in their order; anything
+  else asked of gpu3d sends them first. Overboard!'s menu, 1,630 draws a picture, went from 20 pictures a second to 42
+  on WARP.
+
 ### gpu3d: the windowed flip chain says video memory
 - With `windowed`, the flip chain, and a depth buffer the game asked for in video memory, are made in system memory and
   now say video memory in `GetSurfaceDesc`: Test Drive 5 checks both, and made no hardware device.

@@ -461,8 +461,11 @@ float gpu3d_wide_max(void) {
     return w > 0 ? (float)G.bw / w : 1.0f;
 }
 
+static void flush(void);   /* the triangles waiting in the batch */
+
 void gpu3d_view(int w, int h, float wide) {
     if (w == G.gw && h == G.gh && wide == G.wide) return;
+    flush();
     G.gw = w, G.gh = h, G.wide = wide;
     layout();
 }
@@ -481,6 +484,7 @@ static int get_bb(void) {
 void gpu3d_resize(void) {
     RECT r;
     if (!G.ok || G.offscreen || !GetClientRect(G.wnd, &r) || r.right <= 0 || r.bottom <= 0) return;
+    flush();
     if (r.right != G.bw || r.bottom != G.bh) {
         ID3D11DeviceContext_OMSetRenderTargets(G.ctx, 0, NULL, NULL);
         release_bb();
@@ -627,6 +631,7 @@ void gpu3d_texture(gpu3d_tex** pt, uint32_t version, const gpu3d_image* img) {
     gpu3d_tex* t = *pt;
     if (!G.ok || !img || !img->bits || img->w <= 0 || img->h <= 0) return;
     if (t && t->version == version && t->srv) return;
+    flush();   /* what waits was drawn with the texture as it was */
     if (!t && !(t = *pt = (gpu3d_tex*)calloc(1, sizeof *t))) return;
     int alpha;
     uint32_t* px = convert(img, -1, 0, &alpha);
@@ -652,6 +657,7 @@ void gpu3d_texture(gpu3d_tex** pt, uint32_t version, const gpu3d_image* img) {
 void gpu3d_texture_free(gpu3d_tex** pt) {
     gpu3d_tex* t = *pt;
     if (!t) return;
+    flush();
     RELEASE(t->srv, ID3D11ShaderResourceView);
     RELEASE(t->t, ID3D11Texture2D);
     free(t);
@@ -771,6 +777,7 @@ static void quad(int k, const RECT* r, ID3D11RenderTargetView* rt, int over) {
 
 void gpu3d_begin(const gpu3d_image* under, int key) {
     if (!G.ok || !G.t3d) return;
+    flush();
     float black[4] = { 0, 0, 0, 1 };
     ID3D11DeviceContext_ClearRenderTargetView(G.ctx, G.rtv3d, black);
     ID3D11DeviceContext_ClearDepthStencilView(G.ctx, G.dsv3d, D3D11_CLEAR_DEPTH, 1.0f, 0);
@@ -786,6 +793,7 @@ void gpu3d_begin(const gpu3d_image* under, int key) {
  * over it. The first of a frame is its under layer. */
 void gpu3d_overlay(const gpu3d_image* img, int key) {
     if (!G.ok || !G.t3d || !img) return;
+    flush();
     if (!G.began) { gpu3d_begin(img, key); return; }
     if (upload_2d(1, img, key, 0)) {
         RECT r = { G.pic.left - G.r3d.left, 0, G.pic.right - G.r3d.left, G.h3d };
@@ -916,8 +924,28 @@ static void draw(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni, con
     ID3D11DeviceContext_DrawIndexed(G.ctx, ni, bi, bv);
 }
 
+/* A game of Direct3D 1 to 6 draws a sprite or a polygon at a time, and to
+ * Direct3D 11 a draw costs the same for one triangle as for hundreds. Draws in
+ * a row with the same state wait here and go as one, in their order; anything
+ * else asked of gpu3d sends them first. */
+#define BATCHV 4096
+#define BATCHI (BATCHV * 3)
+static struct { gpu3d_vertex v[BATCHV]; uint16_t i[BATCHI]; int nv, ni; gpu3d_state st; } B;
+
+static void flush(void) {
+    int nv = B.nv, ni = B.ni;
+    B.nv = B.ni = 0;   /* first: the draw may begin the frame, which comes back here */
+    if (ni) draw(B.v, nv, B.i, ni, &B.st, NULL, NULL);
+}
+
 void gpu3d_triangles(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni, const gpu3d_state* st) {
-    draw(v, nv, idx, ni, st, NULL, NULL);
+    if (nv <= 0 || ni <= 0) return;
+    if (B.ni && (B.nv + nv > BATCHV || B.ni + ni > BATCHI || memcmp(&B.st, st, sizeof *st))) flush();
+    if (nv > BATCHV || ni > BATCHI || st->uv2) { draw(v, nv, idx, ni, st, NULL, NULL); return; }   /* uv2 is the caller's */
+    memcpy(B.v + B.nv, v, (size_t)nv * sizeof *v);
+    for (int k = 0; k < ni; k++) B.i[B.ni + k] = (uint16_t)(B.nv + idx[k]);
+    B.st = *st;
+    B.nv += nv, B.ni += ni;
 }
 
 /* A clear of the whole view is the whole target (Hor+'s sides too); of a part
@@ -925,6 +953,7 @@ void gpu3d_triangles(const gpu3d_vertex* v, int nv, const uint16_t* idx, int ni,
 void gpu3d_clear(int x0, int y0, int x1, int y1, int target, uint32_t rgb, int depth, float z) {
     static ID3D11DepthStencilState* ds_write;
     if (!G.ok || !G.t3d || (!target && !depth)) return;
+    flush();
     if (!G.began) gpu3d_begin(NULL, -1);
     if (x0 <= 0 && y0 <= 0 && x1 >= G.gw && y1 >= G.gh) {
         float c[4] = { (rgb >> 16 & 255) / 255.0f, (rgb >> 8 & 255) / 255.0f, (rgb & 255) / 255.0f, 1 };
@@ -974,6 +1003,7 @@ static void read_back(void) {
 }
 
 const float* gpu3d_depth(int w, int h) {
+    flush();   /* first: it may begin the frame */
     if (!G.ok || !(G.began || G.last_began) || !G.zsrv || !G.ps_z[G.ms3d > 1] || w <= 0 || h <= 0) return NULL;
     if (w != G.zw || h != G.zh) {
         RELEASE(G.rtvz, ID3D11RenderTargetView); RELEASE(G.tz, ID3D11Texture2D); RELEASE(G.tz_stage, ID3D11Texture2D);
@@ -1039,6 +1069,7 @@ static void write_bmp(const char* path) {
 
 void gpu3d_present(const gpu3d_image* over, int key) {
     if (!G.ok || !G.bb_rtv) return;
+    flush();
     float black[4] = { 0, 0, 0, 1 };
     ID3D11DeviceContext_ClearRenderTargetView(G.ctx, G.bb_rtv, black);
     if (G.began && G.t3d) {
@@ -1091,6 +1122,7 @@ void gpu3d_present(const gpu3d_image* over, int key) {
 }
 
 void gpu3d_present_again(const gpu3d_image* over, int key) {
+    flush();
     G.began = G.last_began;   /* the 3D target holds it until the next frame's begins */
     gpu3d_present(over, key);
 }

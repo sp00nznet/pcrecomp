@@ -220,6 +220,31 @@ int main(int argc, char** argv) {
         expect("MODULATE2X: held at white", 50, 50, 0xFFFFFF, 1);
     }
 
+    {   /* draws of one state go together: in their order, and before anything that changes what they show */
+        static const uint16_t red[4] = { 0xF800, 0xF800, 0xF800, 0xF800 };
+        gpu3d_tex* t = NULL;
+        gpu3d_image ri = { red, 2, 2, 4, 16, 0xF800, 0x07E0, 0x001F, 0, NULL, 0, 0, 0 };
+        gpu3d_state s7 = base();
+        gpu3d_begin(NULL, -1);
+        rect(100, 100, 300, 200, 0xFFFF0000u, 0xFFFF0000u, 0, &s7);
+        rect(200, 100, 400, 200, 0xFF00FF00u, 0xFF00FF00u, 0, &s7);
+        gpu3d_texture(&t, 1, &ri);
+        s7.tex = t;
+        rect(100, 300, 200, 400, 0xFFFFFFFFu, 0xFFFFFFFFu, 0, &s7);
+        ri.bits = tex2;                              /* green, before the picture is out */
+        gpu3d_texture(&t, 2, &ri);
+        rect(300, 300, 400, 400, 0xFFFFFFFFu, 0xFFFFFFFFu, 0, &s7);
+        gpu3d_texture_free(&t);
+        s7.tex = NULL;
+        for (int i = 0; i < 3000; i++) rect(500, 100, 600, 200, i < 2999 ? 0xFFFF0000u : 0xFF0000FFu, i < 2999 ? 0xFFFF0000u : 0xFF0000FFu, 0, &s7);
+        gpu3d_present(NULL, -1);
+        expect("batch: the first", 150, 150, 0xFF0000, 1);
+        expect("batch: the later draw is on top", 250, 150, 0x00FF00, 1);
+        expect("batch: a texture as it was when drawn", 150, 350, 0xFF0000, 1);
+        expect("batch: and as it is after", 350, 350, 0x00FF00, 1);
+        expect("batch: more than one holds", 550, 150, 0x0000FF, 1);
+    }
+
     {   /* the 2D from frame to frame: only its rows that changed go up */
         for (int f = 0; f < 4; f++) {
             /* the white square at y 10, moved to y 300, left there, gone */
