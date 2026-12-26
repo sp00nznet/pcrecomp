@@ -492,6 +492,7 @@ def lift_function_linear(lifter, name, instructions, leaders, func_start,
     # catalogued as another function. ponytail: one add per stack access;
     # SS_BASE is 0 on a flat stack.
     lifter._ss_fn = lift32.W9X
+    lifter._addr_regs = lifter.addr_regs(instructions)
 
     # An indirect jump inside a function (a switch/jump table) can compute a
     # target that lands on ANY instruction in it, so when one is present every

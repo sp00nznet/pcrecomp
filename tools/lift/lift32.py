@@ -343,6 +343,7 @@ class Lifter:
         self._live_branch = None    # expr for a call/jmp whose rel32 is patched
         self._labels = None        # block starts of the function being lifted
         self._seg_fn = False       # LIFT32_W9X: this function reloads ds/es
+        self._addr_regs = None     # addr_regs() of this function; None: any may
         self._ss_fn = False        # LIFT32_W9X: this function reloads ss
         self._jump_targets = None  # arms its switch tables dispatch to
         self._flag_state = None  # (setter_mnemonic, operands_str)
@@ -469,6 +470,22 @@ class Lifter:
                 parts.append(f"(-0x{-mem.disp:X})")
         if not parts:
             parts.append("0")
+        # One register plus an image address is a table and an index, which may
+        # be 0: MSVC takes the register for a pointer that cannot be (see
+        # RECOMP_INDEX in recomp_types.h). Of two registers one may hold the
+        # address (`mov esi, table`): the other is marked, not both, which
+        # costs the copy loops half their speed. A scaled one needs no mark.
+        regs = (mem.base != 0) + (mem.index != 0)
+        if not lea and '*' not in ''.join(parts[:regs]):
+            if regs == 1 and 0x10000 <= (mem.disp & 0xFFFFFFFF) < 0xFFFF0000:
+                parts[0] = f"RECOMP_INDEX({parts[0]})"
+            elif regs == 2:
+                at = self._addr_regs
+                base, index = (at is None or r in at for r in parts[:2])
+                if index:
+                    parts[0] = f"RECOMP_INDEX({parts[0]})"
+                if base or not index:
+                    parts[1] = f"RECOMP_INDEX({parts[1]})"
         addr = ' + '.join(parts)
         # 67h in 32-bit code: a 16-bit address ([bx], [bp+si]...) wraps at 64K
         # and ignores the registers' upper halves (kernel32's ThunkConnect16
@@ -2693,6 +2710,25 @@ class Lifter:
                    for i in instructions)
 
     @staticmethod
+    def addr_regs(instructions) -> set:
+        """The registers that may hold a fixed address somewhere in a function:
+        given a constant that large, or made from a register that was."""
+        got, ops = set(), []
+        for i in instructions:
+            dst, _, src = i.op_str.partition(',')
+            if i.mnemonic in ('cmp', 'test', 'push') or ('[' in src and i.mnemonic != 'lea'):
+                continue
+            regs = set(re.findall(r'\be(?:[abcd]x|[sd]i|bp)\b', src))
+            if i.mnemonic == 'xchg':
+                ops.append((src.strip(), {dst}))
+            ops.append((dst, regs))
+            if any(0x10000 <= int(n, 16) < 0xFFFF0000 for n in re.findall(r'0x[0-9a-fA-F]+', src)):
+                got.add(dst)
+        while new := {dst for dst, regs in ops if regs & got} - got:
+            got |= new
+        return got
+
+    @staticmethod
     def seg_function(instructions) -> bool:
         """LIFT32_W9X: a function that loads ds or es addresses through them
         (kernel32 copies the DOS environment with ds = its selector). The rest
@@ -2722,6 +2758,7 @@ class Lifter:
         _ins = [i for b in func.blocks.values() for i in b.instructions]
         self._seg_fn = self.seg_function(_ins) or (self.dos and self.ds_function(_ins))
         self._ss_fn = self.ss_function(_ins)
+        self._addr_regs = self.addr_regs(_ins)
 
         # Emit blocks in address order
         self._labels = set(func.blocks.keys())
