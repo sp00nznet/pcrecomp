@@ -55,8 +55,10 @@ static int fail(const char* what) { printf("FAIL: %s\n", what); return 1; }
 
 static uint8_t g_conn[256];
 static DWORD g_conn_n;
+static DWORD g_conn_sp;
 static BOOL WINAPI on_conn(const GUID* sp, void* conn, DWORD n, const DPNAME* name, DWORD flags, void* ctx) {
-    (void)sp; (void)name; (void)flags; (void)ctx;
+    (void)name; (void)flags; (void)ctx;
+    g_conn_sp = sp->Data1;
     if (n <= sizeof g_conn) memcpy(g_conn, conn, g_conn_n = n);
     return FALSE;
 }
@@ -73,6 +75,10 @@ static void* start(void) {   /* the session object, on TCP/IP */
     void* dp = NULL;
     if (dplay32_create_iid(&kIID_DP4A, &dp) || !dp) return NULL;
     METHOD(dp, 35, enumconn_t)(dp, &kApp, (void*)on_conn, NULL, 0);
+    if (g_conn_sp != 0x36E95EE0u) return NULL;             /* TCP/IP */
+    dplay32_ipx = 1;                                       /* and the same LAN by IPX's name */
+    METHOD(dp, 35, enumconn_t)(dp, &kApp, (void*)on_conn, NULL, 0);
+    if (g_conn_sp != 0x685BC400u) return NULL;
     if (!g_conn_n || METHOD(dp, 38, initconn_t)(dp, g_conn, 0)) return NULL;
     return dp;
 }

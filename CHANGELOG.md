@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### dplay32: a game that takes only IPX
+- `dplay32_ipx = 1`: `EnumConnections` offers the LAN by IPX's name. Test Drive 5 passes over every
+  other connection, and its Net Play had none to choose.
+
 ### present: the pad's keys, held back
 - `present_pad_filter`: a host says which of `controller.ini`'s keys the pad may press now. Test Drive 5
   gives player 2 the pad as a joystick, and its keys drove player 1.

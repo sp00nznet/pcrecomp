@@ -21,4 +21,5 @@ HRESULT dplay32_create(void** out);                                  /* IDirectP
 HRESULT dplay32_create_iid(const GUID* iid, void** out);             /* CoCreateInstance(CLSID_DirectPlay, iid) */
 HRESULT dplay32_enumerate(void* callback, void* context);            /* DirectPlayEnumerateA: TCP/IP */
 HRESULT dplay32_lobby_create(void** out);                            /* IDirectPlayLobbyA (2A, 3A) */
+extern int dplay32_ipx;   /* 1: EnumConnections names IPX, for a game that takes only that (Test Drive 5); it is still TCP on the LAN */
 int     dplay32_is_clsid(const GUID* clsid);                         /* CLSID_DirectPlay or CLSID_DirectPlayLobby */
