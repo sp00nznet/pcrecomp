@@ -107,6 +107,7 @@ typedef BOOL (WINAPI *enum_conn_cb)(const GUID*, void*, DWORD, const DPNAME*, DW
 typedef BOOL (WINAPI *enum_sp_cb)(GUID*, char*, DWORD, DWORD, void*);
 
 static const GUID kNull;
+static const GUID kIPX       = { 0x685BC400, 0x9D2C, 0x11cf, { 0xa9, 0xcd, 0x00, 0xaa, 0x00, 0x68, 0x86, 0xe3 } };
 static const GUID kTCPIP     = { 0x36E95EE0, 0x8577, 0x11cf, { 0x96, 0x0c, 0x00, 0x80, 0xc7, 0x53, 0x4e, 0x82 } };
 static const GUID kTotalSize = { 0x1318f560, 0x912c, 0x11d0, { 0x9d, 0xaa, 0x00, 0xa0, 0xc9, 0x0a, 0x43, 0xcb } };
 static const GUID kSP        = { 0x07d916c0, 0xe0af, 0x11cf, { 0x9c, 0x4e, 0x00, 0xa0, 0xc9, 0x05, 0x42, 0x5e } };
@@ -1188,7 +1189,8 @@ static HRESULT WINAPI d_get_flags(Obj* o, DPID id, DWORD* flags) {
     return p ? DP_OK : DPERR_INVALIDPLAYER;
 }
 
-/* EnumConnections: one, TCP/IP. The connection is a DirectPlay address
+int dplay32_ipx;
+/* EnumConnections: one, TCP/IP, or by IPX's name for a game that takes no other. The connection is a DirectPlay address
  * naming the service provider; InitializeConnection takes it back. */
 static HRESULT WINAPI d_enum_connections(Obj* o, const GUID* app, enum_conn_cb cb, void* ctx, DWORD flags) {
     uint8_t addr[64], nb[2 * NAMELEN];
@@ -1198,11 +1200,12 @@ static HRESULT WINAPI d_enum_connections(Obj* o, const GUID* app, enum_conn_cb c
     DWORD n = addr_make(addr, NULL, NULL, 0);
     int w = g_wide;
     g_wide = o->wide;
-    name_out(nb, "Internet TCP/IP Connection For DirectPlay");
+    name_out(nb, dplay32_ipx ? "Local network" : "Internet TCP/IP Connection For DirectPlay");
     g_wide = w;
     DPNAME nm = { sizeof nm, 0, nb, nb };
     LOG("EnumConnections\n");
-    cb(&kTCPIP, addr, n, &nm, DPCONNECTION_DIRECTPLAY, ctx);
+    if (dplay32_ipx) cb(&kIPX, addr, n, &nm, DPCONNECTION_DIRECTPLAY, ctx);
+    else cb(&kTCPIP, addr, n, &nm, DPCONNECTION_DIRECTPLAY, ctx);
     return DP_OK;
 }
 static HRESULT WINAPI d_initialize_connection(Obj* o, void* conn, DWORD flags) {
