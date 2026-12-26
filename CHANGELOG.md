@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### gpu3d: IDirectDraw2's EnumDisplayModes
+- With `force16`, `IDirectDraw2` lists each mode as 16-bit too, as `IDirectDraw` did: Overboard! asks there, needs
+  640x480 in 16 bits and stopped at a display with none.
+
 ### gpu3d: DirectX 3 games (d3d6)
 - `d3d6` answers `IDirect3D`, a device asked of the back buffer, execute buffers and `IDirect3DTexture`s by handle, for
   a DirectX 3 game on the real DirectDraw (Overboard!, 1997). Its textures are made in system memory, and a full-screen
