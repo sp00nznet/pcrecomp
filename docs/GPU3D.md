@@ -21,6 +21,7 @@ only. Off Windows, `win32hle` has [its own Direct3D](../runtime/win32hle/README.
 | `gpu3d.h` | the interface |
 | `gpu3d.c` | Direct3D 11: the device, the pipeline, the layers, the window or offscreen picture |
 | `gpu3d_selftest.c` | the checks, offscreen: no window and no game |
+| `d3d6_selftest.c` | d3d6's DirectX 3 path, on the real DirectDraw, with no game |
 | `d3d6.h`, `d3d6.c` | Direct3D 6 on gpu3d for a game on the real DirectDraw (a native32 title): see below |
 | `cmake/pcrecomp_gpu3d.cmake` | `pcrecomp_gpu3d(<target>)`: the file and its libraries |
 
@@ -156,12 +157,13 @@ the function it found first, which ends a chain that would call itself.
 
 | Patched | What it does |
 |---|---|
-| `IDirectDraw`, `IDirectDraw2`, `IDirectDraw4` QueryInterface | `IDirect3D3` is d3d6's, and `IDirect3D2` (DirectX 5) |
+| `IDirectDraw`, `IDirectDraw2`, `IDirectDraw4` QueryInterface | `IDirect3D3` is d3d6's, and `IDirect3D2` (DirectX 5) and `IDirect3D` (DirectX 3) |
 | `IDirectDraw2`, `IDirectDraw4` CreateSurface | a surface made without a pixel format, the primary aside, is 5-6-5 (`force16`): windowed, it would take the desktop's 32 bits, which the games of the day could not draw; the primary is noted |
 | `IDirectDraw` EnumDisplayModes | each mode also as 16-bit, and `mode_w` x `mode_h`: a game that takes a windowed size only from the list (LithTech) can draw at any |
 | `IDirectDrawSurface4` QueryInterface | which surface an `IDirect3DTexture2` is; for a DirectX 5 game, the `IDirectDrawSurface` to `3` it keeps |
 | `IDirect3DTexture2` GetHandle, Load | for a DirectX 5 game: a handle d3d6's device knows; a new version of the texture |
 | `IDirectDrawSurface4` Blt, BltFast, GetDC, Lock | 2D into the back buffer; a new version of a texture; a blit of the back buffer to the primary is the present |
+| `IDirect3DTexture` GetHandle, Load | the same for a DirectX 3 game |
 | `IDirectDrawPalette` SetEntries | 8-bit textures made again |
 | `IDirectDraw`, `IDirectDraw2`, `IDirectDraw4` SetCooperativeLevel, SetDisplayMode, GetDisplayMode, RestoreDisplayMode, TestCooperativeLevel (4) | `windowed`: a full-screen game stays in its window (below) |
 | `IDirectDrawSurface4` Flip, GetAttachedSurface, Unlock | `windowed`: the flip chain's back buffer is d3d6's, Flip is the present |
@@ -197,7 +199,7 @@ colors, up to two texture coordinate sets) as lists, strips and fans with stage 
 ops and arguments, its coordinate set; `gpu3d_state.op2` .. `uv2`); table fog becomes vertex fog
 from w.
 Textures stay the game's real surfaces and are uploaded when a lock, blit or palette changed them.
-What d3d6 does not answer logs once (`D3D6_LOG=1`) and fails: execute buffers, lights, vertex
+What d3d6 does not answer logs once (`D3D6_LOG=1`) and fails: lights, vertex
 buffers, untransformed vertices, stage 2 and later. Which stages a game uses
 follows the RGB device's caps and `ValidateDevice` (one pass here; `g_d3d6.stages = 1` or
 `D3D6_STAGES=1` fails a second stage, for the game's one-stage paths): Shogo (LithTech 1) lightmaps
@@ -219,6 +221,18 @@ d3d6 hooks are the same), the primary, back buffer and target following it. `IDi
 (`IDirect3DTexture2::GetHandle` on d3d6's device, then `D3DRENDERSTATE_TEXTUREHANDLE`), the formats
 enumerated as `DDSURFACEDESC`s, and `TEXTUREMAPBLEND` `MODULATE` to start with, DirectX 5's default.
 `SwapTextureHandles` is not answered.
+
+**DirectX 3** (Overboard!, 1997). The game asks `IDirectDraw` for `IDirect3D` and its *back buffer*
+for the device, by the device's GUID; the device draws execute buffers. `IDirect3D` is `IDirect3D3`'s
+slots over a real `IDirect3D3` asked for beside it (the devices and formats are that one's). An
+execute buffer is memory the game fills: `Execute` copies its vertices where `PROCESSVERTICES` says
+(`COPY` only, so transformed ones: a game that has Direct3D transform or light them is told once,
+under `D3D6_LOG=1`), sets its states and draws its triangles and lines, one draw for each run between
+states. Textures are `IDirect3DTexture`s by handle, loaded from another surface with `Load` or
+`TEXTURELOAD`; one asked for as `ALLOCONLOAD` in video memory is made in system memory at once.
+Its films may come with a player of their own, that makes a second `IDirectDraw`, sets a 32-bit mode
+and writes into a primary with no back buffer: that primary is a surface of d3d6's in that mode, and
+each `Unlock` shows it. `d3d6_selftest.c` does all of this without a game.
 
 The 2D: the game's blits and locks go into its real back buffer. When it next draws 3D, d3d6 puts
 the back buffer in as a layer (`gpu3d_overlay`) and fills it with the key, so the 2D lands where it
