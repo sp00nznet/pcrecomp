@@ -44,6 +44,7 @@ say what.
 | [Extreme Pinball](https://github.com/sp00nznet/expinball-recomp) | 1995 | DOS/4GW + 16-bit | All four tables play, with an optional view of the whole table. Tested by script, not yet by hand. | launcher |
 | [Hover!](https://github.com/sp00nznet/hover) | 1995 | Win32 | Level 1 plays to its end. Split screen for two to four, and online play. | launcher |
 | [The Need for Speed](https://github.com/sp00nznet/nfs-recomp) | 1995 | DOS/4GW | City stages and circuit races run to their results, with an optional sharper, smoother picture. Tested by script, not yet by hand. | launcher |
+| [H.U.R.L.](https://github.com/sp00nznet/hurl-recomp) | 1995 | DOS/4GW | Levels 1, 5 and 9 run to their exits with the game's own `-g` switch, and most others can be walked, with an optional sharper, wider, smoother view. Tested by script, not yet by hand. | its repo |
 | [Catz](https://github.com/sp00nznet/catz-recomp) | 1996 | Win16 | Playable: adoption, toys, saving and sound. Some option dialogs don't open. | its repo |
 | [Encarta 97 Encyclopedia](https://github.com/sp00nznet/encarta) | 1996 | Win32, MFC | Articles, pictures, video and MindMaze work. | launcher |
 | [Full Tilt! Pinball](https://github.com/sp00nznet/fulltilt-recomp) | 1996 | Win32 | All three tables play. Tested by script, not yet by hand. | launcher |
