@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### gpu3d: `g_d3d6.texture_caps`
+- Bits a title adds to the texture caps `GetCaps` reports. The RGB device's caps, which stand in for a hardware device's,
+  are without `D3DPTEXTURECAPS_ALPHA`: Extreme-G 2 took clamping for missing as well and asked for 264-wide textures.
+
 ### native32: SuspendThread and ResumeThread between guest threads
 - A guest thread suspended by another is stopped at the machine lock, where it holds nothing, instead of wherever it is:
   inside a native call it could hold the process heap's lock, and the caller's next allocation waited for it forever.

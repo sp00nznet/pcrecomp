@@ -48,6 +48,9 @@ typedef struct {
                            * mode's size, which Flip presents through gpu3d (with gpu only). 0: as Windows does */
     unsigned vidmem_max;  /* the most GetAvailableVidMem answers, in bytes (windowed; 0: what the driver
                            * says), for a game a card of today's size breaks: a card of the day had 64 MB */
+    unsigned texture_caps; /* D3DPTEXTURECAPS_* bits GetCaps adds to the device's. The RGB device's, given for a
+                           * hardware one's, are without D3DPTEXTURECAPS_ALPHA, which every card of the day had:
+                           * Extreme-G 2 then took clamping for missing too and asked for textures 264 wide */
 } d3d6_settings;
 extern d3d6_settings g_d3d6;   /* { 1, 1.0, 0, 0, 0, 1, NULL, 0, 0, 0, 1 } */
 

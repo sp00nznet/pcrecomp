@@ -600,6 +600,10 @@ static HRESULT WINAPI d_getcaps(dev_t* o, LPD3DDEVICEDESC hal, LPD3DDEVICEDESC h
     }
     if (hal && hal->dwSize) { DWORD sz = hal->dwSize; memcpy(hal, &g_hal[k], min(sz, sizeof(D3DDEVICEDESC))); hal->dwSize = sz; }
     if (hel && hel->dwSize) { DWORD sz = hel->dwSize; memcpy(hel, &g_hel[k], min(sz, sizeof(D3DDEVICEDESC))); hel->dwSize = sz; }
+    LPD3DDEVICEDESC both[] = { hal, hel };
+    for (int i = 0; i < 2; i++)
+        if (both[i] && both[i]->dwFlags && both[i]->dwSize >= offsetof(D3DDEVICEDESC, dwDeviceRenderBitDepth))
+            both[i]->dpcTriCaps.dwTextureCaps |= g_d3d6.texture_caps, both[i]->dpcLineCaps.dwTextureCaps |= g_d3d6.texture_caps;
     if (g_d3d6.log) {
         static int n;
         if (n++ < 4)
