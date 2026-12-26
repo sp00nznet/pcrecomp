@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### gpu3d: the windowed flip chain says video memory
+- With `windowed`, the flip chain, and a depth buffer the game asked for in video memory, are made in system memory and
+  now say video memory in `GetSurfaceDesc`: Test Drive 5 checks both, and made no hardware device.
+
 ### gpu3d: IDirectDraw4's EnumDisplayModes
 - With `force16`, `IDirectDraw4` lists each mode as 16-bit too, as `IDirectDraw`'s and `2`'s do: Test Drive 5 asks there
   for 640x480 in 16 bits.
