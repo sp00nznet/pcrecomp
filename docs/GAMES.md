@@ -32,7 +32,7 @@ say what.
 | [Civilization](https://github.com/sp00nznet/civ) | 1991 | 16-bit DOS | New games, cities, research, saving and loading. The late game hasn't been played through. | its repo |
 | [Johnny Castaway](https://github.com/sp00nznet/johnny-recomp) | 1992 | Win16 screen saver | Runs as a 64-bit Windows screen saver, settings and preview included. | launcher |
 | [Wolfenstein 3-D](https://github.com/sp00nznet/wolf3d-recomp) | 1992 | 16-bit DOS | Plays, saves and loads, with a high-resolution, widescreen 3D view. | its repo |
-| [The Oregon Trail Deluxe](https://github.com/sp00nznet/oregon-recomp) | 1992 | 16-bit DOS | Whole journeys, from Matt's store to the Willamette Valley, with every occupation, and optional sharper lettering. Tested by script, not yet by hand. | its repo |
+| [The Oregon Trail Deluxe](https://github.com/sp00nznet/oregon-recomp) | 1992 | 16-bit DOS | Whole journeys, from Matt's store to the Willamette Valley, with every occupation, and optional sharper lettering. Tested by script, not yet by hand. | launcher |
 | [Blake Stone: Aliens of Gold and Planet Strike](https://github.com/sp00nznet/blakestone) | 1993 | 16-bit DOS | Both games play, on Windows and Linux. Not played to the end yet. | launcher |
 | [Bolo Adventures III](https://github.com/sp00nznet/bolo) | 1993 | DOS, QuickBASIC | Playable, PC speaker included. | its repo |
 | [DinoPark Tycoon](https://github.com/sp00nznet/dinopark) | 1993 | 16-bit DOS | Playable, with music and saved parks. Most sound effects come out wrong. | its repo |
@@ -44,7 +44,7 @@ say what.
 | [Extreme Pinball](https://github.com/sp00nznet/expinball-recomp) | 1995 | DOS/4GW + 16-bit | All four tables play, with an optional view of the whole table. Tested by script, not yet by hand. | launcher |
 | [Hover!](https://github.com/sp00nznet/hover) | 1995 | Win32 | Level 1 plays to its end. Split screen for two to four, and online play. | launcher |
 | [The Need for Speed](https://github.com/sp00nznet/nfs-recomp) | 1995 | DOS/4GW | City stages and circuit races run to their results, with an optional sharper, smoother picture. Tested by script, not yet by hand. | launcher |
-| [H.U.R.L.](https://github.com/sp00nznet/hurl-recomp) | 1995 | DOS/4GW | Levels 1, 5 and 9 run to their exits with the game's own `-g` switch, and most others can be walked, with an optional sharper, wider, smoother view. Tested by script, not yet by hand. | its repo |
+| [H.U.R.L.](https://github.com/sp00nznet/hurl-recomp) | 1995 | DOS/4GW | Levels 1, 5 and 9 run to their exits with the game's own `-g` switch, and most others can be walked, with an optional sharper, wider, smoother view. Tested by script, not yet by hand. | launcher |
 | [Catz](https://github.com/sp00nznet/catz-recomp) | 1996 | Win16 | Playable: adoption, toys, saving and sound. Some option dialogs don't open. | its repo |
 | [Encarta 97 Encyclopedia](https://github.com/sp00nznet/encarta) | 1996 | Win32, MFC | Articles, pictures, video and MindMaze work. | launcher |
 | [Full Tilt! Pinball](https://github.com/sp00nznet/fulltilt-recomp) | 1996 | Win32 | All three tables play. Tested by script, not yet by hand. | launcher |
