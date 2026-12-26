@@ -5,6 +5,11 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### native32: the private registry's keys, listed and deleted
+- `native32_registry` answers `RegEnumKeyExA` and `RegDeleteKeyA` for its private subtrees. Test Drive 6 deletes its own
+  settings from the leaves up, which went to Windows with a private handle and never ended. `reg32_selftest.c`.
+- A private subtree the game deleted whole is still named in the file, so it is private in the next run too.
+
 ### gpu3d: the texture addressing states that set both ways
 - `D3DRENDERSTATE_TEXTUREADDRESS` and `D3DTSS_ADDRESS` set across and down at once in Direct3D. `d3d6` kept them and read
   only the ones for each way, so a game that uses them always repeated its textures. They set both now.

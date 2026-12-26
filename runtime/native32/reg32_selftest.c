@@ -63,6 +63,25 @@ int main(void) {
     nn = sizeof name;
     CHECK(reg_EnumValueA(key, 2, name, &nn, NULL, &t, (LPBYTE)data, &nd) == ERROR_NO_MORE_ITEMS);
 
+    /* A game that deletes its own keys from the leaves up (Test Drive 6). */
+    HKEY sub = NULL;
+    char leaf[32];
+    CHECK(reg_CreateKeyExA(key, "Rendering\\Card", 0, NULL, 0, 0, NULL, &sub, NULL) == 0);
+    CHECK(reg_CreateKeyExA(key, "Rendering", 0, NULL, 0, 0, NULL, &sub, NULL) == 0);
+    CHECK(reg_SetValueExA(sub, "Rasterizer", 0, REG_SZ, (const BYTE*)"HAL", 4) == 0);
+    nn = sizeof leaf;
+    CHECK(reg_EnumKeyExA(key, 0, leaf, &nn, NULL, NULL, NULL, NULL) == 0 && !strcmp(leaf, "rendering") && nn == 9);
+    CHECK(reg_DeleteKeyA(key, "Rendering") == ERROR_ACCESS_DENIED);
+    CHECK(reg_DeleteKeyA(sub, "Card") == 0);
+    CHECK(reg_DeleteKeyA(key, "Rendering") == 0);
+    nn = sizeof leaf;
+    CHECK(reg_EnumKeyExA(key, 0, leaf, &nn, NULL, NULL, NULL, NULL) == ERROR_NO_MORE_ITEMS);
+    CHECK(reg_OpenKeyA(key, "Rendering", &sub) == ERROR_FILE_NOT_FOUND);
+    CHECK(reg_DeleteKeyA(HKEY_CURRENT_USER, "Software\\pcrecomp selftest") == 0);
+    f = fopen(file, "r");                       /* the subtree is still named: the next run's keys are private too */
+    CHECK(f && fread(leaf, 1, sizeof leaf, f) > 20);
+    if (f) fclose(f);
+
     remove(file);
     printf("reg32 selftest: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
