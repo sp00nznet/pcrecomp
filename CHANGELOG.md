@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### dos32: waiting for a key takes time on the virtual clock
+- Under `dos32_virtual_clock`, int 21h 07h/08h and int 16h 00h/10h stood still at their moment, so a key a test run
+  was to press later never came (H.U.R.L.'s title screen). `dos32_selftest.c`.
+
 ### native32: a game that acquires its keyboard once
 - New `native32_input_reacquire(1)`, off by default: DirectInput's `Acquire` answers yes when the game's window is not in
   front, and a buffered read of a device not acquired tries again. Overboard! dropped its keyboard for the whole run

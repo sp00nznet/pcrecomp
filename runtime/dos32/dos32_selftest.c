@@ -11,6 +11,8 @@
 #include "dos32.c"
 
 static int fails, runs, saw, reads;
+static double key_due;
+static void a_key(void) { if (key_due && guest_time >= key_due) { key_due = 0; dos32_key(0x1C, 1); } }
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
 
 static void key_isr(void) {            /* a program's int 9, with or without the read of port 60h */
@@ -261,7 +263,14 @@ int main(void) {
         guest_time = 201.0 + (k + 0.5) / 72.0;
         in8(0x3DA); CHECK(pics == 1);
     }
-    dos32_on_retrace = NULL; dos32_virtual_clock = 0;
+    dos32_on_retrace = NULL;
+
+    /* A wait for a key passes time on the virtual clock, so what comes later can come. */
+    pmvec[9].off = HOSTVEC_VA + 9; kbc_full = 0;
+    kb_r = kb_w; key_due = guest_time + 0.5; dos32_on_poll = a_key;
+    q.eax = 0; dos32_real_int(0x16, &q);
+    CHECK((q.eax & 0xFFFF) == 0x1C0D && !key_due);
+    dos32_on_poll = NULL; dos32_virtual_clock = 0;
 
     printf("dos32 selftest: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
