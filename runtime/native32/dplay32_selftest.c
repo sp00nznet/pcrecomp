@@ -5,6 +5,7 @@
  *
  *   cl /nologo dplay32_selftest.c dplay32.c ws2_32.lib
  *   dplay32_selftest.exe          (PASS, exit code 0)
+ *   dplay32_selftest.exe OTHER    (the joiner is OTHER, another build of this test)
  *
  * The host makes a session (IDirectPlay4A: EnumConnections,
  * InitializeConnection, Open) with a player and its data, and starts itself
@@ -13,12 +14,14 @@
  * system message with its name and data, a message goes each way, and the
  * session description the host changes reaches the joiner -- which then no
  * longer finds the session, as the host has closed it (IDirectPlay's
- * EnableNewPlayers). PCRECOMP_DPLAY_PORT moves it off 47700.
+ * EnableNewPlayers) -- and the joiner sees which player is the server's. PCRECOMP_DPLAY_PORT moves it off 47700.
  */
 #define WIN32_LEAN_AND_MEAN
 #define _CRT_SECURE_NO_WARNINGS
+#include <winsock2.h>
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -44,6 +47,7 @@ typedef HRESULT (WINAPI *initconn_t)(void*, void*, DWORD);
 typedef HRESULT (WINAPI *open_t)(void*, DPSESSIONDESC2*, DWORD);
 typedef HRESULT (WINAPI *create_t)(void*, DPID*, DPNAME*, HANDLE, void*, DWORD, DWORD);
 typedef HRESULT (WINAPI *enumsess_t)(void*, DPSESSIONDESC2*, DWORD, void*, void*, DWORD);
+typedef HRESULT (WINAPI *enumplayers_t)(void*, const GUID*, void*, void*, DWORD);
 typedef HRESULT (WINAPI *receive_t)(void*, DPID*, DPID*, DWORD, void*, DWORD*);
 typedef HRESULT (WINAPI *send_t)(void*, DPID, DPID, DWORD, const void*, DWORD);
 typedef HRESULT (WINAPI *getdesc_t)(void*, void*, DWORD*);
@@ -68,6 +72,13 @@ static BOOL WINAPI on_session(const DPSESSIONDESC2* sd, DWORD* timeout, DWORD fl
     (void)timeout; (void)ctx;
     if (flags & 1 /* DPESC_TIMEDOUT */) return FALSE;
     if (!strcmp((const char*)sd->name, "selftest")) { g_found = *sd; g_nfound++; }
+    return TRUE;
+}
+
+static int g_servers;                /* players the session's owner made with DPPLAYER_SERVERPLAYER */
+static BOOL WINAPI on_player(DPID id, DWORD type, const DPNAME* name, DWORD flags, void* ctx) {
+    (void)id; (void)type; (void)ctx;
+    if (flags & 0x100 /* DPENUMPLAYERS_SERVERPLAYER */) g_servers += !strcmp((const char*)name->shortName, "host") ? 1 : 100;
     return TRUE;
 }
 
@@ -108,6 +119,8 @@ static int joiner(void) {
     if (METHOD(dp, 24, open_t)(dp, &g_found, 1 /* DPOPEN_JOIN */)) return fail("joiner: Open join");
     DPNAME nm = { sizeof nm, 0, "joiner", "joiner" };
     if (METHOD(dp, 6, create_t)(dp, &me, &nm, NULL, "abc", 4, 0)) return fail("joiner: CreatePlayer");
+    METHOD(dp, 12, enumplayers_t)(dp, NULL, (void*)on_player, NULL, 0);
+    if (g_servers != 1) return fail("joiner: EnumPlayers does not say which player is the server's");
     for (;;) {   /* the ping, from the host's player */
         n = sizeof buf;
         if (next_msg(dp, &from, buf, &n, 10000)) return fail("joiner: no ping");
@@ -129,6 +142,26 @@ static int joiner(void) {
     return 0;
 }
 
+/* The host's table as a joiner built before the server's player reads it off the
+ * wire: its player is a player (such a build takes any other `group` for a
+ * group), with its name; the server's mark is in the name's last byte, which
+ * that build never reads. A build that meets old ones must keep this. */
+static int old_build_reads(void) {
+    struct { DWORD id, group, parent; char name[128]; } p;
+    struct { DWORD len, type, from, to; } h = { sizeof h + 128, 1 /* W_HELLO */, 0, 0 };
+    char skip[sizeof(DPSESSIONDESC2) + 128] = { 0 };   /* the session, its name; and our own, none */
+    struct sockaddr_in a = { AF_INET };
+    const char* port = getenv("PCRECOMP_DPLAY_PORT");
+    SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+    a.sin_port = htons((u_short)(port ? atoi(port) : 47700)), a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int ok = !connect(s, (struct sockaddr*)&a, sizeof a) && send(s, (char*)&h, sizeof h, 0) == sizeof h &&
+             send(s, skip, 128, 0) == 128 && recv(s, (char*)&h, sizeof h, MSG_WAITALL) == sizeof h &&
+             h.type == 2 /* W_WELCOME */ && h.to == 1 /* player */ && recv(s, skip, sizeof skip, MSG_WAITALL) == sizeof skip &&
+             recv(s, (char*)&p, sizeof p, MSG_WAITALL) == sizeof p && p.group == 0 && !strcmp(p.name, "host") && p.name[127] == 1;
+    closesocket(s);
+    return ok;
+}
+
 static int host(const char* self) {
     void* dp = start();
     DPSESSIONDESC2 sd = { sizeof sd };
@@ -139,7 +172,8 @@ static int host(const char* self) {
     sd.guidApplication = kApp, sd.dwMaxPlayers = 4, sd.name = "selftest";
     if (METHOD(dp, 24, open_t)(dp, &sd, 2 /* DPOPEN_CREATE */)) return fail("host: Open create (is the port taken?)");
     DPNAME nm = { sizeof nm, 0, "host", "host" };
-    if (METHOD(dp, 6, create_t)(dp, &me, &nm, NULL, "hd", 3, 0)) return fail("host: CreatePlayer");
+    if (METHOD(dp, 6, create_t)(dp, &me, &nm, NULL, "hd", 3, 0x100 /* DPPLAYER_SERVERPLAYER */)) return fail("host: CreatePlayer");
+    if (!old_build_reads()) return fail("host: an older build would not read the session's table");
 
     char cmd[MAX_PATH + 16];
     STARTUPINFOA si = { sizeof si };
@@ -184,5 +218,5 @@ static int host(const char* self) {
 
 int main(int argc, char** argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
-    return argc > 1 && !strcmp(argv[1], "join") ? joiner() : host(argv[0]);
+    return argc > 1 && !strcmp(argv[1], "join") ? joiner() : host(argc > 1 ? argv[1] : argv[0]);
 }

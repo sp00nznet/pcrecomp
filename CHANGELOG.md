@@ -5,6 +5,12 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### dplay32: the server's player
+- `CreatePlayer`'s `DPPLAYER_SERVERPLAYER` is kept, told to the other machines, and given back by `EnumPlayers`
+  and `GetPlayerFlags`. Test Drive 5 finds the host by it: without, the host waited for a host to start the race.
+- It goes in a byte that older builds neither set nor read, so old and new builds still join each other.
+  `dplay32_selftest.c` reads the table off the wire as an older build does.
+
 ### gpu3d: draws in a row with one state are one draw
 - `gpu3d_triangles` calls with an equal `gpu3d_state` wait and go to Direct3D 11 together, in their order; anything
   else asked of gpu3d sends them first. Overboard!'s menu, 1,630 draws a picture, went from 20 pictures a second to 42
