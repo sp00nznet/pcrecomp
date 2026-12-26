@@ -39,12 +39,17 @@ say what.
 | [Syndicate Plus](https://github.com/sp00nznet/syndicate-recomp) | 1993 | DOS/4GW | The intro, the menus and the first mission play, with sound. | launcher |
 | [Theme Park](https://github.com/sp00nznet/themepark-recomp) | 1994 | DOS/4GW | From the title into a running park, on Windows, Linux and macOS. Browser and 3DS builds are experimental. | launcher |
 | [CivNet](https://github.com/sp00nznet/civnet-recomp) | 1995 | Win16 | Cities, turns, saving and loading. No sound or multiplayer yet. | launcher |
+| [Destruction Derby](https://github.com/sp00nznet/destderby-recomp) | 1995 | DOS/4GW | Races, the Bowl and Time Trials run, with optional widescreen and high resolution. Tested by script, not yet by hand. | its repo |
+| [Extreme Pinball](https://github.com/sp00nznet/expinball-recomp) | 1995 | DOS/4GW + 16-bit | All four tables play, with an optional view of the whole table. Tested by script, not yet by hand. | its repo |
 | [Hover!](https://github.com/sp00nznet/hover) | 1995 | Win32 | Level 1 plays to its end. Split screen for two to four, and online play. | launcher |
+| [The Need for Speed](https://github.com/sp00nznet/nfs-recomp) | 1995 | DOS/4GW | City stages and circuit races run to their results, with an optional sharper, smoother picture. Tested by script, not yet by hand. | its repo |
 | [Catz](https://github.com/sp00nznet/catz-recomp) | 1996 | Win16 | Playable: adoption, toys, saving and sound. Some option dialogs don't open. | its repo |
 | [Encarta 97 Encyclopedia](https://github.com/sp00nznet/encarta) | 1996 | Win32, MFC | Articles, pictures, video and MindMaze work. | launcher |
 | [Full Tilt! Pinball](https://github.com/sp00nznet/fulltilt-recomp) | 1996 | Win32 | All three tables play. Tested by script, not yet by hand. | its repo |
 | [Micro Machines 2: Special Edition](https://github.com/sp00nznet/mm2-recomp) | 1996 | DOS/4GW | Every kind of race runs to a finish, for one to four players. Tested by script, not yet by hand. | its repo |
 | [SimCity 2000](https://github.com/sp00nznet/simcity2000) | 1996 | Win32, MFC | Build a city, save it, load it, watch it move. Windows, and Linux under Wine. | launcher |
+| [SimTunes](https://github.com/sp00nznet/simtunes-recomp) | 1996 | Win32 | Painting, the tutorial, the gallery, saving and loading work. Tested by script, not yet by hand. | its repo |
+| [Capitalism Plus](https://github.com/sp00nznet/capplus-recomp) | 1997 | Win32 | New games, scenarios, the stock market, the map editor and saves work. Tested by script, not yet by hand. | its repo |
 | [Dance eJay and family](https://github.com/sp00nznet/ejay) | 1997 | Win32 | The three eJay 2 programs open and play, on Windows, Linux and macOS. Saved songs can't be opened yet. | launcher |
 | [Grand Theft Auto](https://github.com/sp00nznet/gta) | 1997 | Win32 | Playable, with sharp 3D up to 4K, two-player network games and co-op. No saved games yet. | its repo |
 | [POD Gold](https://github.com/sp00nznet/pod-recomp) | 1997 | Win32, MMX | From the start to a race of your own and back. No CD music. | launcher |
