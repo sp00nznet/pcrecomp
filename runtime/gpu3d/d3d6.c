@@ -1565,6 +1565,14 @@ static HRESULT WINAPI h_cs4(void* dd, LPDDSURFACEDESC2 d, LPDIRECTDRAWSURFACE4* 
         if (hr < 0) c.ddsCaps.dwCaps = d->ddsCaps.dwCaps, hr = r_cs4(dd, &c, out, u);
     } else {
         hr = r_cs4(dd, d, out, u);
+        /* With a display driver there, a mip chain of a size that is no power of
+         * two is refused; a chain of one level is as well made without. */
+        if (hr == E_INVALIDARG && d && d->ddsCaps.dwCaps & DDSCAPS_MIPMAP && d->dwFlags & DDSD_MIPMAPCOUNT && d->dwMipMapCount <= 1) {
+            DDSURFACEDESC2 c;
+            memcpy(&c, d, dsz);
+            c.dwFlags &= ~DDSD_MIPMAPCOUNT, c.ddsCaps.dwCaps &= ~(DDSCAPS_MIPMAP | DDSCAPS_COMPLEX);
+            hr = r_cs4(dd, &c, out, u);
+        }
     }
     if (d && (g_d3d6.log || getenv("D3D6_LOG")) && (hr < 0 || !(d->ddsCaps.dwCaps & DDSCAPS_TEXTURE)))
         fprintf(stderr, "[d3d6] CreateSurface %lux%lu caps %lX flags %lX: %08lX\n", d->dwWidth, d->dwHeight,

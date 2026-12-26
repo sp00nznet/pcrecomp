@@ -5,6 +5,11 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### gpu3d: one-level mip chains of any size
+- On a desktop with a display driver, DirectDraw refuses a mip chain (`DDSCAPS_MIPMAP`) whose size is no power of two.
+  `d3d6` asks again without the chain when it has one level. In a window, most of Extreme-G 2 came out white, its texts
+  too; under `--headless` there is no driver and nothing was refused, so no headless run showed it.
+
 ### gpu3d: a texture's addressing across and down are apart
 - `D3DRENDERSTATE_TEXTUREADDRESSV` and `D3DTSS_ADDRESSV` were not read: down was addressed as across. `gpu3d_state`'s new
   `clampv` and `clampv2` hold it (0, as before: the same as across). Extreme-G 2 clamps one way and repeats the other.
