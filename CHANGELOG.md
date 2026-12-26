@@ -7,7 +7,12 @@ versions follow [SemVer](https://semver.org/).
 
 ### runtime/dos32/mss.c: a title's own dos32_on_poll stays
 - Installing the Miles driver replaced the host's `dos32_on_poll`; it is now called after the library's, as `sb.c` does.
-  A title that runs its script from there (a virtual clock) works with Miles too.
+  A title that runs its script from there (a virtual clock) works with Miles too. Once only, however often the
+  program installs its driver.
+
+### runtime/dos32/mss.c: a sample started at rate 0 waits
+- It was refused a voice and reported done at once, so the program let it go. It now stands still until the program sets
+  a rate, as with Miles. A game can start its engine loops this way, a step before the craft has a speed. New `mss_selftest.c`.
 
 ### tools/le/watcom_sym.py: a Watcom program's own symbols
 - Reads the debug section a Watcom linker leaves at the end of an MZ, LE, NE or PE file: every function and variable by

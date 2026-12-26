@@ -236,7 +236,7 @@ of its own, in the order asked; only those sectors read, and the volume descript
 Two ways, by what the program does:
 
 - **It calls a sound library** (the Miles Sound System, HMI SOS): the host answers the
-  library's API, `mss.c` (Miles' digital API) and `mss_xmidi.c` (its XMIDI music, on an
+  library's API, `mss.c` (Miles' digital API; `mss_selftest.c`) and `mss_xmidi.c` (its XMIDI music, on an
   emulated OPL3), mapped in `run_lift.py` OVERRIDES. The library's real-mode drivers never run.
 - **It drives the card itself, or through drivers lifted with it** (X-COM's own sound code;
   Sierra's SCI drivers, `ADL.DRV` and `DACBLAST.DRV`; Miles' AIL/32 drivers, see "Code loaded
