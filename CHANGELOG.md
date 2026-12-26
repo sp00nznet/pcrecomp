@@ -5,6 +5,11 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### native32: a game that acquires its keyboard once
+- New `native32_input_reacquire(1)`, off by default: DirectInput's `Acquire` answers yes when the game's window is not in
+  front, and a buffered read of a device not acquired tries again. Overboard! dropped its keyboard for the whole run
+  when another window was in front at its start.
+
 ### native32: input that a game sometimes never saw
 - The synthetic DirectInput devices were known by address, and a released one stayed on the list: when Windows gave its
   address to the next device, a keyboard read as the mouse and heard no key for the whole run (Overboard!, 2 runs in 16).
