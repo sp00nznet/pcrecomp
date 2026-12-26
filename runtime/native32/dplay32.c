@@ -76,6 +76,7 @@ typedef DWORD DPID;
 #define DPENUMPLAYERS_LOCAL  0x8
 #define DPENUMPLAYERS_REMOTE 0x10
 #define DPENUMPLAYERS_GROUP  0x20
+#define DPENUMPLAYERS_SERVERPLAYER 0x100
 #define DPENUMSESSIONS_AVAILABLE 0x1
 #define DPENUMSESSIONS_ASYNC     0x10
 #define DPENUMSESSIONS_STOPASYNC 0x20
@@ -85,6 +86,7 @@ typedef DWORD DPID;
 #define DPSESSION_JOINDISABLED       0x20
 #define DPCONNECTION_DIRECTPLAY      0x1
 #define DPPLAYER_LOCAL       0x8
+#define DPPLAYER_SERVERPLAYER 0x100    /* CreatePlayer: the one that runs the session */
 
 typedef struct { DWORD dwSize, dwFlags; void* shortName; void* longName; } DPNAME;
 typedef struct {
@@ -160,7 +162,7 @@ static DWORD name_out(void* buf, const char* name) {
 #define MAXP 64
 typedef struct {
     DPID id; int group; char name[NAMELEN]; DPID parent; HANDLE event;
-    DPID members[MAXP]; int nmembers; uint8_t* data; DWORD dsize;
+    DPID members[MAXP]; int nmembers; uint8_t* data; DWORD dsize; int server;
 } Player;
 /* A queued message; a system message's pointer fields hold offset + 1 into
  * itself until Receive copies it out (sysmsg_fix). */
@@ -299,7 +301,11 @@ static void sysmsg_fix(uint8_t* buf, DWORD size) {
 
 enum { W_HELLO = 1, W_WELCOME, W_ADD, W_DEL, W_JOINGROUP, W_LEAVEGROUP, W_DATA, W_PDATA, W_PNAME, W_SDESC };
 typedef struct { DWORD len, type, from, to; } Hdr;
-typedef struct { DPID id; DWORD group; DPID parent; char name[NAMELEN]; } WPlayer;
+/* The name never fills its last two bytes (name_in), and a build before the
+ * server's player neither sets nor reads the last one, so it says which player
+ * that is: old and new builds still meet. In `group`, which an old build reads
+ * as yes or no, it would have made the player a group there. */
+typedef struct { DPID id; DWORD group; DPID parent; char name[NAMELEN - 1]; uint8_t server; } WPlayer;
 #define WIRE_MAX (1 << 20)
 
 /* One message, whole, and one sender at a time: the host's reader threads
@@ -332,8 +338,8 @@ static void add_player(const WPlayer* w, int tell_game) {
     if (find(w->id) || g_nplayers == MAXP) return;
     Player* p = &g_players[g_nplayers++];
     memset(p, 0, sizeof *p);
-    p->id = w->id, p->group = (int)w->group, p->parent = w->parent;
-    memcpy(p->name, w->name, sizeof p->name - 1);
+    p->id = w->id, p->group = (int)w->group, p->server = w->server == 1, p->parent = w->parent;
+    memcpy(p->name, w->name, sizeof w->name);
     if (!p->group) g_sd.dwCurrentPlayers++;
     if (tell_game) sys_create(p);
 }
@@ -448,6 +454,7 @@ static DWORD WINAPI reader(LPVOID arg) {
 static WPlayer wplayer(const Player* p) {
     WPlayer w = { p->id, (DWORD)p->group, p->parent };
     memcpy(w.name, p->name, sizeof w.name);
+    w.server = (uint8_t)p->server;
     return w;
 }
 
@@ -863,11 +870,12 @@ static HRESULT WINAPI d_close(Obj* o) {
     if (u != INVALID_SOCKET) closesocket(u);
     return DP_OK;
 }
-static HRESULT create(Obj* o, DPID* id, const DPNAME* name, HANDLE ev, DPID parent, int group, const void* data, DWORD size) {
+static HRESULT create(Obj* o, DPID* id, const DPNAME* name, HANDLE ev, DPID parent, int group, int server, const void* data, DWORD size) {
     if (!id) return DPERR_INVALIDPARAMS;
     EnterCriticalSection(&g_lock);
     WPlayer w = { (DPID)(g_node << 16 | g_next++), (DWORD)group, parent };
-    if (name) name_in(w.name, name->shortName, o->wide);
+    if (name) { char n[NAMELEN]; name_in(n, name->shortName, o->wide); memcpy(w.name, n, sizeof w.name); }
+    w.server = (uint8_t)server;
     add_player(&w, 0);
     Player* p = find(w.id);
     if (p) { p->event = ev; if (data && size) set_data(p, data, size); }
@@ -878,11 +886,11 @@ static HRESULT create(Obj* o, DPID* id, const DPNAME* name, HANDLE ev, DPID pare
     broadcast(W_ADD, w.id, 0, b, sizeof w + (data ? size : 0), 0);
     free(b);
     *id = w.id;
-    LOG("Create%s \"%s\" -> %08lX\n", group ? "Group" : "Player", w.name, w.id);
+    LOG("Create%s \"%s\"%s -> %08lX\n", group ? "Group" : "Player", w.name, server ? ", the server's" : "", w.id);
     return DP_OK;
 }
-static HRESULT WINAPI d_create_group(Obj* o, DPID* id, const DPNAME* name, void* data, DWORD size, DWORD flags) { (void)flags; return create(o, id, name, NULL, 0, 1, data, size); }
-static HRESULT WINAPI d_create_player(Obj* o, DPID* id, const DPNAME* name, HANDLE ev, void* data, DWORD size, DWORD flags) { (void)flags; return create(o, id, name, ev, 0, 0, data, size); }
+static HRESULT WINAPI d_create_group(Obj* o, DPID* id, const DPNAME* name, void* data, DWORD size, DWORD flags) { (void)flags; return create(o, id, name, NULL, 0, 1, 0, data, size); }
+static HRESULT WINAPI d_create_player(Obj* o, DPID* id, const DPNAME* name, HANDLE ev, void* data, DWORD size, DWORD flags) { return create(o, id, name, ev, 0, 0, (flags & DPPLAYER_SERVERPLAYER) != 0, data, size); }
 static HRESULT WINAPI d_add_to_group(Obj* o, DPID group, DPID player) {
     (void)o;
     LOG("AddPlayerToGroup %08lX %08lX\n", group, player);
@@ -927,6 +935,7 @@ static HRESULT enum_players(DPID group, DWORD flags, enum_players_cb cb, void* c
         name_out(nb, list[i].name);
         DPNAME nm = { sizeof nm, 0, nb, nb };
         DWORD f = node_of(list[i].id) == g_node ? DPENUMPLAYERS_LOCAL : DPENUMPLAYERS_REMOTE;
+        if (list[i].server) f |= DPENUMPLAYERS_SERVERPLAYER;
         if (!cb(list[i].id, groups ? 0 : 1, &nm, f | (groups ? DPENUMPLAYERS_GROUP : 0), ctx)) break;
     }
     return DP_OK;
@@ -1184,7 +1193,7 @@ static HRESULT WINAPI d_get_flags(Obj* o, DPID id, DWORD* flags) {
     if (!flags) return DPERR_INVALIDPARAMS;
     EnterCriticalSection(&g_lock);
     Player* p = find(id);
-    *flags = p && node_of(id) == g_node ? DPPLAYER_LOCAL : 0;
+    *flags = p ? (node_of(id) == g_node ? DPPLAYER_LOCAL : 0) | (p->server ? DPPLAYER_SERVERPLAYER : 0) : 0;
     LeaveCriticalSection(&g_lock);
     return p ? DP_OK : DPERR_INVALIDPLAYER;
 }
@@ -1283,12 +1292,12 @@ typedef BOOL (WINAPI *enum_players1_cb)(DPID, char*, char*, DWORD, void*);
 static HRESULT WINAPI v1_create_player(Obj* o, DPID* id, char* friendly, char* formal, HANDLE* ev) {
     DPNAME nm = { sizeof nm, 0, friendly, formal };
     (void)o;
-    return create(&g_dpa, id, &nm, ev ? *ev : NULL, 0, 0, NULL, 0);
+    return create(&g_dpa, id, &nm, ev ? *ev : NULL, 0, 0, 0, NULL, 0);
 }
 static HRESULT WINAPI v1_create_group(Obj* o, DPID* id, char* friendly, char* formal) {
     DPNAME nm = { sizeof nm, 0, friendly, formal };
     (void)o;
-    return create(&g_dpa, id, &nm, NULL, 0, 1, NULL, 0);
+    return create(&g_dpa, id, &nm, NULL, 0, 1, 0, NULL, 0);
 }
 static HRESULT WINAPI v1_enable_new_players(Obj* o, BOOL on) {
     (void)o;
