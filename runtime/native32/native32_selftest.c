@@ -386,6 +386,22 @@ int main(void) {
             all += t1.QuadPart - t0.QuadPart;
             Sleep(1);
         }
+        /* Suspended by another guest thread, it takes no step until its last resume, and holds nothing. */
+        static uint32_t stk[64];
+        mach_enter();
+        uint32_t esp = g_esp;
+        for (int k = 0; k < 4; k++) {
+            stk[1] = (uint32_t)(uintptr_t)t, g_esp = (uint32_t)(uintptr_t)stk;
+            native32_shim(k < 2 ? "SuspendThread" : "ResumeThread")();
+            CHECK(g_eax == (uint32_t)(k < 2 ? k : 4 - k) && g_esp == (uint32_t)(uintptr_t)(stk + 2));
+            int was = busy_in;
+            g_esp = esp;
+            mach_leave();
+            Sleep(50);
+            CHECK(k < 3 ? busy_in == was : busy_in > was);
+            mach_enter();
+        }
+        mach_leave();
         busy_stop = 1;
         WaitForSingleObject(t, INFINITE);
         printf("mean wait for the machine lock: %.2f ms\n", all * 5.0 / f.QuadPart);

@@ -5,6 +5,11 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### native32: SuspendThread and ResumeThread between guest threads
+- A guest thread suspended by another is stopped at the machine lock, where it holds nothing, instead of wherever it is:
+  inside a native call it could hold the process heap's lock, and the caller's next allocation waited for it forever.
+  Miles 4 suspends the game's thread around each mix; Extreme-G 2 hung as it loaded its sounds.
+
 ### isextract: no false MD5 warnings on InstallShield 5.0
 - A cabinet of version `0x01000004` keeps no MD5s; the start of the next file's record was read as one, and every file
   of Extreme-G 2's disc "mismatched".
