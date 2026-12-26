@@ -47,6 +47,7 @@ say what.
 | [Encarta 97 Encyclopedia](https://github.com/sp00nznet/encarta) | 1996 | Win32, MFC | Articles, pictures, video and MindMaze work. | launcher |
 | [Full Tilt! Pinball](https://github.com/sp00nznet/fulltilt-recomp) | 1996 | Win32 | All three tables play. Tested by script, not yet by hand. | launcher |
 | [Micro Machines 2: Special Edition](https://github.com/sp00nznet/mm2-recomp) | 1996 | DOS/4GW | Every kind of race runs to a finish, for one to four players. Tested by script, not yet by hand. | launcher |
+| [Road Rash](https://github.com/sp00nznet/roadrash-recomp) | 1996 | Win32 | All five courses run to the finish, and Big Game mode saves and loads, with an optional sharper, wider race. No multiplayer. Tested by script, not yet by hand. | its repo |
 | [SimCity 2000](https://github.com/sp00nznet/simcity2000) | 1996 | Win32, MFC | Build a city, save it, load it, watch it move. Windows, and Linux under Wine. | launcher |
 | [SimTunes](https://github.com/sp00nznet/simtunes-recomp) | 1996 | Win32 | Painting, the tutorial, the gallery, saving and loading work. Tested by script, not yet by hand. | launcher |
 | [Capitalism Plus](https://github.com/sp00nznet/capplus-recomp) | 1997 | Win32 | New games, scenarios, the stock market, the map editor and saves work. Tested by script, not yet by hand. | launcher |
@@ -57,6 +58,7 @@ say what.
 | [The House of the Dead](https://github.com/sp00nznet/hotd-recomp) | 1998 | Win32 | The first arcade chapter plays. Two players online. | launcher |
 | [Command & Conquer: Tiberian Sun and Firestorm](https://github.com/sp00nznet/tiberiansun-recomp) | 1999 | Win32 | Skirmishes up to 4K, and all four campaigns reach their first mission. Windows, Linux and macOS. | launcher |
 | [Grand Theft Auto 2](https://github.com/sp00nznet/gta2-recomp) | 1999 | Win32, DirectX 6 | A playable start in Anywhere City, with the 3D on the GPU and an Xbox pad. | launcher |
+| [Star Wars Episode I: Racer](https://github.com/sp00nznet/swracer-recomp) | 1999 | Win32 | Two races run to the finish, in widescreen, and progress is saved. The other tracks haven't been raced. Tested by script, not yet by hand. | its repo |
 | [Unreal Tournament](https://github.com/sp00nznet/ut99-recomp) | 1999 | Win32 | Deathmatch, Capture the Flag and Assault, played by hand in widescreen. The dedicated server runs too. | launcher |
 | [Borland C++ 5.5 compiler and linker](https://github.com/sp00nznet/bcc55-recomp) | 2000 | Win32 command line | Their output matches the original's, byte for byte, in all six test builds. | launcher |
 | [Command & Conquer: Red Alert 2 and Yuri's Revenge](https://github.com/sp00nznet/redalert2-recomp) | 2000 | Win32 | Skirmishes and both campaigns, from 720p to 4K. Windows, Linux and macOS. | launcher |
