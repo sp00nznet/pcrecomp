@@ -72,6 +72,13 @@ static uint32_t the_driver(void) {
 /* ---- drivers -------------------------------------------------------------------------- */
 
 static void poll_samples(void);
+static void (*next_poll)(void);      /* the title's own, called after ours */
+static void watch_samples(void) {    /* once: a program can install its driver again, with another module's hook on ours by then */
+    static int watching;
+    if (watching++) return;
+    next_poll = dos32_on_poll;
+    dos32_on_poll = poll_samples;
+}
 
 /* AIL_install_DIG_INI(HDIGDRIVER *dig): AIL_INIT_SUCCESS. */
 void mss_install_dig_ini(void (*lifted)(void)) {
@@ -79,7 +86,7 @@ void mss_install_dig_ini(void (*lifted)(void)) {
     uint32_t p = ARG(0), d = the_driver();
     if (p) M32(p) = d;
     audio_master(127);
-    dos32_on_poll = poll_samples;
+    watch_samples();
     fprintf(stderr, "[mss] digital driver installed (host mixer)\n");
     ret(d ? 0 : 2);
 }
@@ -87,7 +94,7 @@ void mss_install_dig_ini(void (*lifted)(void)) {
 /* AIL_install_DIG_driver_file(name, IO_PARMS *): the driver. */
 void mss_install_dig_file(void (*lifted)(void)) {
     (void)lifted;
-    dos32_on_poll = poll_samples;
+    watch_samples();
     ret(the_driver());
 }
 
@@ -146,10 +153,14 @@ void mss_set_type(void (*lifted)(void)) {
     ret(0);
 }
 
+/* A rate of 0 stands still and goes on when the game sets another (an engine started before its first
+ * step); the mixer takes 0 for "no rate", so 1 Hz stands in. */
+static int step_rate(const smp_t* s) { return s->rate > 0 ? s->rate : 1; }
+
 void mss_set_rate(void (*lifted)(void)) {
     (void)lifted;
     smp_t* s = S_of(ARG(0));
-    if (s) { s->rate = (int)ARG(1); if (s->voice) audio_set(s->voice, -1, -1, s->rate); }
+    if (s) { s->rate = (int)ARG(1); if (s->voice) audio_set(s->voice, -1, -1, step_rate(s)); }
     ret(0);
 }
 
@@ -192,7 +203,7 @@ static int play(smp_t* s, uint32_t addr, uint32_t len, int loops) {
     if (!addr || !len) return 0;
     return audio_play_ch(dos32_mem(addr), len, (s->format & F_16) ? 16 : 8,
                          (s->format & F_16) || (s->flags & PCM_SIGN), (s->format & F_STEREO) ? 2 : 1,
-                         s->rate, s->vol, s->pan, loops);
+                         step_rate(s), s->vol, s->pan, loops);
 }
 
 void mss_start(void (*lifted)(void)) {
@@ -254,6 +265,7 @@ static void poll_samples(void) {
         if (s->stream) continue;                       /* a stream ends when its loader stops */
         if (s->ended || !audio_playing(s->voice)) finish(s);
     }
+    if (next_poll) next_poll();
 }
 
 /* ---- callbacks and user data ------------------------------------------------------------ */
