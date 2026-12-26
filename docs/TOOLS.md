@@ -54,7 +54,8 @@ pcrecomp/
     audit_repo.py  Is this repo safe to make public?
   runtime/         What the lifted C compiles and links against
     recomp16/      16-bit DOS: CPU state, INT handlers, HAL, SDL2
-    win16/         16-bit Windows NE: CPU header + link-on-day-one stubs
+    win16/         16-bit Windows NE: the CPU header, stubs that let a new lift link,
+                   and a full Win16-on-Win32 host (host/; tools/ne/README.md)
     recomp32/      32-bit, global registers: memory, dispatch, loader, crash report
     recomp32_cpu/  32-bit, explicit CPU struct (reentrant)
     dos32/         a DOS/4GW host for lifted LE programs: DPMI, DOS, BIOS,
@@ -75,10 +76,15 @@ pcrecomp/
                    F10 menu, the mouse, the Xbox pad, the ini (docs/PRESENT.md)
     gpu3d/         a DirectX 3-6 game's 3D (D3DTLVERTEX triangles) on Direct3D 11
                    at the window's size, Hor+ and the game's 2D over it (docs/GPU3D.md)
+    replay/        input recorded and replayed by the game's own frames, for tests
+    cdda/          a CD's Red Book audio from the player's own BIN/CUE
     compat/        Win32 -> SDL2 mapping (the original annotated import census;
                    win32hle is the implemented successor)
   templates/       Starter CMakeLists and .gitignore for a new project
-  cmake/           pcrecomp_gen.cmake: adds the generated C to a target, unoptimized
+  cmake/           pcrecomp_gen (adds the generated C to a target, unoptimized),
+                   pcrecomp_present and pcrecomp_gpu3d (those modules)
+  ports/           Docker recipes for consoles, Android and the browser (docs/PORTS.md)
+  third_party/     ymfm, the FM synthesis dos32 plays music with (NOTICE)
   docs/            Pipeline, philosophy, the hybrid boundary, publishing
 ```
 
@@ -91,11 +97,16 @@ on what the binary is:
 | Stage | 16-bit DOS (MZ) | 16-bit Windows (NE) | 32-bit PE | 64-bit PE |
 |-------|-----------------|---------------------|-----------|-----------|
 | Analyze | `disasm/decode16` | `ne/ne_parse`, `ne/ne_xref` | `pe/pe_analyze`, `pe/catalog`, `pe/extract_imports` | same as 32-bit |
-| Find functions | `disasm/analyze`, `disasm/largemodel16` | `ne/ne_decode` (or IDA via `ida/ida_export`) | `disasm/disasm32`, `cpp/rtti`, `cpp/vtable_scan`, `lift/recover`, `disasm/seed_from_log` | `disasm/disasm64` (no IDA), closed by `lift/generate64` |
+| Find functions | `disasm/analyze`, `disasm/largemodel16` | `ne/ne_codemap` (no IDA), `ne/mapsym` | `disasm/disasm32`, `cpp/rtti`, `cpp/vtable_scan`, `lift/recover`, `disasm/seed_from_log` | `disasm/disasm64` (no IDA), closed by `lift/generate64` |
 | Lift | `lift/lift16` | `lift/ne_lift` | `lift/lift32` (global registers) or `lift/lift32_cpu` (CPU struct) | `lift/lift64_cpu` |
-| Generate the build tree | the project's own driver | `ne/gen_segments_h`, `ne/gen_unresolved_stubs`, `ne/gen_win16_stubs`, `ne/gen_image` | `python -m tools` (`lift/translator`), `lift/generate` | `lift/generate64` |
-| Runtime | `runtime/recomp16` | `runtime/win16` | `runtime/recomp32` or `recomp32_cpu`, plus `hybrid`; host it with `native32` (on Windows) or `win32hle` (off Windows, e.g. Linux) | `runtime/recomp64_cpu` |
+| Generate the build tree | the project's own driver | `ne/ne_link` | `python -m tools` (`lift/translator`), or `lift/drive32` from the project's own driver | `lift/generate64` |
+| Runtime | `runtime/recomp16` | `runtime/win16` and its `host/` | `runtime/recomp32` or `recomp32_cpu`, plus `hybrid`; host it with `native32` (on Windows) or `win32hle` (off Windows, e.g. Linux) | `runtime/recomp64_cpu` |
 | Test the lift | `lift/difftest16`, `recomp16/cpu_selftest.c` | `lift/difftest16 --ne` | `lift/difftest` (Unicorn), `recomp32_cpu/cpu_selftest.c` | `lift/difftest64` (the host CPU) |
+
+A 32-bit DOS program (LE, for DOS/4GW and its kin) becomes a 32-bit PE first:
+`le/le_parse --pe`, then the PE column with `Lifter(dos=True)` and `runtime/dos32`
+([DOS32.md](DOS32.md)). A NeXTSTEP program goes through `tools/macho` to the same
+lifter and `runtime/nextstep` ([tools/macho/README.md](../tools/macho/README.md)).
 
 `disasm/score_recovery` scores any of the catalogs against a linker map, a PDB
 or IDA, whatever the architecture.
@@ -117,6 +128,8 @@ or IDA, whatever the architecture.
 | `pdb_ref.py` | A scoring reference from the vendor's PDB, fetched from the symbol server; handles stripped public PDBs (publics + `/Gy` COMDAT ranges) |
 | `pdb2_ref.py` | The same from a VC5/6 PDB 2.00 shipped with the game (no llvm-pdbutil); also writes disasm32 seeds |
 | `debug_symbols.py` | Which source file each function came from, from surviving `__FILE__` strings |
+| `rebase.py` | Gives each module of a program a base of its own before the lift: DLLs often share one, and lifted C cannot be relocated at run time |
+| `vb6.py` | A Visual Basic 5/6 exe's header: native code or p-code, where the code is, and the event handlers as seeds |
 | `merge_names.py` | Every name source (MAP > RTTI > `__FILE__` > anything else) merged into one C-safe name per address |
 
 **Finding the functions** (`tools/disasm/`, `tools/cpp/`, `tools/lift/recover.py`)
@@ -146,7 +159,12 @@ or IDA, whatever the architecture.
 | `lift32_cpu.py` | x86-32 -> C against an explicit CPU struct, reentrant, needed for hybrid builds. x87 (80-bit operands, `fprem`, `fcmov`), MMX, packed SSE/SSE2, `lock`, bit-string ops, `bswap` |
 | `lift64_cpu.py` | x86-64 -> C: 32-bit writes zero-extend, RIP-relative operands rebuilt, 16 GPRs + 16 XMM, SSE2 packed integer, quadword string ops, `cpuid` forwarded. x87 and MMX deliberately emit `RECOMP_TODO` |
 | `translator.py` | `python -m tools`: the default 32-bit pipeline, analyze -> disassemble -> lift -> split into files |
-| `generate.py` | Fast 32-bit generation: one linear sweep, split on known boundaries |
+| `generate.py` | Fast 32-bit generation: one linear sweep, split on known boundaries. The per-project drivers use its functions |
+| `drive32.py` | Library: `lift_image()` lifts one PE image from its catalog, with aliases, C++ catch blocks, setjmp and the dispatch table. What a project's `run_lift.py` calls |
+| `eh32.py` | Library: where a function resumes after one of its C++ `catch` or `__except` blocks, for the runtime's `eh32.c` |
+| `lift32_sse.py` | The SSE and SSE2 part of `lift32.py` |
+| `name_lift.py` | A finished lift with readable names, from RTTI, vtables and debug messages, and a header on each function that says where its name came from |
+| `codeblob16.py` | Real-mode code a program unpacks at run time, lifted from what a run captured (`runtime/recomp16/codeblob.h`) |
 | `flags_plan.py` | Optional, over a finished 32-bit gen: no flags written out at calls and returns where nobody reads them ([docs/PIPELINE.md](PIPELINE.md)) |
 | `generate64.py` | Whole-PE x86-64 driver: chunked TUs, declarations, dispatch table, import map. It also finishes the catalog (below) |
 | `difftest.py` | Lifted C vs Unicorn for x86-32, every register, flag and byte compared; `--pe` does it a whole function at a time on a game's own code |
@@ -158,6 +176,7 @@ or IDA, whatever the architecture.
 | Tool | What it does |
 |------|--------------|
 | `le_parse.py` | An LE image (the MZ stub + LE that DOS/4GW, PMODE/W and DOS/32A load) laid out at a chosen base with every fixup applied. `--pe` re-wraps it as a PE32 so disasm32 and lift32 run unchanged; `--seeds` lists the code addresses its fixup tables name, for `disasm32 --seed-functions`. `test_le_parse.py` checks it on a hand-built image |
+| `ail32.py` | A Miles AIL/32 sound driver (a one-object LX "DLL") laid out at a fixed base, with its entry points, so it can be lifted with the game |
 
 **Win16 NE** (`tools/ne/`, see [tools/ne/README.md](../tools/ne/README.md))
 
@@ -170,10 +189,15 @@ or IDA, whatever the architecture.
 | `win16.py` | Ordinal -> API name, and the PASCAL stack-purge table keyed by (MODULE, API) |
 | `wine_spec_to_json.py` | The ordinal map, built from Wine's 16-bit `.spec` files |
 | `idt_to_json.py` | The same map from the `.idt` files IDA ships, if you have IDA |
+| `ne_link.py` | Lifts a whole program, the host and its DLLs, into one tree and writes all the glue below. Start here |
+| `mapsym.py` | The symbol table some games shipped beside the exe (MAPSYM `.SYM`): real function names and addresses |
 | `gen_win16_stubs.py` | Prototypes, plus a correctly purging stub for every import with no shim yet; refuses an import whose purge it does not know |
 | `gen_segments_h.py` | `segments.h` generated from the lifted definitions, so prototypes cannot drift |
 | `gen_unresolved_stubs.py` | Defines the call targets nothing lifted, as stubs that **abort** rather than return |
 | `gen_image.py` | The flat memory image and `mem_layout.h`, internal relocations applied |
+| `gen_dispatch.py` | The indirect-call table: a (selector, offset) pair to its lifted function |
+| `seed_misses.py` | The calls a run could not dispatch, turned into `ne_link --seeds` entries |
+| `patch_borland_eh.py`, `bpguard.py` | Borland C++'s exception cleanup guarded against re-entry; a check of BP, DS and SP around every call |
 
 **Everything else**
 
@@ -184,12 +208,16 @@ or IDA, whatever the architecture.
 | `cpp/msvc_mangler.py`, `cross_mangler.py`, `mac_unmangler.py`, `parse_vtables.js` | MSVC mangling, Metrowerks (Mac) demangling and Mac -> MSVC translation, vtable parsing |
 | `ghidra/*.java` | Headless: decompile everything or by address, export functions, stats, xrefs, range disassembly, function bounds |
 | `ida/ida_funcs.py`, `ida_export.py`, `ida_xrefs.py`, `ida_probe_segs.py` | Headless: function catalog with FLIRT flags, instruction-head code map, call graph + import use + FPU density, segment probe |
+| `macho/ufs.py`, `macho.py`, `survey.py` | NeXTSTEP programs: files off a NeXT disk image, the i386 slice of a fat Mach-O, and what it imports ([tools/macho/README.md](../tools/macho/README.md)) |
 | `drm/safedisc_dump.py`, `inject_and_run.c` | Dump SafeDisc-decrypted `.text` from a running process; a version.dll injector for SafeDiscLoader2 |
 | `drm/steamstub.py` | Remove SteamStub 2.0, 2.x and 3.x (x86) statically: the header (and on 2.x the payload and the embedded `steamdrm.dll`) is decoded in Python, then `.text` is decrypted (AES, or 2.0's running XOR) and the OEP restored. 3.x comes in a 0xF0-byte header (signature 0xC0DEC0DF) and a 0xD0-byte one (0xC0DEC0DE). No Steam, nothing run |
 | `drm/unlzexe.py` | Undo LZEXE 0.90/0.91 on a DOS MZ executable -- decoded directly, nothing is run; `test_unlzexe.py` packs a file to check it |
+| `drm/unexepack.py` | Undo Microsoft's EXEPACK (LINK /EXEPACK) on a DOS MZ executable, statically; `test_unexepack.py` |
+| `drm/vroomm.py` | A Borland program's VROOMM overlays made resident, so every one can be lifted |
+| `drm/popcapdrm.py` | The game out of PopCap's 2006-2008 wrapper, unchanged and still signed |
 | `drm/emu_unpack.py` | Unpack a compressed PE32 (PECompact 2.x, and Valve's Steam2 wrapper built on it) by running its stub under Unicorn to the OEP, then rebuild the import table. Headless: nothing is launched |
-| `assets/extract_wise.py`, `extract_clickteam.py`, `isextract.py`, `is3extract.py`, `extract_cab.sh`, `pk3_inspect.py`, `bin2iso.js` | Wise, Clickteam Install Maker and InstallShield (3, 5, 6+) installers, CABs, PK3/ZIP, BIN/CUE -> ISO |
-| `assets/iso_peek.py` | Read an ISO's directory, locally or **over HTTP range requests**, and pull one file out without downloading the image |
+| `assets/extract_wise.py`, `extract_clickteam.py`, `extract_nsis.py`, `extract_vise.py`, `isextract.py`, `is3extract.py`, `extract_cab.sh`, `pk3_inspect.py`, `bin2iso.js` | Wise, Clickteam Install Maker, early NSIS 2 betas, Installer VISE and InstallShield (3, 5, 6+) installers, CABs, PK3/ZIP, BIN/CUE -> ISO |
+| `assets/iso_peek.py` | List what is on a disc image and pull one file out, without unpacking the rest; over HTTP range requests when the image is on a server |
 | `formats/` | FIF/FTC fractal image, M20/MVB, SPAM, DAT and string-table decoders (C); LithTech REZ archives (`lithrez`, Python) |
 | `audit_repo.py` | Game material or lifted output tracked in a repo, in HEAD or in history; see [docs/PUBLISHING.md](PUBLISHING.md) |
 
@@ -200,9 +228,9 @@ where it runs Star Wars Battle Pods: a shipping UE3 build, 3.6M instructions,
 92,552 functions, 0 lift errors. That binary forced four things, and all of them
 live in `generate64.py` and `runtime/recomp64_cpu/`:
 
-- **The catalog is closed, not trusted.** `.pdata` is not a function list (it
-  splits functions into chunks and leaves out frameless leaves), so the catalog
-  comes from IDA and generate64 finishes it. It reads back every literal
+- **The catalog is closed, not trusted.** That catalog came from IDA;
+  `disasm64.py` writes one now, with no IDA ([DISASM64.md](DISASM64.md)). Either
+  way generate64 finishes it (the counts here are Battle Pods'). It reads back every literal
   target the generated C dispatches to and adds the ones that are not entries,
   repeating until nothing new appears (6 rounds, +1,101). It sweeps the `DIR64`
   relocations for stored pointers into `.text`, which finds the functions only
@@ -245,11 +273,11 @@ it is the Win32 counterpart of `nextstep/`.
 Tiberian Sun, Red Alert 2 and Civilization III run on it, and so do several of
 the [ports by other people](GAMES.md#by-other-people), whose authors wrote a good
 part of it. [runtime/win32hle/README.md](../runtime/win32hle/README.md) has the
-details, file by file.
+details, file by file, and how to build it and its self-tests.
 
-Build it with a C compiler and SDL2/SDL2_ttf (gcc `-m32` and the 32-bit libraries
-for a 32-bit host); `runtime/win32hle/build_selftests.sh` builds and runs the
-headless selftests.
+Two other hosts leave Windows behind too: `dos32` builds on Windows, Linux and
+macOS, and `recomp16` runs on SDL2. [PORTS.md](PORTS.md) covers consoles,
+Android and the browser.
 
 ## How-tos
 
@@ -282,7 +310,8 @@ analyzeHeadless /path/to/project MyProject -import mystery.exe \
 
 ```bash
 # Full automated pipeline: analyze -> disassemble -> lift -> compile
-python -m tools game.exe --all --output src/recomp/gen/
+# Run it from the pcrecomp folder.
+python -m tools game.exe --all --output ../mygame/src/recomp/gen/
 
 # Or step by step:
 python tools/pe/pe_analyze.py game.exe --json config/pe_analysis.json
@@ -292,8 +321,12 @@ python tools/disasm/disasm32.py game.exe --output functions.json --pe-json confi
 # CLI. lift32.py itself is a library: `from lift32 import Lifter`, one
 # `Lifter` per function. Every project past the default pipeline drives it
 # from its own run_lift.py -- that is where per-project relocation handling,
-# import bridging and file splitting belong, not in a flag.
+# import bridging and file splitting belong, not in a flag. Most of that loop
+# is shared: `from drive32 import lift_image` (tools/lift/drive32.py).
 ```
+
+Several modules linked at the same base (most DLLs are)? Give each its own with
+`tools/pe/rebase.py` first, and lift the rebased copies.
 
 ### "It's a 16-bit DOS game from 1991"
 
@@ -329,7 +362,8 @@ python tools/lift/difftest.py -v
 # --changed test every function whose body changed between two lifts.
 python tools/lift/difftest.py --self-check
 python tools/lift/difftest.py --pe game.exe --gen src/recomp/gen 0x00486794
-python tools/lift/difftest.py --pe game.exe --gen new/gen --old old/gen --changed     -D RECOMP_LOCAL_REGS --cases 200 --seed 1
+python tools/lift/difftest.py --pe game.exe --gen new/gen --old old/gen --changed \
+    -D RECOMP_LOCAL_REGS --cases 200 --seed 1
 
 # The 16-bit CPU model's hand-written flag logic (BCD, ADC/SBB carry-in),
 # against values taken from hardware
@@ -380,7 +414,10 @@ pcrecomp_present(mygame)   # and define present_title (present/present.h)
 python tools/disasm/score_recovery.py --reference ida_funcs.json \
                                       --candidate functions.json
 
-# The reference can come from IDA, headless, in about a minute:
+# The reference can come from a PDB the game shipped, or one its vendor serves:
+python tools/pe/pdb2_ref.py game.exe game.pdb -o ref.json   # Visual C++ 5/6
+python tools/pe/pdb_ref.py some.dll -o ref.json             # later; fetched by the image's own id
+# or from IDA, headless, in about a minute:
 py -3.11 tools/ida/ida_funcs.py GAME.EXE ida_funcs.json
 ```
 
@@ -409,24 +446,37 @@ python tools/ne/ne_decode.py GAME.EXE --seg 3
 python tools/ne/ne_xref.py GAME.EXE --clusters
 python tools/ne/ne_xref.py GAME.EXE --imports
 
-# The import surface as C: prototypes + a correctly-purging stub for every
-# import with no hand-written shim yet
-python tools/ne/gen_win16_stubs.py GAME.DLL     --api runtime/runtime_api.h --stubs runtime/win16/win16_stubs.c     --shims runtime/win16 --guard MYGAME
+# The names behind imports by ordinal, once for every Win16 project
+python tools/ne/wine_spec_to_json.py -o tools/ne/win16_imports.json
 ```
 
-Then lift it. `ne_lift.py` is a library, same as the other lifters -- set
-`PREFIX` and call `lift_segment(ne, n)` per segment from your own driver:
+Then lift the whole program, its DLLs first and the host last, and link it with
+`runtime/win16/host/`:
 
-```python
-import ne_lift
-ne_lift.PREFIX = 'mygame'
-ne_lift.lift_segment(ne, seg.index)     # prints C to stdout
+```bash
+python tools/ne/ne_link.py --work work --shims runtime/win16/host GAME.DLL GAME.EXE
 ```
 
-**The ordinal map is not per-project.** `KERNEL.90` is `lstrlen` in every Win16
-binary, so `win16.py` now falls back to `tools/ne/win16_imports.json` when the
-project has none of its own. Build it once with `idt_to_json.py` and every
-Win16 target sees it. It stays gitignored -- it is IDA's data, not ours.
+`ne_link.py` lifts every segment of every module, resolves the calls between
+them, and writes the memory image, the headers, the dispatch table and a stub
+for every import nobody has written yet. [tools/ne/README.md](../tools/ne/README.md)
+has the options, the seeds and what a game gives the host.
+
+**By hand, one module at a time**, `ne_lift.py` is a library like the other
+lifters (`ne_lift.PREFIX = 'mygame'`, then `ne_lift.lift_segment(ne, seg.index)`,
+which prints C), and the glue comes from the `gen_*.py` tools. Each writes files
+derived from the target or the lifted sources, so none of them is committed:
+
+```bash
+python tools/ne/gen_win16_stubs.py GAME.DLL --api runtime/runtime_api.h \
+    --stubs runtime/win16/win16_stubs.c --shims runtime/win16 --guard MYGAME
+python tools/ne/gen_segments_h.py --src work/src --out runtime/segments.h --ne GAME.DLL
+python tools/ne/gen_unresolved_stubs.py --src work/src --out work/src/_unresolved_stubs.c
+python tools/ne/gen_image.py GAME.DLL --image work/mem_image.bin --header work/runtime/mem_layout.h
+```
+
+`runtime/win16/recomp_stubs.c` gets such a target from "compiles" to "links" on
+day one, and stops loudly at the first thing that is not implemented.
 
 **Win16 is PASCAL, and that is the thing that bites.** The callee pops the
 arguments, so a shim that pops the wrong number does not fail at the call - it
@@ -436,48 +486,31 @@ entirely, in code that is fine. `tools/ne/win16.py` carries the accumulated
 purge table keyed by (MODULE, API); `gen_win16_stubs.py` fails rather than
 generating a stub for an import that has no entry in it.
 
-Names come from Wine's 16-bit `.spec` files (`wine_spec_to_json.py`, which
-downloads them), or from the `.idt` files IDA ships (`idt_to_json.py`); the
-two agree on every ordinal the Win16 recomps import. `win16.py` looks for `work/win16_imports.json`, then
-`analysis/win16_imports.json`, walking up from the project root, then falls
-back to `tools/ne/win16_imports.json`. Without any of them, imports resolve to
-`MODULE_OrdN` and the purge lookups all miss:
-
-```bash
-python tools/ne/wine_spec_to_json.py -o tools/ne/win16_imports.json
-# or, with IDA installed:
-python tools/ne/idt_to_json.py --ida "C:/Program Files/IDA Professional 9.1" \
-                               -o tools/ne/win16_imports.json
-```
-
-Then close the lift -> compile -> link loop. Each of these is generated from
-the target or from the lifted sources, so none of them is committed:
-
-```bash
-python tools/ne/gen_segments_h.py --src work/src --out runtime/segments.h --ne GAME.DLL
-python tools/ne/gen_unresolved_stubs.py --src work/src --out work/src/_unresolved_stubs.c
-python tools/ne/gen_image.py GAME.DLL --image work/mem_image.bin --header work/runtime/mem_layout.h
-```
-
-Link against `runtime/win16/`: `cpu.h` plus `recomp_stubs.c`, which gets a
-fresh target from "compiles" to "links" on day one and aborts loudly at the
-first thing that is not implemented.
+**The ordinal map is the same for every program.** `KERNEL.90` is `lstrlen` in all
+of them. `wine_spec_to_json.py` builds it from Wine's 16-bit `.spec` files, which
+it downloads; with IDA installed, `idt_to_json.py --ida <IDA's folder>` reads the
+same names from the `.idt` files IDA ships. The two agree on every ordinal the
+Win16 recomps import. `win16.py` looks for `work/win16_imports.json`, then
+`analysis/win16_imports.json`, walking up from the project root, then
+`tools/ne/win16_imports.json`. Without any of them, imports resolve to
+`MODULE_OrdN` and the purge lookups all miss. The file is gitignored: it is Wine's
+or IDA's data, not ours.
 
 ### "It's a 64-bit exe"
 
 ```bash
-# 1. A function catalog from a real disassembler, one "0xADDR size name" per
-#    line. .pdata is NOT one (see "the 64-bit path" above).
+# 1. The function catalog. funcs.txt has one "0xADDR size name" per line.
+python tools/disasm/disasm64.py game.exe -o funcs.json --funcs-txt funcs.txt
 # 2. Lift the whole image into a build tree. The catalog is closed here:
 #    dispatch targets, stored code pointers, lea-computed callbacks, jmp thunks.
-py -3.11 tools/lift/generate64.py game.exe funcs.txt build/gen --split 400
+python tools/lift/generate64.py game.exe funcs.txt build/gen --split 400
 
 # One function, to read what the lifter makes of it
-py -3.11 tools/lift/lift64_cpu.py game.exe funcs.txt out.c 0x140001000
+python tools/lift/lift64_cpu.py game.exe funcs.txt out.c 0x140001000
 
 # Check the lifter against the host CPU, on instructions taken from THIS
 # binary plus hand-picked edge cases. Needs MSVC x64 (ml64 + cl).
-py -3.11 tools/lift/difftest64.py game.exe funcs.txt --count 2000
+python tools/lift/difftest64.py game.exe funcs.txt --count 2000
 ```
 
 The generated C compiles against `runtime/recomp64_cpu/cpu64.h`. Add `eh64.c`
@@ -521,8 +554,8 @@ An unknown call from the stub stops the run and names the import; add it to
 ### "The Steam exe has a `.bind` section"
 
 ```bash
-# SteamStub: Steam's DRM wrapper. Version 2.x (around 2004-2010) comes off
-# statically, in under a second, with no Steam running and no process started.
+# SteamStub: Steam's DRM wrapper. Versions 2.0, 2.x and 3.x (32-bit) come
+# off statically, in under a second, with no Steam running and no process started.
 python tools/drm/steamstub.py game.exe unwrapped.exe
 python tools/drm/steamstub.py --selftest
 ```
@@ -577,8 +610,9 @@ python tools/ne/ne_decode.py GAME.EXE --ida-json code_map.json
 - `capstone` - disassembly engine. Required.
 - `pefile` - PE parsing. Optional; there is a pure-struct fallback.
 - `lief` - advanced binary analysis. Optional.
-- `unicorn` - the reference x86 that `lift/difftest.py` and `difftest16.py`
-  check the lifted C against. Only needed to run the differential tests.
+- `cryptography` - AES for `drm/steamstub.py`. Only needed for that.
+- `unicorn` - `drm/emu_unpack.py` runs a packer's stub in it, and it is the reference x86 that `lift/difftest.py` and `difftest16.py`
+  check the lifted C against. Only needed for those.
   Unicorn is GPL-2: it is a test-time dependency only, installed with pip,
   never vendored, linked or shipped in any runtime here.
   `difftest64.py` needs no emulator: the reference is the host CPU, built with
@@ -605,16 +639,20 @@ pip install capstone pefile lief unicorn cryptography
 
 ## Starting a new project
 
-1. Copy `templates/CMakeLists.txt.template` and `templates/.gitignore.template`
+1. Copy `templates/CMakeLists.txt.template` and `templates/.gitignore.template`,
+   and check that the `.gitignore` names the folder your lift writes to
+   (it has `src/recomp/gen/`, the one this page uses)
 2. Run `pe_analyze.py` on your target binary
 3. Pick your pipeline:
    - **32-bit PE**: `python -m tools game.exe --all` (`disasm32` -> `lift32`,
      driven by `lift/translator.py`). Write your own `run_lift.py` when the
      defaults stop fitting.
    - **16-bit DOS**: `decode16` -> `analyze` -> `lift16` (with DOS compat runtime)
-   - **16-bit Windows/OS-2 (NE)**: `ne/ne_parse` -> `ne/ne_decode` -> `lift/ne_lift`
-     -> `ne/gen_*` -> `runtime/win16` (see `tools/ne/README.md`)
-   - **64-bit PE**: IDA catalog -> `lift/generate64` -> `runtime/recomp64_cpu`,
+   - **32-bit DOS (LE)**: `le/le_parse` -> `disasm32` -> `lift32` -> `runtime/dos32`
+     (see [DOS32.md](DOS32.md))
+   - **16-bit Windows/OS-2 (NE)**: `ne/ne_link` -> `runtime/win16/host`
+     (see `tools/ne/README.md`)
+   - **64-bit PE**: `disasm/disasm64` -> `lift/generate64` -> `runtime/recomp64_cpu`,
      checked with `lift/difftest64`
    - **GoldSrc/SDK game**: `DecompileAll.java` -> `combined_classify.py` (SDK separation)
    - **C++ heavy**: `GhidraStats.java` + `msvc_mangler.py` + `parse_vtables.js`

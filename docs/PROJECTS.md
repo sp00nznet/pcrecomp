@@ -8,6 +8,9 @@ and [GAMES.md](GAMES.md) links them all.
 What does not rot is *why* a tool works the way it does, and that is what is
 written down here.
 
+An entry says what a project taught the toolbox, not how far the port is. Not every
+port has one; a project gets an entry when it left something behind here.
+
 Read it when a tool surprises you. Nearly every strange-looking branch in this
 repo is a scar from one specific binary, and the entry below names it.
 
@@ -31,11 +34,11 @@ repo is a scar from one specific binary, and the entry below names it.
 | `lift/recover.py` | Crimson Skies, Trespasser | Alternate entry points and jmp-thunk chains IDA never lists |
 | `lift/difftest.py`, `difftest16.py` | Fury³ | A wrong carry flag broke a menu transition deterministically |
 | `lift/translator.py`, `generate.py` | X-Wing Alliance | Pipeline orchestration and a fast linear-sweep fallback |
-| `pe/pe_analyze.py` | Soldier of Fortune + Heavy Metal | Two half-analysers merged into one |
+| `pe/pe_analyze.py` | Soldier of Fortune + Heavy Metal | Two half-analyzers merged into one |
 | `pe/pe_analyze.py` VirtualSize=0 path | Nocturne | Watcom linker 2.18 writes 0 in every section header |
 | `pe/stdcall_argc.py` | Fury³ / Hellbender | Hand-typed stack-purge tables drift; derive them from the SDK |
 | `pe/extract_imports.py` | Soldier of Fortune | Six modules, one shared Win32 surface to shim |
-| `pe/catalog.py` | Black & White | Cataloguing a whole install tree before picking a target |
+| `pe/catalog.py` | Black & White | Cataloging a whole install tree before picking a target |
 | `ne/*` | El-Fish, Microsoft Bob, Catz | The 16-bit New Executable front end and Win16 PASCAL purge table |
 | `classify/*` | Gunman Chronicles | 78% of a GoldSrc game is the SDK; find the other 13% |
 | `cpp/*` | Black & White | Mangling, demangling and vtable parsing across MSVC and Metrowerks |
@@ -57,6 +60,30 @@ repo is a scar from one specific binary, and the entry below names it.
 | `runtime/recomp32/crash_report.c` | Crimson Skies | Every project was writing the same reporter |
 | `runtime/recomp32_cpu/`, `runtime/hybrid/` | Encarta 97 | The lifted <-> real boundary |
 | `runtime/compat/win32_compat.h` | Soldier of Fortune | 275 Win32 APIs sorted into keep/shim/SDL2/stub |
+| `cpp/rtti.py`, `cpp/vtable_scan.py`, `disasm/seed_from_log.py`, `pe/map_names.py`, `pe/debug_symbols.py` | xboxrecomp | Ported one at a time and scored against Trespasser's linker map ([CONSOLIDATION.md](CONSOLIDATION.md)) |
+| `le/le_parse.py`, `runtime/dos32/` | Theme Park | A DOS/4GW game: LE instead of PE, and DOS under it |
+| `le/ail32.py` | Syndicate | Its sound drivers are LX files the game loads itself |
+| `macho/*`, `runtime/nextstep/` | NeXTDoom | The first x86 program here that is not a PC one |
+| `drm/steamstub.py` | Knights of the Old Republic; Shadows of the Empire (3.x), Unreal Tournament (2.0) | Steam's wrapper, undone without Steam |
+| `drm/unexepack.py` | Microsoft Space Simulator | 19 programs its installer runs, all EXEPACKed |
+| `drm/vroomm.py` | Mario Is Missing | Borland overlays that share one address |
+| `drm/popcapdrm.py` | Peggle | The game sits whole behind its launcher |
+| `ne/ne_link.py` | Catz | A game split over several NE modules that call each other by ordinal |
+| `ne/mapsym.py` | SimAnt | It shipped its symbol table |
+| `assets/is3extract.py` | Catz | InstallShield 3 discs |
+| `pe/vb6.py`, `native32/vb6rt.c` | Periodic Table 2002 | The first Visual Basic 6 program |
+| `lift/lift32_sse.py` | Tiberium Wars | Compiled for SSE: about 212,000 sites |
+| `lift/lift64_cpu.py`, `generate64.py`, `difftest64.py`, `runtime/recomp64_cpu/` | Star Wars Battle Pods | The first 64-bit program |
+| `disasm/disasm64.py`, `pe/pdb_ref.py` | Windows 11's own files | 64-bit without IDA, scored against Microsoft's symbols |
+| `lift/eh32.py`, native32's `eh32.c` | Unreal Tournament | It catches its own C++ exceptions |
+| `runtime/native32/` | The Movies | Imports that go to the real Windows, with no shims to write |
+| `runtime/win32hle/` | Fury³, Tiberian Sun | Win32 programs on Linux and macOS |
+| `runtime/present/` | Gunman Chronicles, Theme Park, GTA | One window, after about fifteen copies of it had drifted apart |
+| `runtime/gpu3d/` | MechWarrior 2, Shogo | Direct3D 3 to 6, for games Windows no longer has a driver for |
+| `runtime/cdda/` | Corridor 7 | CD music from the player's own disc image |
+| `runtime/recomp16/codeblob.h`, `lift/codeblob16.py` | Wing Commander | Drivers unpacked into memory at run time |
+| `lift/flags_plan.py` | Borland C++ 5.5 | A compiler, where every per cent of speed can be measured |
+| `ports/` | SkiFree, Link's Awakening DX | Consoles, Android and the browser, built in Docker |
 
 ---
 
@@ -88,7 +115,7 @@ why the 16-bit path is a parallel pipeline rather than a special case of the
 thing in this line of work -- real ground truth for function starts, names and
 sizes -- and it is why this project is the calibration target for
 `disasm/score_recovery.py`. If a change to function recovery does not hold up
-here, it does not hold up. Also the only Borland CRT in the collection, which
+here, it does not hold up. Also the first Borland CRT here, which
 starts up nothing like MSVC's.
 
 ---
@@ -186,7 +213,7 @@ in it surface at runtime as unresolved indirect calls.
 ## POD Gold (1997)
 
 **Repo**: [sp00nznet/pod-recomp](https://github.com/sp00nznet/pod-recomp) ·
-**Engine**: Ubi Soft MMX software rasteriser
+**Engine**: Ubi Soft MMX software rasterizer
 
 **Contributed**: the MMX instruction coverage in `lift32.py`, the MMX register
 aliasing in `runtime/recomp32/recomp_types.h`, and the self-modified-immediate
@@ -217,8 +244,8 @@ dumper because static unwrapping was not viable.
 ## Zipper GOS: Recoil (1999), MechWarrior 3 (1999), Crimson Skies (2000)
 
 **Repos**: [sp00nznet/crimsonskies](https://github.com/sp00nznet/crimsonskies),
-[sp00nznet/mechwarrior3-recomp](https://github.com/sp00nznet/mechwarrior3-recomp);
-`recoil-recomp` private ·
+[sp00nznet/mechwarrior3-recomp](https://github.com/sp00nznet/mechwarrior3-recomp),
+[sp00nznet/recoil-recomp](https://github.com/sp00nznet/recoil-recomp) ·
 **Engine**: Zipper Interactive GOS, three generations
 
 **Contributed**: `tools/ida/`, `lift/recover.py`,
@@ -234,7 +261,8 @@ hand-rolling the same crash reporter, so it moved into `runtime/`.
 
 ## Soldier of Fortune (2000)
 
-**Repo**: [sp00nznet/sof](https://github.com/sp00nznet/sof) ·
+**Repo**: [sp00nznet/sof-recomp](https://github.com/sp00nznet/sof-recomp), the lift. The
+entry below is from the earlier [sof](https://github.com/sp00nznet/sof), a native rewrite ·
 **Engine**: Quake II (heavily modified) + GHOUL ·
 **Original**: `SoF.exe` + `gamex86.dll` + `ref_gl.dll` + `player.dll` + 3 sound DLLs, MSVC 6.0
 
@@ -302,11 +330,11 @@ toolchain in both directions and across two compilers.
 **Contributed**: `disasm/score_recovery.py`, the E9 tail-call seeding in
 `disasm32.find_branch_targets`, and [CONSOLIDATION.md](CONSOLIDATION.md).
 
-**Notable**: This project's only contribution so far is *measurement*, and it
+**Notable**: What this project contributed is *measurement*, and it
 has been worth more than most features. Scoring `disasm32.py` against a linker
 map found it missing **7,331 functions** that IDA found -- 89% of them reached
 by `jmp rel32` and nothing else, 95% C++ mangled names, 61% eight bytes or
-smaller: optimised `__thiscall` accessors with no recognisable prologue. Four
+smaller: optimized `__thiscall` accessors with no recognizable prologue. Four
 lines of fix recovered 6,550 of them. Nobody had scored the disassembler
 before, so nobody knew.
 
@@ -334,10 +362,9 @@ anything large enough to notice.
 **Engine**: Big Huge Games rts2, MSVC 7.1
 
 **Notable**: The stress test. 13.25 MB, 19.2 million instructions, **25,513
-functions reachable only through vtables**, and no RTTI to lean on. Everything
-else the toolchain has been proven on is smaller, older, or both. It is the
-strongest argument for porting a real vtable scanner from xboxrecomp: a
-function recovery pass that cannot follow a vtable misses most of this binary.
+functions reachable only through vtables**, and no RTTI to lean on. A
+function recovery pass that cannot follow a vtable misses most of this binary,
+which was the argument for porting `cpp/vtable_scan.py` from xboxrecomp.
 
 What it gave the toolbox: `cmpxchg8b` in lift32 (#150; it was a no-op, and
 the Rockall heap's lock-free lists spun forever); alias entries that enter
@@ -349,7 +376,7 @@ the CRT's x87 dispatch).
 
 ## One Must Fall: Battlegrounds (2003)
 
-**Repo**: [sp00nznet/omfbg](https://github.com/sp00nznet/omfbg) (private) *
+**Repo**: [sp00nznet/omfbg](https://github.com/sp00nznet/omfbg) ·
 **Engine**: Diversions Entertainment, modular -- `OMFBG.exe` + 9 `.ModuleDLL`
 
 **Contributed**: the v6+ file-descriptor layout in `assets/isextract.py`, the
@@ -376,7 +403,7 @@ strength of `AddD` matches that were all inside
 
 ## Monster Truck Madness 1 & 2 (1996, 1998)
 
-**Repo**: [sp00nznet/mtm](https://github.com/sp00nznet/mtm) (private) *
+**Repo**: [sp00nznet/mtm](https://github.com/sp00nznet/mtm) ·
 **Engine**: Terminal Reality, third generation
 
 **Notable**: the Fury3/Hellbender pair is the collection's cheapest regression
@@ -390,7 +417,7 @@ Nocturne (1999) that makes four Terminal Reality generations: 1995, 1996, 1998,
 
 ## Star Wars: Force Commander (2000)
 
-**Repo**: [sp00nznet/forcecommander](https://github.com/sp00nznet/forcecommander) (private) *
+**Repo**: [sp00nznet/forcecommander](https://github.com/sp00nznet/forcecommander) ·
 **Original**: `Focom.exe`, MSVC 6.0 + MSVCP60, no DRM
 
 **Notable**: the clean version of the X-Wing Alliance problem. Same publisher,
@@ -403,14 +430,12 @@ first week.
 
 ## Terminal Velocity (1995)
 
-**Repo**: [sp00nznet/tv](https://github.com/sp00nznet/tv) (private) *
+**Repo**: [sp00nznet/tv](https://github.com/sp00nznet/tv) ·
 **Original**: `GAME.EXE`, Watcom C/C++, DOS/4GW
 
-**Notable**: the argument for an **LE/LX front end**. `catalog.py` names LE/LX
-images correctly and routes them nowhere, because nothing reads them. DOS/4GW is
-what the entire 32-bit DOS era shipped on, and OS/2's 32-bit format is LX -- the
-same work unlocks both, which makes this the highest-leverage missing front end.
-Also Terminal Reality again, contemporary with Fury3, so a Watcom DOS build and
+**Notable**: the first argument for an **LE front end**, since DOS/4GW is what the
+entire 32-bit DOS era shipped on. Theme Park then built it (`tools/le/`), so
+nothing here is waiting on a tool any more. Also Terminal Reality again, contemporary with Fury3, so a Watcom DOS build and
 an MSVC Windows build of related code become comparable: the sharpest available
 test of whether the lifter is compiler-independent.
 
@@ -418,24 +443,23 @@ test of whether the lifter is compiler-independent.
 
 ## Black & White 2 (2005)
 
-**Repo**: [sp00nznet/bw2](https://github.com/sp00nznet/bw2) (private) *
+**Repo**: [sp00nznet/bw2](https://github.com/sp00nznet/bw2) ·
 **Engine**: Lionhead, four years on from `bw`
 
 **Notable**: `white.exe` is **21,739,061 bytes** -- larger than Rise of Legends
-(13.25 MB), which is currently the stress test rather than a project. The size
-is read from the InstallShield 9 header; the binary itself is on disc 2, 3 or 4
-and has not been extracted. Black & White's 569 hand-recovered types become 569
-hypotheses to test here. Needs the vtable scanner ported from `xboxrecomp`
-first -- same prerequisite as Rise of Legends, and on a bigger binary.
+(13.25 MB). The size is read from the InstallShield 9 header; the binary itself is
+on disc 2, 3 or 4 and has not been extracted. Black & White's 569 hand-recovered
+types become 569 hypotheses to test here, and it will be the largest test yet of
+`cpp/vtable_scan.py`.
 
-Incidentally the proof that the `isextract.py` v6+ work generalises: the layout
+Incidentally the proof that the `isextract.py` v6+ work generalizes: the layout
 that fixed an InstallShield 7 disc reads an InstallShield 9 one unchanged.
 
 ---
 
 ## The Magic School Bus Explores the Human Body (1994)
 
-**Repo**: [sp00nznet/msbus](https://github.com/sp00nznet/msbus) (private) *
+**Repo**: [sp00nznet/msbus](https://github.com/sp00nznet/msbus) ·
 **Original**: Win16 NE, Microsoft "band" engine
 
 **Notable**: roughly **60 KB of machine code driving 190 MB of content** --
@@ -448,7 +472,7 @@ project is `.MSF`, `.PAG` and `.PFL`.
 
 ## The Even More Incredible Machine (1993)
 
-**Repo**: [sp00nznet/tim](https://github.com/sp00nznet/tim) (private) *
+**Repo**: [sp00nznet/tim](https://github.com/sp00nznet/tim) ·
 **Original**: `TEMIM.EXE`, Borland C++, NE, 27 code segments
 
 **Notable**: imports KERNEL, USER and GDI and **nothing else** -- the entire
@@ -479,9 +503,10 @@ El-Fish problem at 1/100th the size.
 
 **Notable**: not a PC title at all. The disc has an Apple Partition Map and an
 HFS volume and no ISO 9660 descriptor -- Macintosh, Broderbund, the same shelf as
-Shufflepuck Cafe. Probably HyperCard, in which case there is no 68k binary to
-recompile and it is a format project. Staged pending a mount; it likely belongs
-to `macrecomp`.
+Shufflepuck Cafe. It is HyperCard stacks, and the only program on the disc is
+HyperCard 1.2.2 itself, so there is nothing of its own to recompile. The
+interpreter is the target, and that belongs to
+[macrecomp](https://github.com/sp00nznet/macrecomp).
 
 ---
 
@@ -508,6 +533,7 @@ is a tool bug.
 ## World Empire (1994)
 
 **Repo**: [sp00nznet/worldempire](https://github.com/sp00nznet/worldempire) ·
+**Original**: `EMPIRE.EXE`, Visual Basic 3
 
 **Notable**: the first target where the x86 lives in a different file than the
 game. `EMPIRE.EXE` imports `VBRUN300.DLL` and nothing else and carries 14
@@ -525,9 +551,9 @@ It also means the VB3 opcode semantics never need guessing: the dispatch table
 and its handlers are x86 inside that DLL, so the interpreter is the spec.
 
 `ne_parse.py` now prints the flag and names the retarget instead of leaving it
-as folklore. It fires on the Visual Basic catalogue bundled with The Magic
+as folklore. It fires on the Visual Basic catalog bundled with The Magic
 School Bus too. Later VB (4/5/6) can compile native, so `MSVBVM*` warns rather
-than concludes.
+than concludes (`pe/vb6.py` says which).
 
 **Bring-up**: `VBRUN300.DLL` lifts -- 99/99 segments, 226,480 lines of C, 14,826
 functions, 0 lift errors, 123 unhandled instructions (mostly data decoded as
@@ -543,9 +569,7 @@ name. It contributed three things to the toolbox:
   already handled.
 * **`ne_lift.py` moved into `tools/lift/`.** It had been living in `catz/tools/`
   and World Empire had no business reaching into another project's directory
-  for it. Parameterised (`PREFIX`) instead of hardcoding `catz_unreachable`.
-  catz, elfish and bangbang each still carry forks of `ne_parse`, `ne_decode`,
-  `win16` and `fpu_decode` as well; they should converge rather than drift.
+  for it. Parameterized (`PREFIX`) instead of hardcoding `catz_unreachable`.
 * **The Win16 ordinal map is not per-project.** Four projects each carried a
   `win16_imports.json` and the widest was a strict superset of the other three.
   Without one, 237 of VBRUN300's 300 imports resolved to `MODULE_OrdN` and every
@@ -557,7 +581,7 @@ the whole tree links into a 21 MB binary that runs. Getting from "lifts" to
 "links" cost four more toolbox fixes:
 
 * **`runtime/win16/`** -- the Win16 CPU header, upstreamed from `catz/runtime/`
-  with the project prefix neutralised to `RECOMP_`/`recomp_`, which is
+  with the project prefix neutralized to `RECOMP_`/`recomp_`, which is
   `ne_lift.PREFIX`'s default, so lifted code compiles against it unrenamed.
   catz's fork turned out to be a *stale* copy of `recomp16/cpu.h`: it was
   missing `flags_adc`, `flags_sbb`, `bcd_aaa/aas/aam/aad/daa/das` and
@@ -570,14 +594,14 @@ the whole tree links into a 21 MB binary that runs. Getting from "lifts" to
   them it links on day one and aborts loudly at anything unimplemented.
 * **`tools/ne/gen_segments_h.py`** and **`tools/ne/gen_unresolved_stubs.py`**,
   both upstreamed from `catz/tools/` with the segment count and guard
-  parameterised. The stub generator was changed in one important way: catz
+  parameterized. The stub generator was changed in one important way: catz
   emitted `{ (void)cpu; }`, a silent return that lets the guest carry on with a
   frame that is wrong from that point on. It now calls `recomp_unreachable`
   and aborts, the same contract `gen_win16_stubs.py` already applies to an
   unimplemented import. 234 of 14,731 call targets are unresolved (1.59%).
 * **A real lifter bug, found by the compiler.** `ne_lift.py` overrode the
   shared BCD lifting with an inline expansion, and for `aam 0` it emitted
-  `_v / 0` verbatim -- undefined behaviour in C. The override dated from when
+  `_v / 0` verbatim -- undefined behavior in C. The override dated from when
   `lift16.py` still dropped BCD as stubs; `lift16.py` has since grown real
   `bcd_*` helpers, and `bcd_aam` guards a zero divisor and leaves AX alone the
   way the hardware fault does. The fix was deleting the stale override.
@@ -601,7 +625,7 @@ the caller cleans up and the purge is 0.
 
 With that, `gen_win16_stubs.py` exits 0 on all 300 imports.
 
-**Running it.** `gen_image.py` was upstreamed too (parameterised, and with a
+**Running it.** `gen_image.py` was upstreamed too (parameterized, and with a
 `--stack` option, because a DLL has no stack of its own -- its NE `ss:sp` is
 0:0 and the host has to map one). Note the NE header entry, seg 45:00A0, is
 `mov ax, sp; retf` -- a 4-byte helper, not LibMain. The entry that matters is
@@ -622,14 +646,15 @@ the loud-abort contract are pinned as ctest cases, so a regression in the lift,
 the image or the purge table shows up as a *different* trace rather than
 passing quietly.
 
-**Next**: a real Win16 memory manager. `GlobalAlloc`/`GlobalLock`/`GlobalHandle`
-with actual selector-backed handles is what gets past init, and that is a phase,
-not a patch -- catz's `win16_impl.c` is 106 KB for this reason.
+**What it stopped on** was a real Win16 memory manager:
+`GlobalAlloc`/`GlobalLock`/`GlobalHandle` with actual selector-backed handles.
+Catz had one, and it became `runtime/win16/host/`, which this project has not been
+moved onto yet.
 
 **A correction worth recording.** The first attempt at upstreaming the Win16
 runtime copied catz's `mem_layout.h` into `runtime/win16/`. That file is
 *generated* -- it had CATZ.WAD's segment bases baked in, which is both wrong for
-every other target and a section 3 violation, since it is a header reconstructed
+every other target and not ours to publish, since it is a header reconstructed
 from a proprietary binary. It was removed and `gen_image.py` upstreamed instead.
 Generated output does not become runtime source by being copied.
 
@@ -652,8 +677,8 @@ is right.
 **Repo**: [sp00nznet/simant](https://github.com/sp00nznet/simant) ·
 **Engine**: Win16 NE, Microsoft C, linker 5.30
 
-**Notable**: the first Microsoft C program on the Win16 path (Catz, Dogz and
-Oddballz are Borland). `InitTask` returned CX=0xFFFE, so MS C's crt0 exited
+**Notable**: the first Microsoft C program on the Win16 path (Catz is
+Borland). `InitTask` returned CX=0xFFFE, so MS C's crt0 exited
 before any game code ran; far calls through a SELECTOR fixup took their offset
 from the fixup record. The shipped `SIMANTW.SYM` (2,191 names, read by
 `ne/mapsym.py`) seeds the lift. Also 36 purges, real `RT_MENU` menus and
@@ -915,7 +940,7 @@ native32 (#83).
 **The OS/2 Arsenal and OS/2 Fever discs** are shareware compilations -- 10,000+
 programs, not one target. Kept as a prospecting corpus: OS/2 16-bit is NE, which
 `ne/` already reads (different shim table, not a different front end), and OS/2
-32-bit is LX, which lands on the same missing decoder as Terminal Velocity.
+32-bit is LX, which `le/` reads as well as LE.
 
 ---
 
@@ -928,4 +953,4 @@ programs, not one target. Kept as a prospecting corpus: OS/2 16-bit is NE, which
 Not recompilations -- forks of completed RE work, kept here because they answer
 the "what is this *for*" question. Once the code exists, a 1997 DOS game gets a
 web port, a multiplayer server and a Docker stack. That is the payoff the rest
-of the repo is working towards.
+of the repo is working toward.

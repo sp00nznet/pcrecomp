@@ -6,8 +6,9 @@
  * wrong: they do NOT touch ZF/SF/PF on x86, and a helper that sets them looks
  * fine until lifted code branches on a flag the previous instruction set.
  *
+ * 32-bit only (an x86 MSVC prompt, or -m32):
  *   cl /nologo cpu_selftest.c && cpu_selftest.exe
- *   cc -o cpu_selftest cpu_selftest.c && ./cpu_selftest
+ *   cc -m32 -o cpu_selftest cpu_selftest.c && ./cpu_selftest
  */
 #include <stdint.h>
 #include <stdio.h>

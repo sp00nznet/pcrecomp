@@ -1,12 +1,16 @@
 # The Philosophy of Static Recompilation
 
+Why this toolbox works the way it does, and what the programs we took apart taught
+us. Read it before your first port, or when a rule here looks odd. For the steps
+and the commands, go to [PIPELINE.md](PIPELINE.md) and [TOOLS.md](TOOLS.md).
+
 ## The Core Thesis
 
 **Any application that was ever compiled for a PC can be taken apart and rebuilt to run on modern hardware.**
 
 Not "some applications." Not "simple ones." *Any.* DOS games from 1991. MFC desktop apps from 1996. Triple-A shooters from 2000. Multimedia encyclopedias with proprietary fractal codecs. It doesn't matter how old, how complex, or how proprietary -- if it ran on x86, we can make it run again.
 
-This isn't a theoretical claim. We've done it. Across thirty-odd projects spanning 16-bit DOS, Win16 NE, Win32, MFC, Watcom, Borland, Quake-family engines, GoldSrc, id Tech 3 and completely custom engines -- from a 1991 DOS strategy game to a 13 MB MSVC 7.1 C++ RTS from 2006 -- the same fundamental approach works every time. See the table in the [README](../README.md) for the roll call.
+This isn't a theoretical claim. We've done it. Across more than a hundred projects spanning 16-bit DOS, Win16 NE, Win32, MFC, Watcom, Borland, Quake-family engines, GoldSrc, id Tech 3 and completely custom engines -- from a 1991 DOS strategy game to a 13 MB MSVC 7.1 C++ RTS from 2006 -- the same fundamental approach works every time. [GAMES.md](GAMES.md) is the roll call, and it says how far each one has got.
 
 ---
 
@@ -18,10 +22,10 @@ There are a lot of ways to run old software:
 |----------|------|------|
 | **Emulation** (DOSBox, QEMU) | Easy, broad compatibility | Performance overhead, can't extend or fix |
 | **Compatibility layers** (Wine, compat shims) | Drop-in, no modification | Fragile, breaks on edge cases, DRM issues |
-| **Source ports** (ioquake3, OpenMW) | Full control, modern features | Requires leaked/released source code |
+| **Source ports** (ioquake3, OpenMW) | Full control, modern features | Requires source code somebody released |
 | **Static recompilation** | Full control, works on *any* binary | Labor-intensive up front |
 
-Static recompilation is the nuclear option. You don't need source code. You don't need the original developers. You don't need permission from a publisher that no longer exists. You just need the binary and the will to understand it.
+Static recompilation is the nuclear option. You don't need source code, and you don't need the original developers. You need your own copy of the program and the will to understand it.
 
 The output is **native code** -- not emulated, not interpreted, not shimmed. It runs at full speed, can be debugged with modern tools, and can be extended with modern features (widescreen, modern input, networking, new renderers).
 
@@ -29,7 +33,7 @@ The output is **native code** -- not emulated, not interpreted, not shimmed. It 
 
 ## The Universal Pipeline
 
-Every project we've done follows the same pipeline. The specifics change, but the shape is always this:
+Every project we've done follows the same pipeline. The specifics change, but the shape is always this ([PIPELINE.md](PIPELINE.md) has each phase in full):
 
 ```
  PHASE 0: RECONNAISSANCE
@@ -42,7 +46,7 @@ Every project we've done follows the same pipeline. The specifics change, but th
 
  PHASE 2: CLASSIFICATION
     What's SDK code vs custom code? What's CRT vs game logic?
-    What can we get from public sources (SDKs, leaked headers)?
+    What can we get from public sources (SDKs, released source)?
     What do we actually need to reverse-engineer?
 
  PHASE 3: LIFTING
@@ -52,8 +56,8 @@ Every project we've done follows the same pipeline. The specifics change, but th
 
  PHASE 4: SHIMMING
     Bridge the gap between then and now.
-    Win32 API -> SDL2. DirectDraw -> D3D11. Winsock -> modern sockets.
-    DOS INTs -> C runtime. VGA Mode 13h -> SDL2 framebuffer.
+    Win32 API -> real Windows, or our own Win32 on SDL2.
+    DirectDraw -> D3D11. DOS INTs -> C runtime. VGA -> a window.
 
  PHASE 5: BUILD & DEBUG
     Compile the lifted code. Fix the crashes.
@@ -78,7 +82,7 @@ Don't guess what's inside. Don't assume. Run `pe_analyze.py` and read the output
 - **How it's structured** (sections, base address, relocations)
 - **Whether it's protected** (SafeDisc, SecuROM, packed sections)
 
-This takes 5 minutes and saves weeks of wrong assumptions.
+This takes ten minutes and saves weeks of wrong assumptions.
 
 ### 2. Classification Before Lifting
 
@@ -116,7 +120,7 @@ label_2:
 
 ### 4. The Global Register Model Works
 
-Every 32-bit project uses the same trick: x86 registers become C global variables.
+Nearly every 32-bit project uses the same trick: x86 registers become C global variables.
 
 ```c
 uint32_t g_eax, g_ecx, g_edx, g_ebx, g_esi, g_edi, g_esp;
@@ -124,7 +128,7 @@ uint32_t g_eax, g_ecx, g_edx, g_ebx, g_esi, g_edi, g_esp;
 
 This sounds cursed, and it kind of is, but it solves the hardest problem in static recompilation: **you don't need to recover calling conventions**. The original code passes parameters in registers and on the stack in whatever way the compiler felt like. By keeping registers global, every lifted function automatically preserves the original ABI.
 
-For 16-bit code, we use a CPU state struct instead (segment registers, flags, etc.), but the idea is the same: don't fight the original code's assumptions.
+For 16-bit and 64-bit code we use a CPU state struct instead, and for a 32-bit program that has to be re-entered from real code (Encarta's MFC was the first; see [HYBRID.md](HYBRID.md)). The idea is the same: don't fight the original code's assumptions.
 
 ### 5. Three-Tier Dispatch for Indirect Calls
 
@@ -140,20 +144,21 @@ The dispatch table is generated automatically. Manual overrides accumulate as yo
 
 For many projects, the most valuable output isn't the lifted code -- it's the **shim layer** that bridges old APIs to new ones.
 
-`win32_compat.h` from the SoF project catalogs 275 Win32 API calls and maps each one to: KEEP (still works), SHIM (needs a wrapper), SDL2 (replaced), STUB (dead code), or CRT (modern compiler handles it). That header is reusable across any Win32-era game.
+`win32_compat.h`, from the first Soldier of Fortune project, was the start: a census of 275 Win32 calls, each marked as one that still works, needs a wrapper, needs replacing, or can be a stub. The hosts under `runtime/` are what grew out of that idea, and they are shared by every port: `native32` hands the calls to real Windows, `win32hle` answers them itself off Windows, `dos32` and `recomp16` are the DOS machine.
 
 The same principle applies at every level:
 - **DOS INT handlers** -> C runtime calls
 - **VGA Mode 13h** -> SDL2 framebuffer
-- **DirectDraw** -> D3D11 or Vulkan
+- **DirectDraw and Direct3D** -> D3D11, Metal or Vulkan
 - **Winsock ordinal imports** -> modern socket API
-- **SafeDisc/SecuROM** -> just don't (dump the decrypted code and move on)
 
 ### 7. DRM is a Speed Bump, Not a Wall
 
-SafeDisc, SecuROM, and similar schemes encrypt the `.text` section and decrypt it at runtime. This sounds scary, but the solution is simple: **let the DRM do its job, then dump the result**.
+A wrapper like SafeDisc or SteamStub encrypts the code and decrypts it when the program starts. The lifter needs the code decrypted, so unwrapping your own copy is a step of the build, and usually a short one.
 
-`safedisc_dump.py` launches the game via Steam, waits for SafeDisc v1 to finish decrypting, reads the process memory, and writes a clean PE. 320 lines of Python. The "unbreakable" DRM becomes a 30-second preprocessing step.
+There are two ways. Where the scheme is understood, undo it directly, with nothing run: `steamstub.py` takes well under a second. Where it isn't, **let the wrapper do its job, then read the result**: `safedisc_dump.py` starts the game, waits for SafeDisc v1 to finish and reads the code back, and `emu_unpack.py` runs a packer's stub in an emulator. [PIPELINE.md](PIPELINE.md#copy-protection-and-packers-toolsdrm) lists them.
+
+An unwrapped exe is still the publisher's program. It stays on your machine and never goes in a repo.
 
 ### 8. Format Reverse Engineering is Unavoidable (and Fun)
 
@@ -182,9 +187,9 @@ The automation handles 80% of the code. The remaining 20% is where the actual re
 This is the whole point of this repo. The tools compound:
 
 - `pe_analyze.py` has been refined across every project in the table. It handles edge cases -- UPX packing, ordinal imports, non-standard image bases, and Watcom linkers that write `VirtualSize = 0` in every section header -- that we only discovered by hitting them.
-- The 32-bit lifter started in XWA and now handles every x86 instruction we've encountered across all projects.
-- The Win32 compat header from SoF applies to every Win32-era game.
-- The DOS compat layer from Civ applies to every 16-bit DOS game.
+- The 32-bit lifter started in XWA and has learned something from nearly every program since.
+- The window every port opens started in Gunman Chronicles.
+- The DOS layer from Civ is the start of every 16-bit DOS port.
 - The SafeDisc dumper from XWA works on any SafeDisc v1 game.
 - The Ghidra scripts from Gunman work on any binary.
 
@@ -192,7 +197,7 @@ This is the whole point of this repo. The tools compound:
 
 ### 11. A Tool You Have Not Scored Is a Tool You Do Not Know
 
-The most expensive lesson in this repo, and the most recent. The 32-bit
+The most expensive lesson in this repo. The 32-bit
 disassembler ran on a dozen projects, reported its function count every time,
 and nobody checked the count against anything. Then one project had a linker
 map, we scored against it, and the disassembler was missing **7,331 real
@@ -206,7 +211,8 @@ at a time, without ever suspecting the disassembler.
 The lesson is not "write more tests". It is that a recovery tool reports how
 much it *found*, never how much it *missed*, and the second number is the one
 that matters. Get ground truth -- a linker map, a PDB, IDA -- and score against
-it before you lift. `disasm/score_recovery.py` exists for exactly this.
+it before you lift. `disasm/score_recovery.py` exists for exactly this, and
+[CONSOLIDATION.md](CONSOLIDATION.md) is the whole story.
 
 ---
 
@@ -215,7 +221,7 @@ it before you lift. `disasm/score_recovery.py` exists for exactly this.
 Not every binary needs the full pipeline. Here's a decision tree:
 
 ```
-Is source code available (leaked, released, SDK)?
+Has its source code been released?
   YES -> Source port. Use classification tools to map SDK code.
   NO  -> Continue...
 
@@ -224,17 +230,25 @@ Is it a 16-bit DOS executable?
   NO  -> Continue...
 
 Is it a 16-bit NE (Win16 / OS-2)?
-  YES -> ne_parse -> ne_decode -> lift16, plus gen_win16_stubs for the
-         PASCAL purge table. Get the purge counts right or the crash
+  YES -> ne_link, which lifts the program and its DLLs together, on the
+         Win16 host. Get the PASCAL purge counts right or the crash
          lands in code that is fine.
+  NO  -> Continue...
+
+Is it a 32-bit DOS program (LE: DOS/4GW, PMODE/W)?
+  YES -> le_parse -> disasm32 -> lift32 with dos=True -> dos32
   NO  -> Continue...
 
 Is it a 32-bit PE (Win32)?
   YES -> Is it DRM protected?
-         YES -> safedisc_dump.py first, then continue
-         NO  -> pe_analyze -> disasm32 -> SCORE IT -> lift32 -> translator
-  NO  -> Different toolchain needed (see the sibling toolboxes in the
-         README; xboxrecomp is also x86-32 and shares the most)
+         YES -> unwrap it first (tools/drm), then continue
+         NO  -> pe_analyze -> disasm32 -> SCORE IT -> lift32
+  NO  -> Continue...
+
+Is it a 64-bit PE?
+  YES -> disasm64 -> generate64 -> recomp64_cpu
+  NO  -> A NeXTSTEP program? tools/macho. A console, or not x86 at all? One of
+         the sibling toolboxes in the README.
 
 Is it SDK/engine-based (Quake, GoldSrc, id Tech, Unreal)?
   YES -> Ghidra decompile -> classify against SDK -> reconstruct custom code only
@@ -249,14 +263,15 @@ Is it C++ heavy (vtables, RTTI, templates)?
 
 ## The Proof
 
-Thirty-odd projects. Spanning 1991 to 2006. DOS to Win16 to Win32. Microsoft C
-5.x, Borland, Watcom, MSVC 4 through 7.1. Assembly to C++ with virtual
-inheritance. Single executables to multi-DLL architectures. Custom engines to
-licensed middleware. A strategy game, a flight sim, a fractal-codec
-encyclopedia, a virtual pet, and a 13 MB RTS with 25,513 functions reachable
-only through vtables.
+More than a hundred projects. DOS to Win16 to Win32 to 64-bit Windows, with
+NeXTSTEP on the side. Microsoft C 5.x, Borland, Watcom, MSVC 2 and up. Assembly
+to C++ with virtual inheritance. Single executables to multi-DLL architectures.
+Custom engines to licensed middleware. A strategy game, a flight sim, a
+fractal-codec encyclopedia, a virtual pet, whole versions of Windows, and a 13 MB
+RTS with 25,513 functions reachable only through vtables.
 
-**Every single one follows the same pipeline.** The tools are different at the edges, but the core approach -- analyze, disassemble, classify, lift, shim, build, debug -- is universal.
+They are not all finished: some play from start to end, and some have only been
+read. **But every one follows the same pipeline.** The tools are different at the edges, but the core approach -- analyze, disassemble, classify, lift, shim, build, debug -- is universal.
 
 That's not a coincidence. It's a consequence of how compilers work. Every compiler turns structured source code into sequential machine instructions. Static recompilation reverses that process. The specifics vary, but the principle is as old as computing itself.
 

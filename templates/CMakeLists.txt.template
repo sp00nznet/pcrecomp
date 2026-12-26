@@ -84,7 +84,11 @@ add_executable(my_recomp
 # -DPCRECOMP_GEN_OPT=ON optimises the generated C too.
 set(PCRECOMP "${CMAKE_SOURCE_DIR}/../pcrecomp" CACHE PATH "pcrecomp checkout")
 include(${PCRECOMP}/cmake/pcrecomp_gen.cmake)
-pcrecomp_gen_sources(my_recomp)
+if(EXISTS "${CMAKE_SOURCE_DIR}/src/recomp/gen")
+    pcrecomp_gen_sources(my_recomp)
+else()   # a first configure, before the lift: only the codegen target below is of use
+    message(WARNING "No lifted C yet: build the codegen target, then configure again.")
+endif()
 
 # >>> CUSTOMIZE: Set include paths to match your project layout <<<
 target_include_directories(my_recomp PRIVATE
@@ -133,17 +137,20 @@ endif()
 # Run the pcrecomp toolchain to (re)generate the recompiled C sources from
 # the original binary. This is a manual step, not part of the normal build.
 #
-# Usage:  cmake --build build --target codegen
+# Usage:  set ORIGINAL_EXE_PATH to your exe, configure, then
+#         cmake --build build --target codegen, and configure again
 # =============================================================================
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
+    # Absolute: the toolkit's `tools` package is found from its own folder, so it runs there.
+    get_filename_component(ORIGINAL_EXE "$ENV{ORIGINAL_EXE_PATH}" ABSOLUTE)
     add_custom_target(codegen
         COMMAND ${Python3_EXECUTABLE} -m tools --all
-            "$ENV{ORIGINAL_EXE_PATH}"
+            "${ORIGINAL_EXE}"
             -o "${CMAKE_CURRENT_SOURCE_DIR}/src/recomp/gen"
             --split 1000
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        WORKING_DIRECTORY ${PCRECOMP}
         COMMENT "Generating recompiled code from original binary"
     )
 endif()
