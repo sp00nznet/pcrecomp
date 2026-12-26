@@ -29,6 +29,7 @@
 #include <intrin.h>
 #elif defined(__i386__) || defined(__x86_64__)
 #include <x86intrin.h>   /* __rdtsc, as <intrin.h> gives MSVC */
+#include <cpuid.h>       /* __cpuid_count */
 #else
 /* Not an x86 host (arm64): rdtsc reads a monotonic nanosecond count, a
  * counter that rises steadily, which is all a game times with it. */
@@ -1322,7 +1323,7 @@ static inline void fp_bcd_st(uint8_t* p, int64_t v) {
 }
 
 /* ============================================================
- * CPUID stub
+ * CPUID
  * ============================================================ */
 
 /* Feature bits the guest may see, ANDed into leaf 1 (edx/ecx) and leaf
@@ -1340,19 +1341,33 @@ RECOMP_WEAK uint32_t g_cpuid_ebx7 RECOMP_WEAK_INIT(0xFFFFFFFFu);
  * SIMD paths by family alone (Crypto++ on family 0xF), past the feature bits. */
 RECOMP_WEAK uint32_t g_cpuid_signature RECOMP_WEAK_INIT(0);
 
+/* Not an x86 host (arm64): there is no CPUID to ask, so the guest sees one
+ * processor, a Pentium M, with the features lift32 translates: the x87, RDTSC,
+ * CMPXCHG8B, CMOV, MMX, SSE and SSE2 (and FXSR, which code asks beside SSE).
+ * No SSE3 and no 3DNow!: neither is lifted. Family 6: see g_cpuid_signature.
+ * The masks above apply to it as to a host's answer. */
+#define RECOMP_CPUID_SIGNATURE 0x000006D8u
+#define RECOMP_CPUID_EDX1      0x07808111u
+
+/* Every leaf is answered: registers left as they were answer a library's
+ * "is there MMX?" by chance, and Bink 1.6 without MMX converts a movie with
+ * its table for older processors, darker and with white from Y 235 up. */
 static inline void CPUID_impl(uint32_t eax_val, uint32_t ebx_val, uint32_t ecx_val, uint32_t edx_val) {
-#ifdef _MSC_VER
-    int info[4];
-    __cpuidex(info, eax_val, ecx_val);
-    g_eax = info[0]; g_ebx = info[1]; g_ecx = info[2]; g_edx = info[3];
-    if (eax_val == 1) { g_edx &= g_cpuid_edx1; g_ecx &= g_cpuid_ecx1;
-                        if (g_cpuid_signature) g_eax = g_cpuid_signature; }
-    if (eax_val == 0x80000001u) g_edx &= g_cpuid_edx_ext;
-    if (eax_val == 7 && ecx_val == 0) g_ebx &= g_cpuid_ebx7;
-    (void)ebx_val; (void)edx_val;
+    uint32_t r[4] = { 0, 0, 0, 0 };                     /* eax, ebx, ecx, edx */
+#if defined(_MSC_VER)
+    __cpuidex((int*)r, (int)eax_val, (int)ecx_val);
+#elif defined(__i386__) || defined(__x86_64__)
+    __cpuid_count(eax_val, ecx_val, r[0], r[1], r[2], r[3]);
 #else
-    (void)eax_val; (void)ebx_val; (void)ecx_val; (void)edx_val;
+    if (eax_val == 0) { r[0] = 1; r[1] = 0x756E6547u; r[3] = 0x49656E69u; r[2] = 0x6C65746Eu; }   /* "GenuineIntel" */
+    else if (eax_val == 1) { r[0] = RECOMP_CPUID_SIGNATURE; r[3] = RECOMP_CPUID_EDX1; }
 #endif
+    if (eax_val == 1) { r[3] &= g_cpuid_edx1; r[2] &= g_cpuid_ecx1;
+                        if (g_cpuid_signature) r[0] = g_cpuid_signature; }
+    if (eax_val == 0x80000001u) r[3] &= g_cpuid_edx_ext;
+    if (eax_val == 7 && ecx_val == 0) r[1] &= g_cpuid_ebx7;
+    g_eax = r[0]; g_ebx = r[1]; g_ecx = r[2]; g_edx = r[3];
+    (void)ebx_val; (void)edx_val;
 }
 
 /* CPUID_impl writes the global registers */

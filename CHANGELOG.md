@@ -5,6 +5,16 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### recomp32: CPUID answers on every host
+- `CPUID` did nothing unless built with MSVC: the registers kept what they held, and a library's test for MMX got its
+  answer by chance. Caesar IV's Bink 1.6 took its path for processors without MMX, and its movies came out darker,
+  with full white from Y 235 up.
+- Built with gcc or clang on x86 it asks the host, as with MSVC. On a host that is no x86 (arm64) the guest sees one
+  processor, a Pentium M with what lift32 translates: the x87, RDTSC, CMPXCHG8B, CMOV, MMX, SSE and SSE2; no SSE3 and
+  no 3DNow!.
+- The `g_cpuid_*` masks and `g_cpuid_signature` apply to all three. A port built with gcc or clang whose library now
+  takes a path that is not lifted clears the bits, as an MSVC host does. New `cpuid_selftest.c`.
+
 ### gpu3d: twice the size, scaled down (`g_gpu3d.ss`)
 - 2: the 3D is drawn twice as large each way and averaged, on top of the samples: cut-out edges, thin lines and
   textures in the distance stop crawling. 0 (the default) or 1: nothing changes. The self-test has its cases.
