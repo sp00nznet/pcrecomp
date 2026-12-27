@@ -362,6 +362,7 @@ python tools/lift/difftest.py -v
 # sides and compares there), on seeded random and edge-case inputs. --old and
 # --changed test every function whose body changed between two lifts.
 python tools/lift/difftest.py --self-check
+python tools/lift/test_difftest_functions.py  # synthetic entries and coverage reporting
 python tools/lift/difftest.py --pe game.exe --gen src/recomp/gen 0x00486794
 python tools/lift/difftest.py --pe game.exe --gen new/gen --old old/gen --changed \
     -D RECOMP_LOCAL_REGS --cases 200 --seed 1
@@ -370,6 +371,14 @@ python tools/lift/difftest.py --pe game.exe --gen new/gen --old old/gen --change
 # against values taken from hardware
 cc -Iruntime/recomp16 runtime/recomp16/cpu_selftest.c -o selftest && ./selftest
 ```
+
+In function mode, `--changed` includes secondary entries whose shared body
+changed. Each entry runs through its generated wrapper when it has one.
+The match count excludes CPU faults and hangs. `SKIP` means no input completed,
+`MISSING` means no generated entry was found, and `UNSUPPORTED` covers cases
+such as an alias without an owner or with ambiguous return cleanup. Any of
+these results or a `DIFF` in the new generation makes the command exit 1.
+The old generation is informational.
 
 ### "My scripted test run is flaky"
 
