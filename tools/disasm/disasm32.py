@@ -465,7 +465,18 @@ class Disassembler:
             n += 1
         pushes = len(data) >= 2 and 0x50 <= data[0] <= 0x57 and 0x50 <= data[1] <= 0x57
         if n >= 4 and n < len(data) and data[n] == 0 and not pushes:
-            return False
+            # Small Soldiers has two initializers whose push of a data
+            # address, with or without a saved register, looks like a name.
+            # Require a direct call into code after the push, then let the
+            # usual body probe check the rest of the function.
+            p = 1 if 0x50 <= data[0] <= 0x57 else 0
+            if n != p + 4 or data[p] != 0x68 or len(data) < p + 10 or data[p + 5] != 0xE8:
+                return False
+            arg = struct.unpack_from('<I', data, p + 1)[0]
+            rel = struct.unpack_from('<i', data, p + 6)[0]
+            target = (va + p + 10 + rel) & 0xFFFFFFFF
+            if not self.is_data_address(arg) or not self.is_code_address(target):
+                return False
         n = 0      # and UTF-16 (L"gdi32.dll" right after it)
         while 2 * n + 1 < len(data) and 0x20 <= data[2 * n] < 0x7F and data[2 * n + 1] == 0:
             n += 1
@@ -2049,6 +2060,25 @@ def demo():
         "bytes that do not decode are not a function body"
     assert not d.probes_as_function_body(BASE + 0x9000), \
         "an address outside every code section is not code"
+
+    # An initializer table names two callbacks. Both push 0x403030 ("h00@\0"
+    # with the opcode), then call the routine at the start of .text.
+    stubs = bytearray(b'\xcc' * 0x80)
+    stubs[0] = 0xc3
+    for off, prefix in ((0x10, b''), (0x20, b'\x53')):
+        call = b'\xe8' + struct.pack('<i', -(off + len(prefix) + 10))
+        stub = prefix + b'h00@\0' + call + b'\x83\xc4\x04' + (b'\x5b' if prefix else b'') + b'\xc3'
+        stubs[off:off + len(stub)] = stub
+    stubs[0x30:0x36] = b'h00@\0\xc3'                       # no call
+    stubs[0x40:0x4b] = b'h00@\0\xe8\0\x10\0\0\xc3'         # call outside code
+    stubs[0x50:0x5b] = b'help\0\xe8\0\0\0\0\xc3'           # no such data address
+    stubs[0x60:0x6d] = b'h00@\0\xe8\0\0\0\0\x0f\x0b\xc3'   # ud2 before ret
+    table = struct.pack('<6I', *(a_body + k for k in range(0x10, 0x70, 0x10)))
+    init = Disassembler(bytes(0x400) + stubs + table.ljust(0x40, b'\0'), BASE,
+                        [_Sec('.text', 0x1000, 0x400, 0x80, True),
+                         _Sec('.data', 0x3000, 0x480, 0x40, False)])
+    found = init.find_data_code_pointers(a_body, a_body + 0x80, set(), set())
+    assert found == {a_body + 0x10, a_body + 0x20}, found
 
     # Nops decode cleanly forever. Running to the end of .text without ever
     # reaching a terminator is still a reject: real code does not end by
