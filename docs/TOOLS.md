@@ -365,7 +365,7 @@ python tools/lift/difftest.py --self-check
 python tools/lift/test_difftest_functions.py  # synthetic entries and coverage reporting
 python tools/lift/difftest.py --pe game.exe --gen src/recomp/gen 0x00486794
 python tools/lift/difftest.py --pe game.exe --gen new/gen --old old/gen --changed \
-    -D RECOMP_LOCAL_REGS --cases 200 --seed 1
+    -D RECOMP_LOCAL_REGS --cases 200 --seed 1 --strict
 
 # The 16-bit CPU model's hand-written flag logic (BCD, ADC/SBB carry-in),
 # against values taken from hardware
@@ -374,11 +374,12 @@ cc -Iruntime/recomp16 runtime/recomp16/cpu_selftest.c -o selftest && ./selftest
 
 In function mode, `--changed` includes secondary entries whose shared body
 changed. Each entry runs through its generated wrapper when it has one.
-The match count excludes CPU faults and hangs. `SKIP` means no input completed,
-`MISSING` means no generated entry was found, and `UNSUPPORTED` covers cases
-such as an alias without an owner or with ambiguous return cleanup. Any of
-these results or a `DIFF` in the new generation makes the command exit 1.
-The old generation is informational.
+The denominator includes all requested inputs. CPU faults and hangs count
+as skips. `PART` means only some inputs completed, `SKIP` means none did and
+`MISS` means no generated entry was found. `UNSUPPORTED` covers cases such
+as an alias without an owner or with ambiguous return cleanup. With
+`--strict`, any of these results for the new generation makes the command
+exit 1. A new `DIFF` always fails. The old generation is informational.
 
 ### "My scripted test run is flaky"
 

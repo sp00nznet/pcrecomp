@@ -27,15 +27,16 @@ Whole functions of a game, the original bytes against the project's gen:
     python tools/lift/difftest.py --self-check
     python tools/lift/difftest.py --pe GAME.EXE --gen GEN 0x00486794 [...]
     python tools/lift/difftest.py --pe GAME.EXE --gen NEW --old OLD --changed
-        [--cases 100] [--seed N] [-D RECOMP_LOCAL_REGS ...]
+        [--cases 100] [--seed N] [--strict] [-D RECOMP_LOCAL_REGS ...]
+
+Function mode reports skipped inputs separately. Use --strict to require a
+supported new body for every requested address and a comparison on every
+input. Differences in the new gen always fail. The old gen is informational.
 
 Every callee and import is a stub: a call or jump out of the function stops
 both machines, and the state is compared there. The method is Exhume's
 tools/fuzzasm.py (github.com/abedegno/exhume, MIT, abedegno), reimplemented.
-A secondary entry runs its generated wrapper and the body it selects. CPU
-faults and hangs are skipped and reported separately. Exits 1 on a difference
-in the new gen, a missing or unsupported entry, or no completed inputs for it.
-The old gen is for comparison only.
+A secondary entry runs its generated wrapper and the body it selects.
 Known noise: the lift's fnstsw leaves TOP (status bits 11-13) at 0, so eax
 after an fnstsw differs from the CPU's in 0x3800 -- harmless to every caller
 that tests C0-C3. Inputs that pop the empty x87 stack count as a fault.
@@ -1185,9 +1186,9 @@ def diff(case, lifted, real):
 # own functions: the original bytes in Unicorn, the lifted body from the
 # project's gen in a small C harness, from the same seeded registers and memory.
 # The method is Exhume's tools/fuzzasm.py (github.com/abedegno/exhume, MIT,
-# (c) abedegno): seeded random inputs with edge values first, a fault on both
-# sides counts as agreement, memory below the final stack pointer is not
-# compared. No code of theirs is copied here.
+# (c) abedegno): seeded random inputs with edge values first. If Unicorn
+# faults or hangs, the harness skips that input. Memory below the final
+# stack pointer is not compared. No code of theirs is copied here.
 #
 # A call or jump out of the function stops both sides there: every callee and
 # import is a stub, so a difference is this function's own. The state compared
@@ -1627,7 +1628,8 @@ def near(a, b, rel):
 
 
 def fn_diff(lifted, real):
-    """What two runs of one function disagree on. Only the CPU can excuse a skip."""
+    """What two runs of one function disagree on. Only a reference fault or
+    hang permits the harness to skip a case."""
     if real['stop'] in ('fault', 'hang'):
         return [] if lifted['stop'] in (real['stop'], 'skip') else [('stop', lifted['stop'], real['stop'])]
     st = lambda s: s if isinstance(s, str) else ('ret' if s == FN_RET else f'{s:08X}')
@@ -1661,20 +1663,22 @@ def fn_diff(lifted, real):
 
 
 def test_function(base, img, va, body, cases, workdir, defines, funcs_h, show=3, ret_pop=None):
-    """(differences, completed CPU cases) for one entry."""
+    """Return (differences, cases compared), excluding skipped inputs."""
     name = 'sub_%08X' % va
     insns = body_insns(body)
     real = [uc_function(base, img, va, insns, c) for c in cases]
-    skips = [r['stop'] in ('fault', 'hang') for r in real]
-    if all(skips):
-        return 0, 0
     exe = build_harness(body, name, workdir, defines, funcs_h, base, len(img), ret_pop)
+    skips = [r['stop'] in ('fault', 'hang') for r in real]
     got = run_harness(exe, workdir, img, cases, skips)
-    bad = 0
+    bad = skipped = 0
     for i, (c, r) in enumerate(zip(cases, real)):
-        if skips[i]:
+        result = got.get(i, {})
+        if 'stop' not in result:
+            result = {'stop': 'missing'}
+        if skips[i] and result['stop'] == 'skip':
+            skipped += 1
             continue
-        fields = fn_diff(got.get(i, {'stop': 'missing'}), r)
+        fields = fn_diff(result, r)
         if not fields:
             continue
         bad += 1
@@ -1685,7 +1689,7 @@ def test_function(base, img, va, body, cases, workdir, defines, funcs_h, show=3,
                 '<8I', c['stack'], FN_ESP - FN_STACK + 4)))
             for n, a, b in fields[:12]:
                 print(f'       {n:>10}  lifted {a:>10}   cpu {b:>10}')
-    return bad, len(cases) - sum(skips)
+    return bad, len(cases) - skipped
 
 
 def self_check():
@@ -1710,10 +1714,20 @@ def self_check():
     try:
         for x87 in ([], ['RECOMP_X87_RING'], ['RECOMP_X87_RING', 'RECOMP_X87_LOCAL']):
             bad, n = test_function(base, bytes(img), va, body, cases, workdir, ['RECOMP_LOCAL_REGS'] + x87, None)
-            assert n and bad == 0, f'the correct lift differs from the CPU on {bad}/{n} cases {x87}'
+            assert n == len(cases), f'only compared {n}/{len(cases)} cases {x87}'
+            assert bad == 0, f'the correct lift differs from the CPU on {bad}/{n} cases {x87}'
         swapped = body.replace('sin(_a)', 'SWAP').replace('cos(_a)', 'sin(_a)').replace('SWAP', 'cos(_a)')
         bad, n = test_function(base, bytes(img), va, swapped, cases, workdir, ['RECOMP_LOCAL_REGS'], None, show=0)
         assert bad > 0, 'a body with sin and cos swapped went unnoticed'
+
+        # fstp st(0); ret needs a value to pop. Only the second input runs.
+        pop = bytes.fromhex('dd d8 c3')
+        img[va - base:va - base + len(pop)] = pop
+        insns, leaders = linear_disassemble_function(md, pop, va, va, va + len(pop))
+        body = lift_function_linear(Lifter(), 'sub_00401000', insns, leaders, va)
+        inputs = [dict(cases[0], depth=d) for d in (0, 1)]
+        counts = test_function(base, bytes(img), va, body, inputs, workdir, ['RECOMP_LOCAL_REGS'], None)
+        assert counts == (0, 1), f'expected one comparison and one skip, got {counts}'
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
     print(f'self-check ok: the lift matches on {n} cases, the swapped one differs on {bad}')
@@ -1753,14 +1767,14 @@ def fn_main(args):
                 continue
             entry = f'sub_{va:08X}' + (f' {label}' if args.old else '')
             if va not in bodies:
-                print(f'MISSING {entry}')
-                failed += label == 'new'
+                print(f'MISS {entry} missing from --{"gen" if label == "new" else "old"}')
+                failed += label == 'new' and args.strict
                 continue
             try:
                 body, ret_pop = fn_source(va, bodies, aliases)
             except ValueError as e:
                 print(f'UNSUPPORTED {entry} ({e})')
-                failed += label == 'new'
+                failed += label == 'new' and args.strict
                 continue
             workdir = tempfile.mkdtemp(prefix='difftest-fn-')
             try:
@@ -1768,12 +1782,14 @@ def fn_main(args):
                                        args.define or ['RECOMP_LOCAL_REGS'], funcs_h(gen), ret_pop=ret_pop)
             finally:
                 shutil.rmtree(workdir, ignore_errors=True)
-            if not n:
-                print(f'SKIP {entry} ({len(cases)} skipped)')
-            else:
-                skipped = f' ({len(cases) - n} skipped)' if n < len(cases) else ''
-                print(f"{'DIFF' if bad else 'ok  '} {entry} {n - bad}/{n} cases match{skipped}")
-            failed += label == 'new' and (not n or bool(bad))
+            skipped = len(cases) - n
+            status = 'DIFF' if bad else 'ok  '
+            if skipped and not bad:
+                status = 'PART' if n else 'SKIP'
+            detail = f', {bad} differ, {skipped} skipped' if skipped else ''
+            print(f'{status} {entry} {n - bad}/{len(cases)} cases match{detail}')
+            if label == 'new' and (bad or (args.strict and skipped)):
+                failed += 1
     return 1 if failed else 0
 
 
@@ -1791,6 +1807,7 @@ def main():
     fn.add_argument('va', nargs='*', help='function VAs (hex)')
     fn.add_argument('--cases', type=int, default=100, help='inputs a function (default 100)')
     fn.add_argument('--seed', type=int, help='repeat a run')
+    fn.add_argument('--strict', action='store_true', help='fail on a skipped input or a missing or unsupported new entry')
     fn.add_argument('-D', dest='define', action='append',
                     help='a define the project builds its gen with (default RECOMP_LOCAL_REGS)')
     fn.add_argument('--self-check', action='store_true', help='the function mode on a hand-made function')

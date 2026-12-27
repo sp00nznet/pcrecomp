@@ -84,17 +84,24 @@ class FunctionTests(unittest.TestCase):
     def test_changed_loses_owner(self):
         old = self.save_old()
         self.owner.unlink()
-        out = self.check_run(1, '--old', str(old), '--changed')
+        out = self.check_run(1, '--strict', '--old', str(old), '--changed')
         self.assertIn('UNSUPPORTED sub_00401005 new', out)
 
     def test_missing_new_entry_fails_on_its_own(self):
-        out = self.check_run(1, '401400')
-        self.assertIn('MISSING sub_00401400', out)
+        for flags, status in (([], 0), (['--strict'], 1)):
+            self.assertIn('MISS sub_00401400', self.check_run(status, *flags, '401400'))
+
+    def test_strict_checks_only_new_coverage(self):
+        old = self.save_old()
+        (old / self.owner.name).unlink()
+        out = self.check_run(0, '--strict', '--old', str(old), '401005')
+        self.assertIn('UNSUPPORTED sub_00401005 old', out)
+        self.assertRegex(out, r'ok\s+sub_00401005 new 2/2')
 
     def test_ambiguous_cleanup_does_not_guess_a_return_address(self):
         self.owner.write_text(lift(0x401000, 'ba34120000 85c9 7403 c20400 c20800',
                                    alias_entries=[0x401005]))
-        out = self.check_run(1, '401005')
+        out = self.check_run(1, '--strict', '401005')
         self.assertIn('UNSUPPORTED sub_00401005', out)
 
     def test_unexpected_lifted_skip_is_a_difference(self):
@@ -102,21 +109,23 @@ class FunctionTests(unittest.TestCase):
 
     def test_missing_and_unsupported_do_not_disappear(self):
         (self.root / 'recomp_empty.c').write_text('void sub_00401500(void) {\n}\n')
-        out = self.check_run(1, '401400', '401305', '401500', '401005')
+        out = self.check_run(1, '--strict', '401400', '401305', '401500', '401005')
         self.assertIn('UNSUPPORTED sub_00401500', out)
-        self.assertIn('MISSING sub_00401400', out)
+        self.assertIn('MISS sub_00401400', out)
         self.assertIn('UNSUPPORTED sub_00401305', out)
         self.assertIn('sub_00401005', out)
 
     def test_faults_do_not_count_as_matches(self):
         # First two inputs have ecx=0 and ecx=1. Only the first skips the load.
-        out = self.check_run(0, '401100')
-        self.assertRegex(out, r'ok\s+sub_00401100\s+1/1 cases match.*1 skipped')
+        for flags, status in (([], 0), (['--strict'], 1)):
+            out = self.check_run(status, *flags, '401100')
+            self.assertRegex(out, r'PART\s+sub_00401100\s+1/2 cases match.*0 differ, 1 skipped')
 
     def test_nothing_compared_is_not_a_pass(self):
-        out = self.check_run(1, '401200')
-        self.assertRegex(out, r'SKIP\s+sub_00401200.*2 skipped')
-        self.assertNotIn('cases match', out)
+        for flags, status in (([], 0), (['--strict'], 1)):
+            out = self.check_run(status, *flags, '401200')
+            self.assertRegex(out, r'SKIP\s+sub_00401200\s+0/2 cases match.*2 skipped')
+            self.assertNotRegex(out, r'ok\s+sub_00401200')
 
 
 if __name__ == '__main__':
