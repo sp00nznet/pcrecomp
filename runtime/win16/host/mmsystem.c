@@ -28,6 +28,12 @@ int  recomp_map_guest_path(const char *g, char *host, int hostsz);   /* win16_im
 HWND recomp_real_hwnd(uint16_t guest_hwnd);                           /* win32_backend.c */
 void MMSYSTEM_SNDPLAYSOUND(CPU *cpu);                                  /* win16_impl.c */
 
+/* Windows' MCI, unless the title took it over: win16/cdaudio plays "cdaudio"
+ * from a disc image. recomp_mci_cd is that device's id, which mutes itself. */
+MCIERROR (WINAPI *recomp_mci_command)(MCIDEVICEID, UINT, DWORD_PTR, DWORD_PTR) = mciSendCommandA;
+MCIERROR (WINAPI *recomp_mci_string)(LPCSTR, LPSTR, UINT, HWND) = mciSendStringA;
+UINT recomp_mci_cd;
+
 static inline uint16_t a16(CPU *cpu, int off) {
     return mem_read16(cpu, cpu->ss, (uint16_t)(cpu->sp + 4 + off));
 }
@@ -73,15 +79,15 @@ static void wave_h(CPU *cpu)       { cpu->ax = MMSYSERR_INVALHANDLE; ret(cpu, 2)
  * switched off first. Returns 1 when the PLAY was swallowed. */
 static int mci_muted_play(UINT dev, DWORD fl, DWORD_PTR cb)
 {
-    if (!getenv("PCRECOMP_MUTE")) return 0;
+    if (!getenv("PCRECOMP_MUTE") || (recomp_mci_cd && dev == recomp_mci_cd)) return 0;
     MCI_GETDEVCAPS_PARMS dc = { 0, 0, MCI_GETDEVCAPS_DEVICE_TYPE };
-    DWORD type = mciSendCommandA(dev, MCI_GETDEVCAPS, MCI_GETDEVCAPS_ITEM, (DWORD_PTR)&dc) ? 0 : dc.dwReturn;
+    DWORD type = recomp_mci_command(dev, MCI_GETDEVCAPS, MCI_GETDEVCAPS_ITEM, (DWORD_PTR)&dc) ? 0 : dc.dwReturn;
     if (type == MCI_DEVTYPE_SEQUENCER) {
         /* Played to no MIDI port: silent, but it still takes the song's
            length and notifies at its end, which a title screen may wait for. */
         MCI_SEQ_SET_PARMS sq = { 0 };
         sq.dwPort = MCI_SEQ_NONE;
-        MCIERROR e = mciSendCommandA(dev, MCI_SET, MCI_SEQ_SET_PORT, (DWORD_PTR)&sq);
+        MCIERROR e = recomp_mci_command(dev, MCI_SET, MCI_SEQ_SET_PORT, (DWORD_PTR)&sq);
         fprintf(stderr, "[mci] muted: sequencer %u to no port -> %lu\n", dev, (unsigned long)e);
         if (!e) return 0;
     }
@@ -91,7 +97,7 @@ static int mci_muted_play(UINT dev, DWORD fl, DWORD_PTR cb)
         return 1;
     }
     MCI_SET_PARMS sp = { 0 };             /* dwAudio = MCI_SET_AUDIO_ALL */
-    MCIERROR e = mciSendCommandA(dev, MCI_SET, MCI_SET_AUDIO | MCI_SET_OFF, (DWORD_PTR)&sp);
+    MCIERROR e = recomp_mci_command(dev, MCI_SET, MCI_SET_AUDIO | MCI_SET_OFF, (DWORD_PTR)&sp);
     fprintf(stderr, "[mci] muted: device %u (type %lu) audio off -> %lu\n", dev, (unsigned long)type, (unsigned long)e);
     return 0;
 }
@@ -123,7 +129,7 @@ static void mci_send(CPU *cpu) {
             rd_str(cpu, rd32(cpu, ps, (uint16_t)(po + 16)), alias, sizeof alias);
             p.lpstrAlias = alias;
         }
-        e = mciSendCommandA(0, msg, fl, (DWORD_PTR)&p);
+        e = recomp_mci_command(0, msg, fl, (DWORD_PTR)&p);
         if (!e) mem_write16(cpu, ps, (uint16_t)(po + 4), (uint16_t)p.wDeviceID);
         fprintf(stderr, "[mci] open %s -> %lu (device %u)\n",
                 p.lpstrElementName ? p.lpstrElementName : type, (unsigned long)e, p.wDeviceID);
@@ -131,30 +137,30 @@ static void mci_send(CPU *cpu) {
     }
     case MCI_PLAY: {
         MCI_PLAY_PARMS p = { cb, rd32(cpu, ps, (uint16_t)(po + 4)), rd32(cpu, ps, (uint16_t)(po + 8)) };
-        e = mci_muted_play(dev, fl, cb) ? 0 : mciSendCommandA(dev, msg, fl, (DWORD_PTR)&p);
+        e = mci_muted_play(dev, fl, cb) ? 0 : recomp_mci_command(dev, msg, fl, (DWORD_PTR)&p);
         break;
     }
     case MCI_SEEK: {
         MCI_SEEK_PARMS p = { cb, rd32(cpu, ps, (uint16_t)(po + 4)) };
-        e = mciSendCommandA(dev, msg, fl, (DWORD_PTR)&p);
+        e = recomp_mci_command(dev, msg, fl, (DWORD_PTR)&p);
         break;
     }
     case MCI_SET: {                       /* MCI_SEQ_SET_PARMS: 7 DWORDs after the callback */
         MCI_SEQ_SET_PARMS p = { cb };
         DWORD *f = &p.dwTimeFormat;
         for (int i = 0; i < 7; i++) f[i] = rd32(cpu, ps, (uint16_t)(po + 4 + 4 * i));
-        e = mciSendCommandA(dev, msg, fl, (DWORD_PTR)&p);
+        e = recomp_mci_command(dev, msg, fl, (DWORD_PTR)&p);
         break;
     }
     case MCI_STATUS: {                    /* cb, dwReturn, dwItem, dwTrack */
         MCI_STATUS_PARMS p = { cb, 0, rd32(cpu, ps, (uint16_t)(po + 8)), rd32(cpu, ps, (uint16_t)(po + 12)) };
-        e = mciSendCommandA(dev, msg, fl, (DWORD_PTR)&p);
+        e = recomp_mci_command(dev, msg, fl, (DWORD_PTR)&p);
         if (!e) wr32(cpu, ps, (uint16_t)(po + 4), (uint32_t)p.dwReturn);
         break;
     }
     case MCI_CLOSE: case MCI_STOP: case MCI_PAUSE: case MCI_RESUME: {
         MCI_GENERIC_PARMS p = { cb };
-        e = mciSendCommandA(dev, msg, fl, (DWORD_PTR)&p);
+        e = recomp_mci_command(dev, msg, fl, (DWORD_PTR)&p);
         break;
     }
     default:
@@ -280,7 +286,7 @@ void MMSYSTEM_MCISENDSTRING(CPU *cpu) {
     if (!_stricmp(verb, "play") && mci_muted_play(mciGetDeviceIDA(name), strstr(out, " notify") ? MCI_NOTIFY : 0, (DWORD_PTR)cb))
         ;   /* swallowed; the notify is already posted */
     else
-        e = mciSendStringA(out, ret_buf, sizeof ret_buf, cb);
+        e = recomp_mci_string(out, ret_buf, sizeof ret_buf, cb);
     for (UINT i = 0; rp && i < rlen; i++) {
         mem_write8(cpu, (uint16_t)(rp >> 16), (uint16_t)(rp + i), (uint8_t)ret_buf[i]);
         if (!ret_buf[i]) break;

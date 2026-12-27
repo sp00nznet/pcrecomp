@@ -26,7 +26,7 @@
 #include "native32.h"
 #include "../cdda/cdda.h"
 
-#define CD_ID 0x4344u              /* our device id: no real MCI device would be given it */
+#define CD_ID NATIVE32_CD_ID       /* our device id: no real MCI device would be given it */
 #define RATE 44100
 #define NBUF 4
 #define BUF_FRAMES 2048
@@ -36,7 +36,7 @@ static HWAVEOUT g_wo;
 static WAVEHDR g_hdr[NBUF];
 static int16_t g_pcm[NBUF][BUF_FRAMES * 2];
 static HANDLE g_ev, g_thread;
-static volatile LONG g_quit;
+static volatile LONG g_quit, g_mute;
 static DWORD g_fmt = MCI_FORMAT_MSF;
 static HWND g_notify;              /* MM_MCINOTIFY goes here when the play ends, 0: none */
 
@@ -58,6 +58,7 @@ static DWORD WINAPI pump(LPVOID unused)
             EnterCriticalSection(&g_cs);
             int was = cdda_playing();
             cdda_mix(g_pcm[i], BUF_FRAMES, RATE);
+            if (g_mute) memset(g_pcm[i], 0, sizeof g_pcm[i]);
             if (was && !cdda_playing()) notify(MCI_NOTIFY_SUCCESSFUL);
             LeaveCriticalSection(&g_cs);
             g_hdr[i].dwFlags &= ~WHDR_DONE;
@@ -332,8 +333,11 @@ static MCIERROR WINAPI cd_mciSendStringA(LPCSTR cmd, LPSTR ret, UINT nret, HWND 
     return 0;                            /* seek, info, capability: accepted */
 }
 
+void native32_cdaudio_mute(int on) { g_mute = on; }
+
 int native32_cdaudio(const char* where)
 {
+    if (getenv("PCRECOMP_MUTE")) g_mute = 1;
     /* A full path: the CUE's files are opened at play time, after the game
      * may have changed directory. */
     char full[MAX_PATH];

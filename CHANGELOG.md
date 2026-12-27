@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Win16 host: CD music from a disc image
+- `runtime/win16/cdaudio`: native32's MCI `cdaudio` (`mcicd32.c`, BIN/CUE) for a
+  Win16 game, and one mute for it and `sndPlaySound`. `RECOMP_LOG_SOUND`.
+
 ### dos32: conventional memory starts at 32 KB
 - DPMI `0100h` gave blocks from 4 KB up, where DOS itself is. The Need for
   Speed takes such a block for a broken one and stops ("INVALID DOS SEGMENT") (#353).

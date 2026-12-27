@@ -56,6 +56,8 @@ void native32_redirect(const char* name, void* fn);
  * tracks through a waveOut stream of its own, every other device is the real one. Call
  * before native32_bind. 0 (and nothing redirected) when it has no audio tracks. */
 int native32_cdaudio(const char* cue_or_dir);
+#define NATIVE32_CD_ID 0x4344u            /* its MCI device id */
+void native32_cdaudio_mute(int on);       /* the tracks go on, silently; PCRECOMP_MUTE starts it so */
 
 /* The guest's command line ("winmine.exe -x"), not the host's flags:
  * GetCommandLineA/W and the host msvcrt's __getmainargs/__wgetmainargs

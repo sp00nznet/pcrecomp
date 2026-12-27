@@ -16,6 +16,7 @@
 #include "ne_resources.h"
 #include "recomp_game.h"
 #include <stdio.h>
+#include <io.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
@@ -2288,6 +2289,13 @@ static int map_guest_path(const char *g, char *host, int hostsz) {
  * Win16 flag values match Win32's, and the engine asks for SND_ASYNC; honour
  * that, because playing synchronously here would stall the frame loop for the
  * length of every miaow. */
+int recomp_sound_muted;                     /* the player's Mute */
+void recomp_sound_mute(int on) {
+    recomp_sound_muted = on;
+    if (getenv("RECOMP_LOG_SOUND")) fprintf(stderr, "[sound] mute %s\n", on ? "on" : "off");
+    if (on) PlaySoundA(NULL, NULL, 0);
+}
+
 void MMSYSTEM_SNDPLAYSOUND(CPU *cpu) {
     uint16_t flags = a16(cpu, 0);
     uint16_t off = a16(cpu, 2), seg = a16(cpu, 4);
@@ -2295,7 +2303,14 @@ void MMSYSTEM_SNDPLAYSOUND(CPU *cpu) {
     static char *mem_snd;                   /* the SND_MEMORY copy now playing */
     /* PCRECOMP_MUTE (test runs), and a screen saver's preview box: "played". */
     extern int recomp_scr_mode;
-    if (getenv("PCRECOMP_MUTE") || recomp_scr_mode == 'p') { cpu->ax = 1; ret(cpu, 6); return; }
+    if (getenv("RECOMP_LOG_SOUND")) {
+        char n[192] = "", h[256] = "";
+        int file = (seg || off) && !(flags & 0x0004);
+        if (file) read_asciiz(cpu, seg, off, n, sizeof n);
+        fprintf(stderr, "[sound] sndPlaySound(%s, %04X)%s%s\n", file ? n : seg || off ? "memory" : "stop", flags,
+                file ? " -> " : "", !file ? "" : map_guest_path(n, h, sizeof h) && !_access(h, 4) ? h : "NOT FOUND");
+    }
+    if (getenv("PCRECOMP_MUTE") || recomp_sound_muted || recomp_scr_mode == 'p') { cpu->ax = 1; ret(cpu, 6); return; }
     if (!seg && !off) {
         PlaySoundA(NULL, NULL, 0);          /* NULL name: stop what is playing */
         ok = 1;
