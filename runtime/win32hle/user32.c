@@ -87,6 +87,7 @@
 #define WS_CHILD       0x40000000u
 #define WS_VISIBLE     0x10000000u
 #define WS_DISABLED    0x08000000u
+#define WS_EX_NOACTIVATE 0x08000000u
 #define WS_TABSTOP     0x00010000u
 #define WS_GROUP       0x00020000u
 #define DS_SETFONT     0x00000040u
@@ -358,6 +359,23 @@ static uint32_t cbt_hook(uint32_t code, uint32_t wParam, uint32_t lParam) {
     return hle_call_guest(fn, 3, a);
 }
 
+/* A window created visible may never go through ShowWindow, or will
+ * already be active when it does. Deliver the initial activation here too:
+ * The Neverhood waits for WM_ACTIVATEAPP before running its scene manager. */
+static void activate_window(win_t *x) {
+    if (!x || x->parent || !(x->style & WS_VISIBLE) || (x->style & WS_DISABLED) || (x->exstyle & WS_EX_NOACTIVATE)) return;
+    uint32_t h = x->hwnd, old = g_active;
+    if (old == h) return;
+    g_active = h;
+    hle_send(h, WM_ACTIVATEAPP, 1, 0);
+    /* The window procedure can destroy the window or activate another. */
+    if (g_active != h) return;
+    hle_send(h, WM_NCACTIVATE, 1, 0);
+    if (g_active != h) return;
+    hle_send(h, WM_ACTIVATE, 1, old);
+    if (g_active == h && !is_descendant(g_focus, h)) set_focus(h);
+}
+
 static uint32_t create_window(uint32_t exstyle, const char *cls, const char *title, uint32_t style, int px, int py, int pw, int ph,
                               uint32_t parent, uint32_t menu, uint32_t hinst, uint32_t param);
 uint32_t hle_create_window(uint32_t exstyle, const char *cls, const char *title, uint32_t style, int px, int py, int pw, int ph,
@@ -414,10 +432,7 @@ static uint32_t create_window(uint32_t exstyle, const char *cls, const char *tit
     /* The first visible top-level window is the active one and, as on
      * Windows, has the keyboard focus: a game that renders only while
      * GetFocus() is its window (Theme Park World) draws nothing otherwise. */
-    if (!x->parent && !g_active && (style & WS_VISIBLE)) {
-        g_active = h;
-        if (!g_focus) set_focus(h);
-    }
+    if (!g_active) activate_window(W(h));
     return h;
 }
 
@@ -1649,16 +1664,8 @@ static void u_ShowWindow(void) {
         hle_send(x->hwnd, WM_SHOWWINDOW, (uint32_t)show, 0);
         if ((x = W(A32(0))) && show) invalidate(x, 1);
     }
-    if (x && show && !x->parent && A32(1) != 4 && A32(1) != 8) {   /* not SHOWNOACTIVATE / SHOWNA */
-        uint32_t old = g_active;
-        g_active = x->hwnd;
-        if (old != x->hwnd) {
-            hle_send(x->hwnd, WM_ACTIVATEAPP, 1, 0);
-            hle_send(x->hwnd, WM_NCACTIVATE, 1, 0);
-            hle_send(x->hwnd, WM_ACTIVATE, 1, old);
-            if (!g_focus || !is_descendant(g_focus, x->hwnd)) set_focus(x->hwnd);
-        }
-    }
+    /* SW_SHOWNOACTIVATE, SW_SHOWMINNOACTIVE and SW_SHOWNA only show. */
+    if (show && A32(1) != 4 && A32(1) != 7 && A32(1) != 8) activate_window(x);
     RET((uint32_t)was, 2);
 }
 static void u_UpdateWindow(void) {
