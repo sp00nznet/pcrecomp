@@ -181,9 +181,11 @@ static int vk_of(SDL_Scancode s) {
     default: return 0;
     }
 }
-/* the PC/AT set-1 scan code, which lParam carries */
+/* PC/AT set-1 scan code in lParam bits 16..23. Carry bit 24 as well
+ * where the virtual key alone cannot tell us which physical key it was
+ * (main or keypad Enter, left or right Ctrl/Alt). */
 static uint32_t scan_of(SDL_Scancode s) {
-    static const uint8_t t[SDL_NUM_SCANCODES] = {
+    static const uint16_t t[SDL_NUM_SCANCODES] = {
         [SDL_SCANCODE_ESCAPE] = 0x01, [SDL_SCANCODE_1] = 2, [SDL_SCANCODE_2] = 3, [SDL_SCANCODE_3] = 4, [SDL_SCANCODE_4] = 5,
         [SDL_SCANCODE_5] = 6, [SDL_SCANCODE_6] = 7, [SDL_SCANCODE_7] = 8, [SDL_SCANCODE_8] = 9, [SDL_SCANCODE_9] = 10,
         [SDL_SCANCODE_0] = 11, [SDL_SCANCODE_MINUS] = 12, [SDL_SCANCODE_EQUALS] = 13, [SDL_SCANCODE_BACKSPACE] = 14,
@@ -200,7 +202,13 @@ static uint32_t scan_of(SDL_Scancode s) {
         [SDL_SCANCODE_F5] = 63, [SDL_SCANCODE_F6] = 64, [SDL_SCANCODE_F7] = 65, [SDL_SCANCODE_F8] = 66, [SDL_SCANCODE_F9] = 67,
         [SDL_SCANCODE_F10] = 68, [SDL_SCANCODE_F11] = 87, [SDL_SCANCODE_F12] = 88, [SDL_SCANCODE_HOME] = 71, [SDL_SCANCODE_UP] = 72,
         [SDL_SCANCODE_PAGEUP] = 73, [SDL_SCANCODE_LEFT] = 75, [SDL_SCANCODE_RIGHT] = 77, [SDL_SCANCODE_END] = 79,
-        [SDL_SCANCODE_DOWN] = 80, [SDL_SCANCODE_PAGEDOWN] = 81, [SDL_SCANCODE_INSERT] = 82, [SDL_SCANCODE_DELETE] = 83 };
+        [SDL_SCANCODE_DOWN] = 80, [SDL_SCANCODE_PAGEDOWN] = 81, [SDL_SCANCODE_INSERT] = 82, [SDL_SCANCODE_DELETE] = 83,
+        [SDL_SCANCODE_RCTRL] = 0x11D, [SDL_SCANCODE_RALT] = 0x138, [SDL_SCANCODE_PAUSE] = 0x45,
+        [SDL_SCANCODE_KP_ENTER] = 0x11C, [SDL_SCANCODE_KP_DIVIDE] = 0x35, [SDL_SCANCODE_KP_MULTIPLY] = 0x37,
+        [SDL_SCANCODE_KP_7] = 71, [SDL_SCANCODE_KP_8] = 72, [SDL_SCANCODE_KP_9] = 73, [SDL_SCANCODE_KP_MINUS] = 74,
+        [SDL_SCANCODE_KP_4] = 75, [SDL_SCANCODE_KP_5] = 76, [SDL_SCANCODE_KP_6] = 77, [SDL_SCANCODE_KP_PLUS] = 78,
+        [SDL_SCANCODE_KP_1] = 79, [SDL_SCANCODE_KP_2] = 80, [SDL_SCANCODE_KP_3] = 81, [SDL_SCANCODE_KP_0] = 82,
+        [SDL_SCANCODE_KP_PERIOD] = 83 };
     return (unsigned)s < SDL_NUM_SCANCODES ? t[s] : 0;
 }
 

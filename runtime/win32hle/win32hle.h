@@ -180,7 +180,7 @@ void     hle_set_pump_hook(void (*fn)(void)); /* called when the queue is empty 
  * mode), input as a mouse and keyboard would give it, and what is where. */
 void     hle_set_screen_size(int w, int h);
 void     hle_input_mouse(uint32_t message, int screen_x, int screen_y);   /* WM_MOUSEMOVE, WM_LBUTTONDOWN, ... */
-void     hle_input_key(int down, uint32_t vk, uint32_t scan);
+void     hle_input_key(int down, uint32_t vk, uint32_t scan);  /* set-1 code, plus 0x100 for an extended key */
 void     hle_input_cursor(int screen_x, int screen_y);                    /* GetCursorPos, without a message */
 void     hle_input_key_state(uint32_t vk, int down);                      /* GetKeyState, without a message */
 void     hle_input_position(int *screen_x, int *screen_y);                /* where the cursor is */
