@@ -106,6 +106,20 @@ int main(void) {
     ok("delete key", call("RegDeleteKeyA", 2, (uint32_t[]){ HKCU, path }) == 0);
     call("RegCloseKey", 1, &g->other);
     call("RegCloseKey", 1, &g->key);
+#ifndef _WIN32
+    /* Replacing a symlink would detach it from the user's actual file. */
+    char alias[sizeof file + 8];
+    snprintf(alias, sizeof alias, "%s.link", file);
+    if (symlink(file, alias) == 0) {
+        hle_reg_load(alias);
+        set[0] = HKCU;
+        ok("don't replace a symlink", call("RegSetValueExA", 6, set) == ERROR_REGISTRY_IO_FAILED);
+        char target[sizeof file];
+        ok("link intact", readlink(alias, target, sizeof target) == (ssize_t)strlen(file) &&
+           !memcmp(target, file, strlen(file)));
+        unlink(alias);
+    }
+#endif
     mach_leave();
     remove(file);
     return fails != 0;

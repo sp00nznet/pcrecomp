@@ -9,6 +9,10 @@
  * (hle_reg_load/hle_reg_save: one "key\name=type:value" per line).
  */
 #define _GNU_SOURCE
+#if !defined(_WIN32) && !defined(_FILE_OFFSET_BITS)
+#define _FILE_OFFSET_BITS 64  /* lstat needs the full inode number even in a 32-bit build */
+#endif
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -156,7 +160,9 @@ static int reg_save(void) {
     if (!g_reg_file) return 1;
 #ifndef _WIN32
     struct stat st;
-    if (lstat(g_reg_file, &st) == 0 && (!S_ISREG(st.st_mode) || access(g_reg_file, W_OK))) return 0;
+    if (lstat(g_reg_file, &st) == 0) {
+        if (!S_ISREG(st.st_mode) || access(g_reg_file, W_OK)) return 0;
+    } else if (errno != ENOENT) return 0;
 #endif
     size_t n = strlen(g_reg_file) + sizeof ".XXXXXX";
     char *tmp = malloc(n);
