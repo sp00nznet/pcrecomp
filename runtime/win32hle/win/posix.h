@@ -31,6 +31,9 @@ char *hle_win_getcwd(char *buf, size_t n);          /* '/' separators, as realpa
 #define HLE_HOST_ABS(p) ((p)[0] == '/' || ((p)[0] && (p)[1] == ':'))
 ssize_t readlink(const char *path, char *buf, size_t n);   /* "/proc/self/exe" only */
 
+int hle_win_replace(const char *from, const char *to);   /* rename, over a file that is there */
+#define HLE_REPLACE_FILE hle_win_replace
+
 #define UTIME_OMIT ((1l << 30) - 2l)
 int futimens(int fd, const struct timespec ts[2]);   /* access, write */
 

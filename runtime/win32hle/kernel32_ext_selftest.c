@@ -115,8 +115,73 @@ static int find_count(const char *pattern) {
 const recomp_dispatch_entry_t recomp_dispatch_table[] = { { ENTRY_VA, guest } };
 const uint32_t recomp_dispatch_count = 1;
 
+static int ini_write(uint32_t file, const char *sec, const char *key, const char *val) {
+    uint32_t a[] = { hle_guest_strdup(sec), hle_guest_strdup(key), hle_guest_strdup(val), file };
+    return hle_call_guest(V_WriteIni, 4, a) != 0;
+}
+
+static int ini_is(const char *file, const char *expected) {
+    char buf[512];
+    FILE *f = fopen(file, "rb");
+    if (!f) return 0;
+    size_t n = fread(buf, 1, sizeof buf, f);
+    int same = !ferror(f) && n == strlen(expected) && !memcmp(buf, expected, n);
+    fclose(f);
+    return same;
+}
+
+static void check_profiles(void) {
+    uint32_t get_int = hle_resolve("GetPrivateProfileIntA");
+    uint32_t width[] = { g_sec, g_key, 17, g_ini };
+    uint32_t name[] = { g_sec, hle_guest_strdup("name"), 0, g_inibuf, 64, g_ini };
+
+    ok("ini: change a setting and read it back", ini_write(g_ini, "video", "width", "800") &&
+       hle_call_guest(get_int, 4, width) == 800);
+    for (int i = 0; i < 20; ++i)
+        ok("ini: repeated write", ini_write(g_ini, "video", "width", "800"));
+    ok("ini: one key after repeated writes", ini_is(g_ini_host, "[video]\r\nwidth=800\r\n"));
+    ok("ini: add a section then a key in the first section", ini_write(g_ini, "audio", "music", "1") &&
+       ini_write(g_ini, "video", "height", "600") &&
+       ini_is(g_ini_host, "[video]\r\nwidth=800\r\nheight=600\r\n[audio]\r\nmusic=1\r\n"));
+    ok("ini: delete a key and a section", ini_write(g_ini, "video", "width", NULL) &&
+       hle_call_guest(get_int, 4, width) == 17 && ini_write(g_ini, "audio", NULL, NULL) &&
+       ini_is(g_ini_host, "[video]\r\nheight=600\r\n"));
+
+    FILE *f = fopen(g_ini_host, "wb");
+    if (!f) { ok("ini: create fixture", 0); return; }
+    fputs(" [Video] \n Width = 320\n; keep\nname=\"two words\"\n\n[video]\nwidth=640", f);
+    fclose(f);
+    ok("ini: case, spaces and quotes", hle_call_guest(get_int, 4, width) == 320 &&
+       hle_call_guest(V_GetIni, 6, name) == 9 && !strcmp(hle_ptr(g_inibuf), "two words"));
+    name[4] = 4;
+    ok("ini: truncate to the guest buffer", hle_call_guest(V_GetIni, 6, name) == 3 &&
+       !strcmp(hle_ptr(g_inibuf), "two"));
+    name[4] = 0;
+    ok("ini: zero capacity leaves the buffer alone", !hle_call_guest(V_GetIni, 6, name) &&
+       !strcmp(hle_ptr(g_inibuf), "two"));
+    ok("ini: change only the first value, retaining comments, LF and final line",
+       ini_write(g_ini, "video", "WIDTH", "400") && hle_call_guest(get_int, 4, width) == 400 &&
+       ini_is(g_ini_host, " [Video] \n Width = 400\n; keep\nname=\"two words\"\n\n[video]\nwidth=640"));
+    ok("ini: cannot create a file under an existing regular file",
+       !ini_write(hle_guest_strdup("/tmp/win32hle_k32ext.ini/child"), "a", "b", "c") &&
+       hle_call_guest(get_int, 4, width) == 400);
+
+    /* A UTF-16 file must not be replaced by a prefix ending at its first NUL. */
+    f = fopen(g_ini_host, "wb");
+    if (!f) { ok("ini: create wide fixture", 0); return; }
+    const char wide[] = "\xff\xfe[\0x\0]\0";
+    fwrite(wide, 1, sizeof wide - 1, f);
+    fclose(f);
+    char bytes[sizeof wide];
+    int refused = !ini_write(g_ini, "video", "width", "1");
+    f = fopen(g_ini_host, "rb");
+    ok("ini: unsupported encoding left untouched", refused && f &&
+       fread(bytes, 1, sizeof bytes, f) == sizeof wide - 1 && !memcmp(wide, bytes, sizeof wide - 1));
+    if (f) fclose(f);
+}
+
 int main(void) {
-    remove(g_ini_host);   /* the append-writer starts clean */
+    remove(g_ini_host);
     static const uint8_t payload[16] = { 1,2,3,4,5,6,7,8, 9,10,11,12,13,14,15,16 };
     g_path = hle_guest_strdup("/tmp/win32hle_k32ext.dat"), g_ini = hle_guest_strdup(g_ini_host);
     g_sec = hle_guest_strdup("video"), g_key = hle_guest_strdup("width"), g_val = hle_guest_strdup("1024");
@@ -145,6 +210,7 @@ int main(void) {
     ok("file write then read round-trips", mem_eq);
     ok("GlobalAlloc/Lock write-through",    g_global_ptr);
     ok(".ini write then read round-trips",  ini_ok);
+    check_profiles();
 
     /* A mod's overlay: its file read instead of the game's, the game's where
      * it has none, writes into the overlay (the game's file copied first when
@@ -174,6 +240,13 @@ int main(void) {
            strstr(p, "/mod/maps/a.map"));
         if (f) fclose(f);
         ok("overlay: the game's files untouched", access("/tmp/hleov/game/saves", F_OK) != 0);
+        f = fopen("/tmp/hleov/game/video.ini", "wb");
+        if (f) { fputs("[display]\nwidth=640\nscale=2\n", f); fclose(f); }
+        hle_path_changed();
+        ok("overlay: a profile update keeps the other keys and leaves the base alone",
+           ini_write(hle_guest_strdup("C:\\video.ini"), "display", "width", "800") &&
+           ini_is("/tmp/hleov/mod/video.ini", "[display]\nwidth=800\nscale=2\n") &&
+           ini_is("/tmp/hleov/game/video.ini", "[display]\nwidth=640\nscale=2\n"));
         /* A folder only the overlay has (saves the game wrote) is listed,
          * and one both have lists a name in each once. */
         f = fopen("/tmp/hleov/mod/saves/one.sav", "w"); fputs("sav", f); fclose(f);

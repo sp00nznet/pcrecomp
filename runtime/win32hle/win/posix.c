@@ -53,6 +53,12 @@ ssize_t readlink(const char *path, char *buf, size_t n) {
     return (ssize_t)len;               /* not terminated, as readlink's isn't */
 }
 
+int hle_win_replace(const char *from, const char *to) {
+    if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING)) return 0;
+    errno = EACCES;
+    return -1;
+}
+
 int futimens(int fd, const struct timespec ts[2]) {
     FILETIME ft[2], *use[2] = { NULL, NULL };
     for (int i = 0; i < 2; i++) {
