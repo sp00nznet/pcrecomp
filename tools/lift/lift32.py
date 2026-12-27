@@ -244,7 +244,7 @@ def op_bits(op) -> int:
 # first `[ebp-0x20]` reads 0xFFFFFFE0. ebp is a register like any other; it lives
 # in recomp_types.h with the rest of the file.
 FUNCTION_LOCALS = (
-    'int _fpu_cmp = 0;',
+    'int _fpu_cmp = 1;',   # clear C0-C3 on entry. Zero means equal (C3 set).
     'uint32_t _cf = 0;',
     'int _df = 1;',
     'uint32_t _flag_k = FK_NONE;',
@@ -2510,7 +2510,8 @@ class Lifter:
             # runtime's own (Borland's 0x1332), and the classic FPU probe
             # (`fninit; fnstcw; and 0x103F; cmp 0x3F`) concluded there was no
             # FPU: kirikiri2 refused to start ("CPU family 4 or lesser").
-            lines.append(f"_fpu_cw = 0x037F; {comment}")
+            # Reset also empties the stack and clears the status word.
+            lines.append(f"_fpu_cw = 0x037F; _fpu_cmp = 1; RECOMP_X87_RESET(); {comment}")
 
         elif m in MMX_BINOPS:
             expr = MMX_BINOPS[m].format(a=self._mm_read(ops[0]), b=self._mm_read(ops[1]))
@@ -2598,10 +2599,9 @@ class Lifter:
         return lines
 
     def _fpu_status(self):
-        # The DOS x87 stack counts pushes up, TOP counts down.
-        if self.dos:
-            return f"({FPU_STATUS} | (((0u - (uint32_t)_fp_top) & 7u) << 11))"
-        return FPU_STATUS
+        # A push increments the depth but decrements TOP modulo eight.
+        depth = "_fp_top" if self.dos else "RECOMP_X87_DEPTH()"
+        return f"({FPU_STATUS} | (((0u - (uint32_t){depth}) & 7u) << 11))"
 
     def _fpu_env(self, *, load):
         """The 28-byte environment at _e, also the header of an FSAVE image."""
@@ -2744,7 +2744,7 @@ class Lifter:
         name = func.name
 
         lines.append(f"void {name}(void) {{")
-        lines.append(f"    int _fpu_cmp = 0;")
+        lines.append(f"    int _fpu_cmp = 1;")
         lines.append(f"    uint32_t _cf = 0;  /* carry flag */")
         lines.append(f"    int _df = 1;  /* direction flag (1=forward, -1=backward) */")
         lines.append(f"    uint32_t _flag_a = 0, _flag_b = 0;  /* flag-operand snapshots */")
