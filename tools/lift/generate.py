@@ -850,9 +850,10 @@ def true_extent(md, code, code_start, start, hard_end, entries, reached=None, be
     Pass a set as `called` to collect the targets of direct calls in the body:
     a lift driver needs every one of them dispatchable, catalogued or not.
 
-    Pass a set as `far` to collect direct branch targets past `hard_end`
-    that are not entries. The lifter makes them tail dispatches, so a driver
-    has to make them dispatchable. CA-Visual Objects' class-init stubs end
+    Pass a set as `far` to collect direct branch targets at or beyond
+    `hard_end` and fallthroughs cut by that cap. The lifter makes them
+    tail dispatches, so a driver has to make them dispatchable.
+    CA-Visual Objects' class-init stubs end
     `je <shared failure tail>` megabytes away, in the middle of another body
     (Retail Plus Lite: `je 0x0077A9FB` from 0x004723C8).
 
@@ -921,6 +922,19 @@ def true_extent(md, code, code_start, start, hard_end, entries, reached=None, be
                     elif not (low <= t < hard_end) or t in entries:
                         clean = True
                     break
+            else:
+                # A branch can land just short of the cap. When the run
+                # reaches it, the emitted fallthrough also needs a dispatch
+                # entry. Restart at the next whole instruction, even if
+                # the cap falls partway through it.
+                if far is not None and hard_end < code_start + len(view):
+                    nxt = recent[-1].address + recent[-1].size if recent else va
+                    if 0 <= hard_end - nxt < 15:
+                        offset = nxt - code_start
+                        if next(md.disasm(view[offset:offset + 15], nxt, 1), None):
+                            if nxt not in entries:
+                                far.add(nxt)
+                            clean = True
         # A jump to an "entry" inside the span this body already covers is not
         # a tail call: the entry is a false start in our own code. CRT _stat
         # jumps to its own cleanup at a catalogued 0x00AD3D45; treated as a
