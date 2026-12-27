@@ -53,7 +53,7 @@ from eh32 import FRAME_WINDOW, frame as eh_frame
 from pe_analyze import analyze_pe, build_iat_map
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'disasm'))
-from disasm32 import _TABLE_JMP, table_entries, table_limit, table_va   # noqa: E402  the arms recursive descent follows
+from disasm32 import _TABLE_JMP, seh_tables, table_entries, table_limit, table_va   # noqa: E402  the arms recursive descent follows
 
 
 def write_part_table(out, entries):
@@ -120,15 +120,19 @@ def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=
     os.makedirs(out)
     starts = {a for a in byaddr if byaddr[a].get('entry_kind') != 'alias'}
     starts -= find_splits(md, code, cs, ce, starts)
+    # A frame that opens with a load from fs:[0] before push ebp may
+    # first be reached in the later rounds, outside the catalog. Record
+    # its landing pads here without making dead code a new root.
+    early_frames = set()
+    tables = seh_tables(code, cs, early_frames)
     eh_at, eh_off, inner = {}, {}, {}
-    for a in byaddr:
+    for a in [*byaddr, *sorted(early_frames - byaddr.keys())]:
         # (resume points, frame offset): the offset makes it RECOMP_EH_FRAME,
         # which a guest handler's jump into an __except block can find
-        r = eh_frame(md, read, list(md.disasm(read(a, 5 * FRAME_WINDOW) or b'', a))[:FRAME_WINDOW], inner)
+        prologue = list(md.disasm(read(a, 5 * FRAME_WINDOW) or b'', a))[:FRAME_WINDOW]
+        r = eh_frame(md, read, prologue, inner, tables)
         if r and r[0]:
-            eh_at[a] = r
-            eh_off[a] = r[1]
-            eh_at[a] = r[0]
+            eh_at[a], eh_off[a] = r
     for f, points in inner.items():     # catch blocks with a `try` of their own
         eh_at[f], eh_off[f] = points, 'funclet'
     starts -= set().union(*eh_at.values()) if eh_at else set()

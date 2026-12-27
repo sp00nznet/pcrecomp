@@ -137,10 +137,14 @@ def _int(text):
         return None
 
 
-def scope_table(read, table, levels):
+def scope_table(read, table, levels, tables=()):
     """(filter, handler) for each of a scope table's first `levels` entries."""
     out = []
     for k in range(min(levels, 256)):
+        # An independent reference marks the next table. Another -1
+        # alone can also start a sibling top-level block in this one.
+        if k and table + 12 * k in tables:
+            break
         raw = read(table + 12 * k, 12)
         if not raw or len(raw) < 12:
             break
@@ -149,6 +153,9 @@ def scope_table(read, table, levels):
         # before the next one, whose -1 then reads as a filter and its filter as
         # this function's __except block.
         if not (enclosing == 0xFFFFFFFF or enclosing < k) or not handler or flt == 0xFFFFFFFF:
+            break
+        # A table may end directly against unrelated constants.
+        if k and (not read(handler, 1) or (flt and not read(flt, 1))):
             break
         out.append((flt, handler))
     return out
@@ -165,7 +172,7 @@ def try_levels(insns):
     return top + 1
 
 
-def frame(md, read, insns, inner=None):
+def frame(md, read, insns, inner=None, tables=()):
     """None if the function installs no MSVC EH frame in its prologue; else
     (resume points, off): the addresses inside it that a handler continues
     at, and entry esp minus the ebp its handlers use (RECOMP_EH_FRAME), as a
@@ -181,7 +188,7 @@ def frame(md, read, insns, inner=None):
     if len(insns) >= 3 and [i.mnemonic for i in insns[:3]] == ['push', 'push', 'call']:
         table, tgt = _int(insns[1].op_str), _int(insns[2].op_str)
         if table is not None and tgt is not None and (read(tgt, len(SEH_PROLOG)) or b'')[5:] == SEH_PROLOG[5:]:
-            out = {h for flt, h in scope_table(read, table, max(try_levels(insns), 64)) if flt}
+            out = {h for flt, h in scope_table(read, table, max(try_levels(insns), 64), tables) if flt}
             return (out, 4) if out else None
     # VC8 and later: `push ebp; mov ebp, esp; push -1; push handler; mov eax,
     # fs:[0]; push eax`, then the locals, the /GS cookie and the saved
@@ -247,7 +254,7 @@ def frame(md, read, insns, inner=None):
             if fi is not None:
                 return continuations(md, read, fi, inner), 4
     depth, imms = 0, []      # bytes pushed since entry; immediates pushed
-    for ins in insns[:PROLOGUE_WINDOW]:
+    for j, ins in enumerate(insns[:PROLOGUE_WINDOW]):
         m, op = ins.mnemonic, ins.op_str
         if m == 'push':
             depth += 4
@@ -264,9 +271,14 @@ def frame(md, read, insns, inner=None):
                 # Every level the table holds: the prologue alone sets none
                 # (`mov [ebp-4], N` comes later), so counting them there found
                 # no __except block in Windows 2000's rpcrt4.
-                out = {h for flt, h in scope_table(read, imms[-2], max(try_levels(insns), 64)) if flt}
+                out = {h for flt, h in scope_table(read, imms[-2], max(try_levels(insns), 64), tables) if flt}
                 return (out, depth - 16) if out else None
             return None
+        elif (m == 'mov' and len(imms) >= 2 and j and ops[j - 1] == ('push', 'eax')
+              and ops[j + 1:j + 2] == [('mov', 'dword ptr fs:[0], esp')]
+              and op[:3] in ('eax', 'ecx', 'edx', 'ebx', 'esi', 'edi')
+              and op[3:].startswith(', dword ptr [ebp + ')):
+            continue        # scheduled argument load, no change to esp or ebp
         elif not (m == 'mov' and (op == 'ebp, esp' or op.endswith('dword ptr fs:[0]'))):
             return None
     return None
