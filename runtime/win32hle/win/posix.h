@@ -23,6 +23,8 @@
 #define timegm _mkgmtime
 #define localtime_r(t, tm) (localtime_s((tm), (t)) ? NULL : (tm))
 #define gmtime_r(t, tm) (gmtime_s((tm), (t)) ? NULL : (tm))
+#define fsync _commit
+int hle_win_replace_file(const char *src, const char *dst);   /* nonzero on success */
 #define _SC_NPROCESSORS_ONLN 84
 long sysconf(int name);
 char *realpath(const char *path, char *resolved);   /* '/' separators, NULL if it does not exist */
