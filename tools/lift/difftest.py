@@ -25,9 +25,13 @@ hardware EFLAGS tests the whole model, not one condition at a time.
 Whole functions of a game, the original bytes against the project's gen:
 
     python tools/lift/difftest.py --self-check
-    python tools/lift/difftest.py --pe GAME.EXE --gen GEN 0x00486794 [...]
+    python tools/lift/difftest.py --pe GAME.EXE --gen GEN [--exact-memory] 0x00486794 [...]
     python tools/lift/difftest.py --pe GAME.EXE --gen NEW --old OLD --changed
         [--cases 100] [--seed N] [-D RECOMP_LOCAL_REGS ...]
+
+Use --exact-memory to compare tracked bytes without float tolerance. The
+default allows rounding differences when both runs change all four bytes
+of a word, which can also hide different pointers or integer sentinels.
 
 Every callee and import is a stub: a call or jump out of the function stops
 both machines, and the state is compared there. The method is Exhume's
@@ -1582,7 +1586,7 @@ def near(a, b, rel):
     return a == b or (math.isnan(a) and math.isnan(b)) or (math.isfinite(a) and math.isfinite(b) and abs(a - b) <= rel * max(abs(a), abs(b)))
 
 
-def fn_diff(lifted, real):
+def fn_diff(lifted, real, *, exact_memory=False):
     """What two runs of one function disagree on. A fault on both sides, or a
     case Unicorn could not finish, is agreement."""
     if real['stop'] in ('fault', 'hang') or lifted['stop'] == 'skip':
@@ -1608,7 +1612,7 @@ def fn_diff(lifted, real):
         want = [real['mem'].get(w + i) for i in range(4)]
         if got == want:
             continue
-        if None not in got and None not in want:
+        if not exact_memory and None not in got and None not in want:
             fa, fb = (struct.unpack('<f', bytes(x))[0] for x in (got, want))
             if near(fa, fb, 1e-6):
                 continue
@@ -1617,7 +1621,8 @@ def fn_diff(lifted, real):
     return out
 
 
-def test_function(base, img, va, body, cases, workdir, defines, funcs_h, show=3):
+def test_function(base, img, va, body, cases, workdir, defines, funcs_h, show=3,
+                  *, exact_memory=False):
     """(cases that differ, cases run) for one lifted body; prints each difference."""
     name = 'sub_%08X' % va
     insns = body_insns(body)
@@ -1626,7 +1631,7 @@ def test_function(base, img, va, body, cases, workdir, defines, funcs_h, show=3)
     got = run_harness(exe, workdir, img, cases, [r['stop'] in ('fault', 'hang') for r in real])
     bad = 0
     for i, (c, r) in enumerate(zip(cases, real)):
-        fields = fn_diff(got.get(i, {'stop': 'missing'}), r)
+        fields = fn_diff(got.get(i, {'stop': 'missing'}), r, exact_memory=exact_memory)
         if not fields:
             continue
         bad += 1
@@ -1657,6 +1662,19 @@ def self_check():
     insns, leaders = linear_disassemble_function(md, bytes(img[0x1000:0x2000]), va, va, va + len(code))
     body = lift_function_linear(Lifter(precise_carry=True), 'sub_00401000', insns, leaders, va)
     assert 'sin(_a)' in body, body
+    # A fully changed word may represent a float, a pointer or an integer.
+    def store(word):
+        mem = {FN_SCRATCH + i: b for i, b in enumerate(struct.pack('<I', word))}
+        return dict(stop=FN_RET, regs=dict.fromkeys(REGS, 0), eflags=0,
+                    depth=0, st=[], mem=mem)
+
+    a, b = store(0x3F800000), store(0x3F800001)  # 1.0f and its next float
+    assert not fn_diff(a, b)
+    assert fn_diff(a, b, exact_memory=True)
+    assert not fn_diff(a, a, exact_memory=True)
+    assert fn_diff(store(FN_SCRATCH + 0x400), store(FN_SCRATCH + 0x404), exact_memory=True)
+    assert fn_diff(store(0xFFFFFFFF), store(0xFFFFFFFE), exact_memory=True)
+
     cases = fn_cases(1, 40)
     workdir = tempfile.mkdtemp(prefix='difftest-fn-')
     try:
@@ -1697,7 +1715,8 @@ def fn_main(args):
             workdir = tempfile.mkdtemp(prefix='difftest-fn-')
             try:
                 bad, n = test_function(base, img, va, bodies[va], cases, workdir,
-                                       args.define or ['RECOMP_LOCAL_REGS'], funcs_h(gen))
+                                       args.define or ['RECOMP_LOCAL_REGS'], funcs_h(gen),
+                                       exact_memory=args.exact_memory)
             finally:
                 shutil.rmtree(workdir, ignore_errors=True)
             print(f"{'ok  ' if not bad else 'DIFF'} sub_{va:08X} {label if old else ''} "
@@ -1718,6 +1737,8 @@ def main():
     fn.add_argument('--changed', action='store_true',
                     help='test every function whose body differs between --old and --gen')
     fn.add_argument('va', nargs='*', help='function VAs (hex)')
+    fn.add_argument('--exact-memory', action='store_true',
+                    help='compare memory byte for byte without float tolerance')
     fn.add_argument('--cases', type=int, default=100, help='inputs a function (default 100)')
     fn.add_argument('--seed', type=int, help='repeat a run')
     fn.add_argument('-D', dest='define', action='append',
