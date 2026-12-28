@@ -85,6 +85,7 @@
 #define WM_CAPTURECHANGED  0x0215u
 
 #define WS_CHILD       0x40000000u
+#define WS_MINIMIZE    0x20000000u
 #define WS_VISIBLE     0x10000000u
 #define WS_DISABLED    0x08000000u
 #define WS_TABSTOP     0x00010000u
@@ -847,7 +848,14 @@ static uint32_t def_proc(uint32_t h, uint32_t m, uint32_t w, uint32_t l) {
     case WM_GETFONT: return x->font;
     case WM_MOUSEACTIVATE: return 1;                     /* MA_ACTIVATE */
     case WM_SETCURSOR: return 0;
-    case WM_SYSCOMMAND: if ((w & 0xFFF0u) == 0xF060u) hle_send(h, WM_CLOSE, 0, 0); return 0;   /* SC_CLOSE */
+    case WM_SYSCOMMAND:
+        switch (w & 0xFFF0u) {
+        case 0xF020u: x->style |= WS_MINIMIZE; break;    /* SC_MINIMIZE */
+        case 0xF030u:                                    /* SC_MAXIMIZE */
+        case 0xF120u: x->style &= ~WS_MINIMIZE; break;   /* SC_RESTORE */
+        case 0xF060u: hle_send(h, WM_CLOSE, 0, 0); break;  /* SC_CLOSE */
+        }
+        return 0;
     case WM_CTLCOLORMSGBOX: case 0x0133: case 0x0134: case 0x0135: case 0x0136: case 0x0137: case WM_CTLCOLORSTATIC:
         return 0x0DB00001u;                              /* a stock white brush */
     default: return 0;
@@ -1644,6 +1652,16 @@ static void u_ShowWindow(void) {
     if (!x) RET(0, 2);
     int was = (x->style & WS_VISIBLE) != 0, show = A32(1) != 0;   /* SW_HIDE is 0 */
     if (was && !show) uncover(x);
+    /* The Neverhood tests IsIconic. Keep the state on the guest HWND:
+     * hiding a window and showing it in its current state preserve it. */
+    switch (A32(1)) {
+    case 2: case 6: case 7: case 11:       /* SHOWMINIMIZED, MINIMIZE, SHOWMINNOACTIVE, FORCEMINIMIZE */
+        x->style |= WS_MINIMIZE;
+        break;
+    case 1: case 3: case 4: case 9:        /* SHOWNORMAL, SHOWMAXIMIZED, SHOWNOACTIVATE, RESTORE */
+        x->style &= ~WS_MINIMIZE;
+        break;
+    }
     if (show) x->style |= WS_VISIBLE; else x->style &= ~WS_VISIBLE;
     if (show != was) {
         hle_send(x->hwnd, WM_SHOWWINDOW, (uint32_t)show, 0);
@@ -1667,7 +1685,15 @@ static void u_UpdateWindow(void) {
     if ((x = W(A32(0))) && x->kind != K_GUEST) x->inval = 0;
     RET(x != NULL, 1);
 }
-static void u_CloseWindow(void) { RET(W(A32(0)) != NULL, 1); }   /* minimize: nothing to minimize to */
+static void u_CloseWindow(void) {
+    win_t *x = W(A32(0));
+    if (x) x->style |= WS_MINIMIZE;
+    RET(x != NULL, 1);
+}
+static void u_IsIconic(void) {
+    win_t *x = W(A32(0));
+    RET(x && (x->style & WS_MINIMIZE), 1);
+}
 
 static void u_GetParent(void) { win_t *x = W(A32(0)); RET(x ? (x->parent ? x->parent : x->owner) : 0u, 1); }
 static void u_GetWindow(void) {                          /* (h, cmd) */
@@ -2588,7 +2614,7 @@ const win32hle_shim win32hle_user32[] = {
     { "DefFrameProcA", u_DefFrameProcA }, { "DefMDIChildProcA", u_DefMDIChildProcA },
     { "TranslateMDISysAccel", u_TranslateMDISysAccel },
     { "CallWindowProcA", u_CallWindowProcA }, { "ShowWindow", u_ShowWindow },
-    { "CloseWindow", u_CloseWindow }, { "DestroyWindow", u_DestroyWindow },
+    { "CloseWindow", u_CloseWindow }, { "IsIconic", u_IsIconic }, { "DestroyWindow", u_DestroyWindow },
     { "SetWindowTextA", u_SetWindowTextA }, { "GetWindowTextA", u_GetWindowTextA },
     { "GetWindowTextLengthA", u_GetWindowTextLengthA },
     { "PostMessageA", u_PostMessageA }, { "PostQuitMessage", u_PostQuitMessage },
