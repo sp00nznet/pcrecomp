@@ -8,9 +8,8 @@
  * (lowest address). Each shim reads args with a16/a32 and cleans up like the
  * real __far __pascal routine's RETF would: ret(cpu, purge_bytes).
  *
- * Memory model: a Win16 HANDLE == our flat selector. GlobalAlloc backs at least
- * a full 64K segment per selector, so GlobalLock is just sel:0000 and
- * GlobalReAlloc never has to move a block (a selector addresses <=64K anyway).
+ * A Win16 global handle is a selector. GlobalLock returns sel:0000.
+ * The selector can keep its identity when its backing storage moves.
  */
 #include "runtime_api.h"
 #include "ne_resources.h"
@@ -161,7 +160,22 @@ void KERNEL_GLOBALREALLOC(CPU *cpu) {
         if (nsel && hMem) {
             /* Flat: a 16-bit offset wrapped a block over 64 KB onto itself. */
             memmove(cpu->mem + cpu->sel_base[nsel], cpu->mem + cpu->sel_base[hMem], old);
-            gfree(cpu, hMem);
+            /* The Microsoft Win16 far heap keeps using its selector after a
+               successful grow and treats a different handle as a fatal error.
+               Exchange the backing blocks, then free the old storage under
+               the temporary selector. A tiled block needs its own consecutive
+               selector range, so leave that case on the moving path. */
+            if (old && g_sel_size[nsel] <= 0x10000u) {
+                uint32_t base = g_sel_base[hMem];
+                g_sel_base[hMem] = cpu->sel_base[hMem] = g_sel_base[nsel];
+                g_sel_size[hMem] = g_sel_size[nsel];
+                g_sel_base[nsel] = cpu->sel_base[nsel] = base;
+                g_sel_size[nsel] = old;
+                gfree(cpu, nsel);
+                nsel = hMem;
+            } else {
+                gfree(cpu, hMem);
+            }
         }
         cpu->ax = nsel;
     }
