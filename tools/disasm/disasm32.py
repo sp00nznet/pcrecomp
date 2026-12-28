@@ -410,7 +410,7 @@ class Disassembler:
             return va
         return nxt
 
-    def probes_as_function_body(self, va: int, window: int = 4096) -> bool:
+    def probes_as_function_body(self, va: int, window: int = 4096, iat_map: dict = None) -> bool:
         """Read-only: does the instruction stream at `va` look like code?
 
         Corroboration for a candidate that came out of a raw byte scan rather
@@ -465,17 +465,24 @@ class Disassembler:
             n += 1
         pushes = len(data) >= 2 and 0x50 <= data[0] <= 0x57 and 0x50 <= data[1] <= 0x57
         if n >= 4 and n < len(data) and data[n] == 0 and not pushes:
-            # Small Soldiers has two initializers whose push of a data
-            # address, with or without a saved register, looks like a name.
-            # Require a direct call into code after the push, then let the
-            # usual body probe check the rest of the function.
+            # Small Soldiers' initializers and an atexit callback in
+            # Escape from HorrorLand push a data address that looks like
+            # a name, sometimes after saving one register. Require a call
+            # into code or through a known import, then probe as usual.
             p = 1 if 0x50 <= data[0] <= 0x57 else 0
-            if n != p + 4 or data[p] != 0x68 or len(data) < p + 10 or data[p + 5] != 0xE8:
+            if n != p + 4 or data[p] != 0x68 or len(data) < p + 10:
                 return False
-            arg = struct.unpack_from('<I', data, p + 1)[0]
-            rel = struct.unpack_from('<i', data, p + 6)[0]
-            target = (va + p + 10 + rel) & 0xFFFFFFFF
-            if not self.is_data_address(arg) or not self.is_code_address(target):
+            if not self.is_data_address(struct.unpack_from('<I', data, p + 1)[0]):
+                return False
+            if data[p + 5] == 0xE8:
+                rel = struct.unpack_from('<i', data, p + 6)[0]
+                if not self.is_code_address((va + p + 10 + rel) & 0xFFFFFFFF):
+                    return False
+            elif data[p + 5:p + 7] == b'\xff\x15' and len(data) >= p + 11:
+                slot = struct.unpack_from('<I', data, p + 7)[0]
+                if not iat_map or slot not in iat_map:
+                    return False
+            else:
                 return False
         n = 0      # and UTF-16 (L"gdi32.dll" right after it)
         while 2 * n + 1 < len(data) and 0x20 <= data[2 * n] < 0x7F and data[2 * n + 1] == 0:
@@ -904,7 +911,7 @@ class Disassembler:
 
     def find_data_code_pointers(self, code_start: int, code_end: int,
                                 covered: set, queued: set,
-                                interior: bytearray = None) -> set:
+                                interior: bytearray = None, iat_map: dict = None) -> set:
         """Function pointers that exist only in data.
 
         A vtable slot, a callback table or a message-handler array can hold the
@@ -1053,7 +1060,7 @@ class Disassembler:
                     mid += 1
                     continue
                 probed += 1
-                if not self.probes_as_function_body(va):
+                if not self.probes_as_function_body(va, iat_map=iat_map):
                     rejected += 1
                     continue
                 found.add(va)
@@ -1312,7 +1319,7 @@ class Disassembler:
                               # Park's startup does `mov edx, offset "con"` for
                               # a device name in its code object, and decoding
                               # that as a body straddled the real entry.
-                              if not self.probes_as_function_body(tgt):
+                              if not self.probes_as_function_body(tgt, iat_map=iat_map):
                                   continue
                               if tgt in covered:
                                   # Inside another body: a function after a
@@ -1351,7 +1358,7 @@ class Disassembler:
               break
           data_scanned = True
           ptrs = self.find_data_code_pointers(code_start, code_end, covered, queued,
-                                              interior)
+                                              interior, iat_map=iat_map)
           if not ptrs:
               break
           print(f"[*] Data scan: {len(ptrs)} functions reachable only via data pointers...")
@@ -2061,9 +2068,9 @@ def demo():
     assert not d.probes_as_function_body(BASE + 0x9000), \
         "an address outside every code section is not code"
 
-    # An initializer table names two callbacks. Both push 0x403030 ("h00@\0"
-    # with the opcode), then call the routine at the start of .text.
-    stubs = bytearray(b'\xcc' * 0x80)
+    # The callbacks push 0x403030 ("h00@\0" with the opcode), then call
+    # the routine at the start of .text or an imported function.
+    stubs = bytearray(b'\xcc' * 0xa0)
     stubs[0] = 0xc3
     for off, prefix in ((0x10, b''), (0x20, b'\x53')):
         call = b'\xe8' + struct.pack('<i', -(off + len(prefix) + 10))
@@ -2073,12 +2080,23 @@ def demo():
     stubs[0x40:0x4b] = b'h00@\0\xe8\0\x10\0\0\xc3'         # call outside code
     stubs[0x50:0x5b] = b'help\0\xe8\0\0\0\0\xc3'           # no such data address
     stubs[0x60:0x6d] = b'h00@\0\xe8\0\0\0\0\x0f\x0b\xc3'   # ud2 before ret
-    table = struct.pack('<6I', *(a_body + k for k in range(0x10, 0x70, 0x10)))
+    iat = {BASE + 0x3028: ('test.dll', 'Init'), BASE + 0x3038: ('test.dll', 'Cleanup')}
+    for off, slot in ((0x70, BASE + 0x3038), (0x80, BASE + 0x3034)):  # import vs gap in IAT
+        stubs[off:off + 12] = b'h00@\0\xff\x15' + struct.pack('<I', slot) + b'\xc3'
+    table = struct.pack('<8I', *(a_body + k for k in range(0x10, 0x90, 0x10)))
+    # A second copy is referenced only by code: push callback; call the
+    # registration stub at offset zero; pop ecx; ret.
+    stubs[0x90:0x9c] = stubs[0x70:0x7c]
+    stubs[1:13] = b'\x68' + struct.pack('<I', a_body + 0x90) + b'\xe8\xf5\xff\xff\xff\x59\xc3'
     init = Disassembler(bytes(0x400) + stubs + table.ljust(0x40, b'\0'), BASE,
-                        [_Sec('.text', 0x1000, 0x400, 0x80, True),
-                         _Sec('.data', 0x3000, 0x480, 0x40, False)])
-    found = init.find_data_code_pointers(a_body, a_body + 0x80, set(), set())
+                        [_Sec('.text', 0x1000, 0x400, len(stubs), True),
+                         _Sec('.data', 0x3000, 0x400 + len(stubs), 0x40, False)])
+    found = init.find_data_code_pointers(a_body, a_body + len(stubs), set(), set())
     assert found == {a_body + 0x10, a_body + 0x20}, found
+    assert not init.probes_as_function_body(a_body + 0x70, window=10, iat_map=iat)
+    funcs = init.find_functions(a_body, a_body + len(stubs), iat, seeds={a_body + 1})
+    assert a_body + 0x70 in funcs and a_body + 0x80 not in funcs, sorted(funcs)
+    assert a_body + 0x90 in funcs, "callback passed as an immediate"
 
     # Nops decode cleanly forever. Running to the end of .text without ever
     # reaching a terminator is still a reject: real code does not end by
