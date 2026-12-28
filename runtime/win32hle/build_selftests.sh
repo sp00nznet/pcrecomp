@@ -72,8 +72,13 @@ if ls "$OBJ"/*.fail > /dev/null 2>&1; then cat "$OBJ"/*.fail; exit 1; fi
 fail=0
 for t in *_selftest.c; do
   exe=$TMP/${t%.c}
+  # Exercise mmio under memory pressure without limiting the host process.
+  set --
+  if [ "$t" = mmio_stream_selftest.c ] && [ "$(uname -s)" = Linux ]; then
+    set -- -DMMIO_WRAP_ALLOC -Wl,--wrap=hle_alloc
+  fi
   # shellcheck disable=SC2086  # CFLAGS and LIBS are lists
-  if $CC $CFLAGS "$OBJ"/*.o "$t" $LIBS -lpthread -lm -o "$exe"; then
+  if $CC $CFLAGS "$OBJ"/*.o "$@" "$t" $LIBS -lpthread -lm -o "$exe"; then
     if SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$exe" > "$exe.out" 2>&1; then echo "ok    $t"; else echo "FAIL  $t"; tail -5 "$exe.out"; fail=1; fi
   else
     echo "BUILD FAIL  $t"; fail=1

@@ -340,19 +340,57 @@ static void m_mciSendStringA(void)     { RET(MMSYSERR_ERROR, 4); }
 static void m_mciSendCommandA(void)    { RET(MMSYSERR_ERROR, 4); }   /* (device, message, flags, params) */
 static void m_mciGetErrorStringA(void) { RET(0, 3); }          /* FALSE: no string */
 
-/* --- mmio: RIFF files (WAVs) for reading ---
- * A file is read whole into memory at mmioOpenA, or a caller's buffer is
- * used as it stands (FOURCC_MEM). The direct-buffer calls (mmioGetInfo,
- * mmioAdvance, mmioSetInfo) then hand out that one buffer, which is the
- * whole file, so an advance never has to refill it. Writing is not done:
- * opening for write fails, as with a read-only disk. */
+/* --- mmio: read-only archives and RIFF files ---
+ * The Neverhood keeps several large archives open. Leave them on disk for
+ * seek/read and chunk navigation. Keep the existing contiguous guest buffer
+ * for small files and callers that ask for direct access. FOURCC_MEM stays
+ * owned by the caller. */
 #define MMIOERR_CANNOTOPEN    257u
 #define MMIOERR_CHUNKNOTFOUND 265u
 #define FOURCC_MEM  0x204D454Du
 #define FOURCC_RIFF 0x46464952u
 #define FOURCC_LIST 0x5453494Cu
-typedef struct { uint8_t *data; uint32_t len, pos; int owns; } hmmio;
+#define MMIO_STREAM_MIN (1024u * 1024u)
+typedef struct {
+    uint8_t *data;
+    uint32_t len, pos;
+    int owns;
+    FILE *file;
+    uint32_t disk_pos;                                  /* next byte in file, independent of guest seeks */
+} hmmio;
 static hmmio *MMIO(uint32_t h) { return (hmmio *)hle_handle_obj(h, HLE_H_MMIO); }
+static void mmio_release(void *obj) {
+    hmmio *m = (hmmio *)obj;
+    if (m->file) fclose(m->file);
+    if (m->owns) hle_free(m->data);
+    free(m);
+}
+/* Read at a logical offset. Sequential reads need no host seek. */
+static uint32_t mmio_read_at(hmmio *m, uint32_t at, void *out, uint32_t n) {
+    if (at >= m->len || !n) return 0;
+    if (n > m->len - at) n = m->len - at;
+    if (m->data) { memcpy(out, m->data + at, n); return n; }
+    if (at != m->disk_pos && fseek(m->file, (long)at, SEEK_SET)) return UINT32_MAX;
+    uint32_t got = (uint32_t)fread(out, 1, n, m->file);
+    if (ferror(m->file)) {
+        clearerr(m->file);
+        m->disk_pos = UINT32_MAX;
+        return UINT32_MAX;
+    }
+    m->disk_pos = at + got;
+    return got;
+}
+static int mmio_buffer(hmmio *m) {
+    if (m->data) return 1;
+    uint8_t *p = (uint8_t *)hle_alloc(m->len + 1);
+    if (!p) return 0;
+    if (mmio_read_at(m, 0, p, m->len) != m->len) { hle_free(p); return 0; }
+    fclose(m->file);
+    m->file = NULL;
+    m->data = p;
+    m->owns = 1;
+    return 1;
+}
 static void mmio_info(const hmmio *m, uint32_t info, uint32_t h) {   /* MMIOINFO over the whole file */
     MEM32(info + 20) = m->len, MEM32(info + 24) = hle_va(m->data);
     MEM32(info + 28) = hle_va(m->data) + m->pos, MEM32(info + 32) = hle_va(m->data) + m->len;
@@ -360,42 +398,41 @@ static void mmio_info(const hmmio *m, uint32_t info, uint32_t h) {   /* MMIOINFO
 }
 static void m_mmioOpenA(void) {                          /* (name, MMIOINFO*, flags) */
     const char *name = ASTR(0);
-    uint32_t info = A32(1), flags = A32(2);
+    uint32_t info = A32(1), flags = A32(2), h = 0;
     hmmio *m = (hmmio *)calloc(1, sizeof *m);
+    if (!m) goto fail;
     if (info && MEM32(info + 4) == FOURCC_MEM && MEM32(info + 24)) {
         m->data = (uint8_t *)hle_ptr(MEM32(info + 24)), m->len = MEM32(info + 20);
     } else {
         char host[1024];
-        FILE *f = !(flags & 0x1003u) && name && hle_host_path(name, host, sizeof host) ? fopen(host, "rb") : NULL;   /* not WRITE, READWRITE, CREATE */
-        long n = -1;
-        if (f && fseek(f, 0, SEEK_END) == 0 && (n = ftell(f)) >= 0) rewind(f);
-        m->data = f && n >= 0 ? (uint8_t *)hle_alloc((uint32_t)n + 1) : NULL, m->len = (uint32_t)n, m->owns = 1;
-        if (!m->data || fread(m->data, 1, (size_t)n, f) != (size_t)n) {
-            if (f) fclose(f);
-            hle_free(m->data), free(m);
-            if (info) MEM32(info + 12) = MMIOERR_CANNOTOPEN;
-            RET(0, 3);
-        }
-        fclose(f);
+        if ((flags & 0x1003u) || !name || !hle_host_path(name, host, sizeof host)) goto fail;
+        m->file = fopen(host, "rb");
+        if (!m->file || fseek(m->file, 0, SEEK_END)) goto fail;
+        long n = ftell(m->file);
+        if (n < 0 || (uint64_t)n >= UINT32_MAX) goto fail;
+        m->disk_pos = m->len = (uint32_t)n;
+        if (m->len < MMIO_STREAM_MIN && !mmio_buffer(m)) goto fail;
     }
-    uint32_t h = hle_handle_alloc(HLE_H_MMIO, m);
+    hle_handle_set_closer(HLE_H_MMIO, mmio_release);
+    h = hle_handle_alloc(HLE_H_MMIO, m);
+    if (!h) goto fail;
     if (info) MEM32(info + 12) = 0;
     RET(h, 3);
+fail:
+    if (m) mmio_release(m);
+    if (info) MEM32(info + 12) = MMIOERR_CANNOTOPEN;
+    RET(0, 3);
 }
 static void m_mmioClose(void) {
-    hmmio *m = MMIO(A32(0));
-    if (!m) RET(MMSYSERR_ERROR, 2);
-    if (m->owns) hle_free(m->data);
-    free(m);
+    if (!MMIO(A32(0))) RET(MMSYSERR_ERROR, 2);
     hle_handle_close(A32(0));
     RET(0, 2);
 }
 static void m_mmioRead(void) {                           /* (h, buf, n) */
     hmmio *m = MMIO(A32(0));
-    if (!m) RET(0xFFFFFFFFu, 3);
-    uint32_t n = A32(2) < m->len - m->pos ? A32(2) : m->len - m->pos;
-    memcpy(APTR(1), m->data + m->pos, n);
-    m->pos += n;
+    if (!m || (int32_t)A32(2) < 0 || (!A32(1) && A32(2))) RET(UINT32_MAX, 3);
+    uint32_t n = mmio_read_at(m, m->pos, APTR(1), A32(2));
+    if (n != UINT32_MAX) m->pos += n;
     RET(n, 3);
 }
 static void m_mmioWrite(void) { RET(0xFFFFFFFFu, 3); }
@@ -413,12 +450,13 @@ static void m_mmioDescend(void) {                        /* (h, MMCKINFO*, paren
     if (!m) RET(MMSYSERR_ERROR, 4);
     if (end > m->len) end = m->len;
     for (;;) {
-        if (m->pos + 8 > end) RET(MMIOERR_CHUNKNOTFOUND, 4);
-        uint32_t id, size, type = 0;
-        memcpy(&id, m->data + m->pos, 4), memcpy(&size, m->data + m->pos + 4, 4);
-        uint32_t data = m->pos + 8;
+        uint32_t head[2], type = 0;
+        if (m->pos > end || end - m->pos < 8 || mmio_read_at(m, m->pos, head, 8) != 8)
+            RET(MMIOERR_CHUNKNOTFOUND, 4);
+        uint32_t id = head[0], size = head[1], data = m->pos + 8;
         int list = id == FOURCC_RIFF || id == FOURCC_LIST;
-        if (list && data + 4 <= end) memcpy(&type, m->data + data, 4);
+        if (list && (end - data < 4 || mmio_read_at(m, data, &type, 4) != 4))
+            RET(MMIOERR_CHUNKNOTFOUND, 4);
         int found = flags & 0x10 ? id == MEM32(ck)                                     /* FINDCHUNK */
                   : flags & 0x20 ? id == FOURCC_RIFF && type == MEM32(ck + 8)          /* FINDRIFF */
                   : flags & 0x40 ? id == FOURCC_LIST && type == MEM32(ck + 8) : 1;     /* FINDLIST */
@@ -427,6 +465,7 @@ static void m_mmioDescend(void) {                        /* (h, MMCKINFO*, paren
             m->pos = data + (list ? 4 : 0);
             RET(0, 4);
         }
+        if (size > end - data || (size == end - data && (size & 1))) RET(MMIOERR_CHUNKNOTFOUND, 4);
         m->pos = data + size + (size & 1);
     }
 }
@@ -440,25 +479,25 @@ static void m_mmioAscend(void) {                         /* (h, MMCKINFO*, flags
 }
 static void m_mmioGetInfo(void) {                        /* (h, MMIOINFO*, flags) */
     hmmio *m = MMIO(A32(0));
-    if (!m) RET(MMSYSERR_ERROR, 3);
+    if (!m || !A32(1) || !mmio_buffer(m)) RET(MMSYSERR_ERROR, 3);
     memset(APTR(1), 0, 72);
     mmio_info(m, A32(1), A32(0));
     RET(0, 3);
 }
 static void m_mmioSetInfo(void) {                        /* (h, MMIOINFO*, flags): where pchNext got to */
     hmmio *m = MMIO(A32(0));
-    if (!m) RET(MMSYSERR_ERROR, 3);
+    if (!m || !A32(1) || !mmio_buffer(m)) RET(MMSYSERR_ERROR, 3);
     uint32_t next = MEM32(A32(1) + 28) - hle_va(m->data);
     m->pos = next < m->len ? next : m->len;
     RET(0, 3);
 }
 static void m_mmioAdvance(void) {                        /* (h, MMIOINFO*, flags) */
     hmmio *m = MMIO(A32(0));
-    if (!m) RET(MMSYSERR_ERROR, 3);
+    if (!m || (A32(1) && !mmio_buffer(m))) RET(MMSYSERR_ERROR, 3);
     if (A32(1)) { uint32_t next = MEM32(A32(1) + 28) - hle_va(m->data); m->pos = next < m->len ? next : m->len; mmio_info(m, A32(1), A32(0)); }
     RET(0, 3);
 }
-static void m_mmioSetBuffer(void) { RET(0, 4); }        /* the buffer is the whole file already */
+static void m_mmioSetBuffer(void) { RET(0, 4); }        /* direct access uses one contiguous buffer */
 
 /* mmioStringToFOURCCA(str, flags): the first four characters, padded with
  * spaces; MMIO_TOUPPER (0x10) upper-cases them. */
