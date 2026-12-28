@@ -195,7 +195,7 @@ static int name_matches(uint32_t root, uint32_t entry_name, uint32_t want) {
     }
     return 1;
 }
-/* Find `want` in the directory at dir; 0 for any (the first). Returns the
+/* Find `want` in the directory at dir, or the first if any is set. Returns the
  * entry's offset word. */
 static uint32_t dir_lookup(uint32_t root, uint32_t dir, uint32_t want, int any) {
     uint32_t n = (uint32_t)MEM16(dir + 12) + MEM16(dir + 14);
@@ -218,35 +218,45 @@ static void ensure_rsrc(int m) {
     uint32_t dd = nt + 24 + 0x70;                        /* optional header + DataDirectory[2] (resource) */
     g_mod[m].rsrc = MEM32(dd), g_mod[m].rsrc_size = MEM32(dd + 4);
 }
-static uint32_t find_resource(int m, uint32_t name, uint32_t type) {
+/* Host preference for the language level only. A LANGID's low ten bits
+ * identify the language, the remaining six its regional variant. */
+static uint16_t g_resource_language;
+void hle_set_resource_language(uint16_t langid) { g_resource_language = langid; }
+
+static uint32_t language_entry(uint32_t root, uint32_t dir) {
+    uint32_t want = g_resource_language;
+    if (!want) return dir_lookup(root, dir, 0, 1);
+    uint32_t primary = want & 0x3ff, best = 0xffffffffu;
+    int rank = 0;
+    uint32_t named = MEM16(dir + 12), n = MEM16(dir + 14);
+    for (uint32_t k = 0; k < n; k++) {
+        uint32_t e = dir + 16 + 8 * (named + k), id = MEM32(e), off = MEM32(e + 4);
+        if (id > 0xffff || (off & 0x80000000u)) continue;
+        if (id == want) return off;
+        int r = id == primary ? 4 : id == 0 ? 3 : (id & 0x3ff) == primary ? 2 : 1;
+        if (r > rank) best = off, rank = r;      /* first entry wins ties */
+    }
+    return best;
+}
+static uint32_t find_resource(int m, uint32_t name, uint32_t type, int any_name) {
     ensure_rsrc(m);
     if (m < 0 || !g_mod[m].rsrc) return 0;
     uint32_t root = g_mod[m].base + g_mod[m].rsrc;
     uint32_t t = dir_lookup(root, root, type, 0);
     if (t == 0xFFFFFFFFu || !(t & 0x80000000u)) return 0;
-    uint32_t nm = dir_lookup(root, root + (t & 0x7FFFFFFFu), name, 0);
+    uint32_t nm = dir_lookup(root, root + (t & 0x7FFFFFFFu), name, any_name);
     if (nm == 0xFFFFFFFFu || !(nm & 0x80000000u)) return 0;
-    uint32_t lang = dir_lookup(root, root + (nm & 0x7FFFFFFFu), 0, 1);
+    uint32_t lang = language_entry(root, root + (nm & 0x7FFFFFFFu));
     if (lang == 0xFFFFFFFFu || (lang & 0x80000000u)) return 0;
     return root + lang;
 }
 
 /* The first resource of a type, whatever its name (an EXE's own icon). */
 uint32_t hle_first_resource(uint32_t hmod, uint32_t type) {
-    int m = find_mod(hmod);
-    ensure_rsrc(m);
-    if (m < 0 || !g_mod[m].rsrc) return 0;
-    uint32_t root = g_mod[m].base + g_mod[m].rsrc;
-    uint32_t t = dir_lookup(root, root, type, 0);
-    if (t == 0xFFFFFFFFu || !(t & 0x80000000u)) return 0;
-    uint32_t nm = dir_lookup(root, root + (t & 0x7FFFFFFFu), 0, 1);
-    if (nm == 0xFFFFFFFFu || !(nm & 0x80000000u)) return 0;
-    uint32_t lang = dir_lookup(root, root + (nm & 0x7FFFFFFFu), 0, 1);
-    if (lang == 0xFFFFFFFFu || (lang & 0x80000000u)) return 0;
-    return root + lang;
+    return find_resource(find_mod(hmod), 0, type, 1);
 }
 uint32_t hle_find_resource(uint32_t hmod, uint32_t name, uint32_t type) {
-    return find_resource(find_mod(hmod), name, type);
+    return find_resource(find_mod(hmod), name, type, 0);
 }
 uint32_t hle_resource_data(uint32_t hmod, uint32_t hrsrc, uint32_t *size) {
     int m = find_mod(hmod);
