@@ -129,3 +129,8 @@ same way; `HLE_MEM_BASE=0x100000000000ull` with either puts the guest's memory
 at that fixed address. Prereqs on Debian/Ubuntu: `dpkg --add-architecture i386; apt
 install gcc-multilib libsdl2-dev:i386 libsdl2-ttf-dev:i386` (`libsdl2-dev
 libsdl2-ttf-dev` for `HLE_BASED=1`); on a Mac, `brew install sdl2 sdl2_ttf`.
+
+For a 32-bit Linux host, build every translation unit with
+`-D_FILE_OFFSET_BITS=64`, as the selftests do. On filesystems with large
+inode numbers, including Windows drives under WSL, even a small file can
+otherwise make `stat` fail with `EOVERFLOW`. Guest addresses remain 32-bit.
