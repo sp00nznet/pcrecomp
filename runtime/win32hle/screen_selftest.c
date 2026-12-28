@@ -2,7 +2,8 @@
  * screen_selftest.c - SetCursorPos moves the host's pointer to where the
  * mouse maps back from, on the picture shown: with no DirectDraw mode (a
  * Direct3D game's window), with one, and across a mode change, when the game
- * centres its cursor before the new mode's first frame.
+ * centres its cursor before the new mode's first frame. On Windows the
+ * presenter must also be able to open its menu with a system font.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -63,6 +64,13 @@ int main(int argc, char **argv) {
 
     mode(800, 600), set_cursor(400, 300), primary(), hle_screen_flip();
     ok("800x600, the cursor set before its first frame", cursor_at(400, 300));
+
+#ifdef _WIN32
+    /* The menu only opens if SDL_ttf can load the MS Sans Serif substitute. */
+    static const hle_menu_item_t menu[] = { { .label = "Test", .id = 1 } };
+    hle_screen_menu(menu, 1, NULL);
+    ok("popup menu with a Windows font", hle_screen_menu_open());
+#endif
 
     if (fails == 0) printf("screen_selftest: all checks passed\n");
     return fails != 0;

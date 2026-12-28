@@ -28,6 +28,7 @@ long sysconf(int name);
 char *realpath(const char *path, char *resolved);   /* '/' separators, NULL if it does not exist */
 char *hle_win_getcwd(char *buf, size_t n);          /* '/' separators, as realpath gives */
 #define getcwd hle_win_getcwd
+int hle_win_font_file(char *path, size_t n, const wchar_t *const *names);  /* first readable file in Fonts, UTF-8 */
 #define HLE_HOST_ABS(p) ((p)[0] == '/' || ((p)[0] && (p)[1] == ':'))
 ssize_t readlink(const char *path, char *buf, size_t n);   /* "/proc/self/exe" only */
 

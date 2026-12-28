@@ -9,8 +9,12 @@
  *   - CreateFontA's width stretches its text as CreateFontIndirectA's lfWidth
  *     does (where a TrueType font is installed to measure).
  */
+#define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <string.h>
 #include "win32hle.h"
 #include "host.h"
@@ -67,11 +71,22 @@ int main(void) {
     /* RIFF: "RIFF" n "WAVE" "fmt " 4 [1 2 3 4] "data" 2 [9 9] */
     static const uint8_t riff[] = { 'R','I','F','F', 26,0,0,0, 'W','A','V','E', 'f','m','t',' ', 4,0,0,0, 1,2,3,4,
                                     'd','a','t','a', 2,0,0,0, 9,9 };
-    FILE *f = fopen("/tmp/hle_selftest.wav", "wb");
-    fwrite(riff, 1, sizeof riff, f);
-    fclose(f);
-    hle_set_drive('Z', "/");
-    uint32_t h = call("mmioOpenA", 3, (uint32_t[]){ hle_scratch_copy("Z:\\tmp\\hle_selftest.wav", 25), 0, 0 });
+    /* Use a private drive on both hosts. Windows need not have a /tmp. */
+#ifdef _WIN32
+    char dir[] = "hle-gdi-XXXXXX";
+    if (_mktemp_s(dir, sizeof dir) || mkdir(dir, 0700)) { perror("test directory"); return 2; }
+#else
+    char dir[] = "/tmp/hle-gdi-XXXXXX";
+    if (!mkdtemp(dir)) { perror("test directory"); return 2; }
+#endif
+    char path[128];
+    snprintf(path, sizeof path, "%s/test.wav", dir);
+    FILE *f = fopen(path, "wb");
+    if (!f) { perror("test.wav"); rmdir(dir); return 2; }
+    ok("write RIFF fixture", fwrite(riff, 1, sizeof riff, f) == sizeof riff);
+    ok("close RIFF fixture", fclose(f) == 0);
+    hle_set_drive('X', dir);
+    uint32_t h = call("mmioOpenA", 3, (uint32_t[]){ hle_scratch_copy("X:\\test.wav", sizeof "X:\\test.wav"), 0, 0 });
     ok("mmioOpenA", h != 0);
     uint32_t *form = (uint32_t *)hle_alloc(20), *ck = (uint32_t *)hle_alloc(20);
     form[2] = 0x45564157u;                               /* 'WAVE' */
@@ -81,6 +96,9 @@ int main(void) {
     uint8_t *got = (uint8_t *)hle_alloc(4);
     ok("read data", call("mmioRead", 3, (uint32_t[]){ h, A(got), 4 }) == 2 && got[0] == 9 && got[1] == 9);
     call("mmioClose", 2, (uint32_t[]){ h, 0 });
+    hle_set_drive('X', NULL);
+    ok("remove RIFF fixture", remove(path) == 0);
+    ok("remove test directory", rmdir(dir) == 0);
 
     /* a font's width: CreateFontA's as LOGFONT's lfWidth */
     {
