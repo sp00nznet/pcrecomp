@@ -50,6 +50,83 @@ static uint32_t uniqueness(uint32_t s) {
 }
 static uint32_t refs(uint32_t obj) { return MEM32(obj + 4); }
 
+/* A guest can create a second primary for GDI and keep flipping the
+ * original chain. The presenter must see the pixels inside the flip hook. */
+static int presents;
+static uint8_t shown;
+static unsigned shown_seq;
+static void on_primary(void) {
+    const uint8_t *px;
+    const uint32_t *pal;
+    int w, h, pitch, bpp;
+    if (hle_dd_flipping() && hle_dd_frame(&px, &w, &h, &pitch, &bpp, &pal, &shown_seq)) {
+        shown = px[0];
+        presents++;
+    }
+}
+static uint32_t primary(int chain) {
+    uint32_t *d = hle_alloc(124), *out = hle_alloc(4);
+    d[0] = 124, d[1] = chain ? 0x21 : 1, d[5] = chain;
+    d[26] = chain ? 0x218 : 0x200;               /* PRIMARYSURFACE, optionally COMPLEX | FLIP */
+    call("IDirectDraw4::CreateSurface", 4, (uint32_t[]){g_dd4, A(d), A(out), 0});
+    return *out;
+}
+static void flip_chain(int depth) {
+    uint32_t *caps = hle_alloc(16), *out = hle_alloc(4), *desc = hle_alloc(124);
+    uint32_t mode[] = {g_dd4, 12, 5, (uint32_t)depth, 0, 0};
+    call("IDirectDraw4::SetDisplayMode", 6, mode);
+    uint32_t front = primary(1);
+    *caps = 4;                                     /* BACKBUFFER */
+    call("IDirectDrawSurface::GetAttachedSurface", 3, (uint32_t[]){front, A(caps), A(out)});
+    uint32_t back = *out;
+    if (!front || !back) { ok("flip chain created", 0); return; }
+    desc[0] = 124;
+    call("IDirectDrawSurface::Lock", 5, (uint32_t[]){back, 0, A(desc), 0, 0});
+    MEM8(desc[9]) = 0x5a;
+    call("IDirectDrawSurface::Unlock", 2, (uint32_t[]){back, 0});
+    uint32_t spare = primary(0);
+    hle_dd_primary_hook = on_primary;
+    presents = 0;
+    call("IDirectDrawSurface::Flip", 3, (uint32_t[]){front, front, 0});
+    ok("targeting self leaves the newer primary alone", !presents);
+    uint32_t flip[] = {front, depth == 8 ? 0 : back, 0};
+    call("IDirectDrawSurface::Flip", 3, flip);
+    ok("resumed flip reaches presenter", presents == 1 && shown == 0x5a);
+    call("IDirectDraw4::GetGDISurface", 2, (uint32_t[]){g_dd4, A(out)});
+    ok("GDI follows the visible chain", *out == front);
+    call("IDirectDrawSurface::Release", 1, out);
+    call("IDirectDrawSurface::Release", 1, &spare);
+    unsigned first = shown_seq;
+    call("IDirectDrawSurface::Flip", 3, flip);
+    ok("next flip advances one frame", presents == 2 && shown_seq == first + 1 && shown == 0);
+
+    presents = 0;
+    uint32_t active = primary(0);
+    call("IDirectDrawSurface::Lock", 5, (uint32_t[]){active, 0, A(desc), 0, 0});
+    MEM8(desc[9]) = 0x99;
+    call("IDirectDrawSurface::Unlock", 2, (uint32_t[]){active, 0});
+    call("IDirectDrawSurface::Flip", 3, flip);
+    ok("keep a newer primary in use", !presents);
+    uint32_t newer = primary(1);
+    call("IDirectDrawSurface::Flip", 3, flip);
+    ok("keep another flip chain", !presents);
+    uint32_t stale = primary(0);
+    mode[1]++;
+    call("IDirectDraw4::SetDisplayMode", 6, mode);
+    call("IDirectDrawSurface::Flip", 3, flip);
+    ok("a mode change retires the old chain", !presents);
+    uint32_t other = primary(0);
+    call("IDirectDrawSurface::Flip", 3, flip);
+    ok("keep a different display mode", !presents);
+    hle_dd_primary_hook = NULL;
+    call("IDirectDrawSurface::Release", 1, &other);
+    call("IDirectDrawSurface::Release", 1, &stale);
+    call("IDirectDrawSurface::Release", 1, &newer);
+    call("IDirectDrawSurface::Release", 1, &active);
+    call("IDirectDrawSurface::Release", 1, &back);
+    call("IDirectDrawSurface::Release", 1, &front);
+}
+
 int main(void) {
     recomp_host_init();
     uint32_t *out = (uint32_t *)hle_alloc(4);
@@ -115,6 +192,8 @@ int main(void) {
     ok("its last texel is the new red", st.tex->argb[15] == 0xFFFF0000u);
     ok("its first the new blue", st.tex->argb[0] == 0xFF0000FFu);
 
+    flip_chain(8);
+    flip_chain(16);
     if (!fails) printf("ok\n");
     return fails != 0;
 }
