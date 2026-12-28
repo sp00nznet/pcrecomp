@@ -332,7 +332,10 @@ static void present(int flip) {
     int w, h, pitch, bpp;
     unsigned seq;
     pal = NULL;
-    if (!hle_dd_frame(&px, &w, &h, &pitch, &bpp, &pal, &seq) && !hle_gdi_window_frame(&px, &w, &h, &pitch, &bpp, &seq)) return;
+    if (!hle_dd_frame(&px, &w, &h, &pitch, &bpp, &pal, &seq)) {
+        if (!hle_gdi_window_frame(&px, &w, &h, &pitch, &bpp, &seq)) return;
+        if (bpp == 8) pal = hle_gdi_system_palette();
+    }
     uint32_t now = hle_ticks_ms();
     g_src_w = w, g_src_h = h;
     if (!flip && seq == g_shown_seq && now - g_last_present < 250) return;

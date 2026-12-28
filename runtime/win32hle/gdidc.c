@@ -22,6 +22,7 @@
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 #include "win32hle.h"
+#include "ddraw_int.h"
 
 #define TRANSPARENT 1
 #define OPAQUE      2
@@ -33,6 +34,7 @@ typedef struct {
     int bkmode, align, wox, woy, vox, voy, cpx, cpy;
     int win, is555;                                      /* draws into the window surface; 16bpp is 5-5-5 */
     const uint32_t *ctab;                                /* an 8bpp DIB's colour table, 0x00RRGGBB */
+    surf_t *surface;                                     /* borrowed until DirectDraw ReleaseDC */
     uint32_t bmp;                                        /* the bitmap selected into it */
     int clip, cl, ct, cr, cb;                            /* SelectClipRgn's rectangle, in pixels */
 } dc_t;
@@ -64,6 +66,12 @@ uint32_t hle_gdi_surface_dc(uint8_t *px, int w, int h, int pitch, int bpp) {
     dc_t *x = DC(d);
     if (x) x->px = px, x->w = w, x->h = h, x->pitch = pitch, x->bpp = bpp;
     return d;
+}
+uint32_t hle_gdi_ddraw_dc(surf_t *s) {
+    uint32_t h = hle_gdi_surface_dc(s->px, s->w, s->h, s->pitch, s->bpp);
+    dc_t *d = DC(h);
+    if (d) d->surface = s;
+    return h;
 }
 void hle_gdi_release_dc(uint32_t h) { dc_t *x = DC(h); if (x) x->used = 0; }
 
@@ -371,54 +379,129 @@ static void g_CreateBrushIndirect(void) { uint32_t lb = A32(0); RET(make_brush(l
 static void g_CreatePenIndirect(void)   { uint32_t lp = A32(0); RET(make_pen(lp ? (int)MEM32(lp) : 0, lp ? (int)MEM32(lp + 4) : 1, lp ? MEM32(lp + 8) : 0), 1); }
 
 /* ---- palettes ----
- * A palette is up to 256 COLORREFs. SimCity 2000 builds one from its master
- * palette bitmap and animates it; with a 32bpp device we don't drive real
- * hardware, but an 8bpp DIB blits through the DC's selected palette (see the
- * blit path), and AnimatePalette changing an entry recolours the next blit. */
-static void g_CreatePalette(void) {                      /* LOGPALETTE: version, count, PALETTEENTRY[] */
+ * The optional 256-colour device uses the same mapping as native32/palette8.c:
+ * ten static entries at each end, identity for a full palette and slots 10
+ * onwards for a smaller one. One foreground palette, no background matching.
+ * Both logical and system entries have red in the low byte (PALETTEENTRY).
+ * Only logical entries carry flags in the high byte. */
+#define PC_RESERVED 0x01000000u
+#define PC_EXPLICIT 0x02000000u
+static int g_indexed;
+static uint32_t g_sys[256], g_realized;
+static uint8_t g_slot[256];                       /* last realization, 0 means unmapped */
+
+const uint32_t *hle_gdi_system_palette(void) { return g_indexed ? g_sys : NULL; }
+static void palette_changed(void) {
+    hle_dd_system_palette_changed();
+    if (g_win_px && g_win_bpp == 8) hle_gdi_window_touched();
+}
+void hle_set_palette_device(int enabled) {
+    static const uint32_t fixed[20] = {
+        0x000000, 0x000080, 0x008000, 0x008080, 0x800000, 0x800080, 0x808000, 0xc0c0c0, 0xc0dcc0, 0xf0caa6,
+        0xf0fbff, 0xa4a0a0, 0x808080, 0x0000ff, 0x00ff00, 0x00ffff, 0xff0000, 0xff00ff, 0xffff00, 0xffffff
+    };
+    if (g_indexed == !!enabled) return;
+    g_indexed = !!enabled;
+    g_realized = 0;
+    memset(g_sys, 0, sizeof g_sys);
+    for (int i = 0; i < 10; i++) g_sys[i] = fixed[i], g_sys[i + 246] = fixed[i + 10];
+    palette_changed();
+}
+static void g_CreatePalette(void) {
     uint32_t lp = A32(0);
     int n = lp ? (int)MEM16(lp + 2) : 0;
-    if (n > 256) n = 256;
-    if (n < 0) n = 0;
     uint32_t h = new_obj(GO_PALETTE); gobj_t *o = GOBJ(h);
     if (o) {
-        o->pal = (uint32_t *)calloc(256, 4); o->paln = n;
-        for (int i = 0; i < n; i++) { uint32_t e = lp + 4 + 4u * (uint32_t)i; o->pal[i] = MEM8(e) | (MEM8(e + 1) << 8) | (MEM8(e + 2) << 16); }
+        o->pal = (uint32_t *)calloc(256, 4);
+        if (!o->pal) { o->used = 0; RET(0, 1); }
+        o->paln = n > 256 ? 256 : n;
+        if (o->paln) memcpy(o->pal, hle_ptr(lp + 4), (size_t)o->paln * 4);
     }
     RET(h, 1);
 }
-static void g_GetPaletteEntries(void) {                  /* (hpal, start, count, lpentries) */
-    gobj_t *o = GOBJ(A32(0)); uint32_t start = A32(1), count = A32(2), lp = A32(3), got = 0;
+static void g_GetPaletteEntries(void) {
+    gobj_t *o = GOBJ(A32(0)); uint32_t start = A32(1), n = A32(2), lp = A32(3);
     if (!o || !o->pal) RET(0, 4);
-    for (uint32_t i = 0; i < count && start + i < 256; i++, got++) {
-        uint32_t c = o->pal[start + i];
-        if (lp) { MEM8(lp + 4 * i) = c & 0xFF; MEM8(lp + 4 * i + 1) = (c >> 8) & 0xFF; MEM8(lp + 4 * i + 2) = (c >> 16) & 0xFF; MEM8(lp + 4 * i + 3) = 0; }
-    }
-    RET(got, 4);
+    uint32_t size = g_indexed ? (uint32_t)o->paln : 256;
+    if (g_indexed && !lp) RET(size, 4);
+    if (start >= size) RET(0, 4);
+    if (n > size - start) n = size - start;
+    if (lp) for (uint32_t i = 0; i < n; i++)
+        MEM32(lp + 4 * i) = o->pal[start + i] & (g_indexed ? ~0u : 0xffffffu);
+    RET(n, 4);
 }
-static void g_SetPaletteEntries(void) {                  /* (hpal, start, count, lpentries) */
-    gobj_t *o = GOBJ(A32(0)); uint32_t start = A32(1), count = A32(2), lp = A32(3), set = 0;
-    if (!o || !o->pal) RET(0, 4);
-    for (uint32_t i = 0; i < count && start + i < 256; i++, set++)
-        if (lp) o->pal[start + i] = MEM8(lp + 4 * i) | (MEM8(lp + 4 * i + 1) << 8) | (MEM8(lp + 4 * i + 2) << 16);
-    if ((int)(start + count) > o->paln) o->paln = (start + count) > 256 ? 256 : (int)(start + count);
-    RET(set, 4);
+static void g_SetPaletteEntries(void) {
+    gobj_t *o = GOBJ(A32(0)); uint32_t start = A32(1), n = A32(2), lp = A32(3);
+    if (!o || !o->pal || start >= 256) RET(0, 4);
+    if (n > 256 - start) n = 256 - start;
+    if (lp) memcpy(o->pal + start, hle_ptr(lp), n * 4);
+    if ((int)(start + n) > o->paln) o->paln = (int)(start + n);
+    RET(n, 4);
 }
-static void g_AnimatePalette(void) { g_SetPaletteEntries(); }    /* same store; the next blit recolours */
-static void g_GetNearestPaletteIndex(void) {             /* (hpal, color) */
-    gobj_t *o = GOBJ(A32(0)); uint32_t c = A32(1); int best = 0; long bd = -1;
-    int r = c & 0xFF, g = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF;
-    if (o && o->pal) for (int i = 0; i < o->paln; i++) {
-        uint32_t p = o->pal[i]; int dr = r - (int)(p & 0xFF), dg = g - (int)((p >> 8) & 0xFF), db = b - (int)((p >> 16) & 0xFF);
-        long d = (long)dr * dr + dg * dg + db * db;
-        if (bd < 0 || d < bd) bd = d, best = i;
+static void g_AnimatePalette(void) {
+    if (!g_indexed) { g_SetPaletteEntries(); return; }
+    uint32_t h = A32(0), start = A32(1), n = A32(2), lp = A32(3);
+    gobj_t *o = GOBJ(h);
+    if (!o || o->type != GO_PALETTE || !lp || start >= (uint32_t)o->paln) RET(0, 4);
+    if (n > (uint32_t)o->paln - start) n = (uint32_t)o->paln - start;
+    int changed = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t *entry = &o->pal[start + i];
+        if (!(*entry & PC_RESERVED)) continue;
+        uint32_t c = MEM32(lp + 4 * i) & 0xffffffu;
+        *entry = (*entry & 0xff000000u) | c;
+        int s = g_slot[start + i];
+        if (h == g_realized && s && g_sys[s] != c) g_sys[s] = c, changed = 1;
     }
-    RET((uint32_t)best, 2);
+    if (changed) palette_changed();
+    RET(1, 4);
+}
+/* Either channel order works if the two colours use the same one. */
+static uint32_t nearest(const uint32_t *pal, int n, uint32_t c) {
+    int best = 0, bd = 3 * 255 * 255 + 1;
+    for (int i = 0; i < n; i++) {
+        uint32_t p = pal[i];
+        int dr = (int)(c & 255) - (int)(p & 255);
+        int dg = (int)(c >> 8 & 255) - (int)(p >> 8 & 255);
+        int db = (int)(c >> 16 & 255) - (int)(p >> 16 & 255);
+        int d = dr * dr + dg * dg + db * db;
+        if (d < bd) bd = d, best = i;
+        if (!d) break;
+    }
+    return (uint32_t)best;
+}
+static void g_GetNearestPaletteIndex(void) {
+    gobj_t *o = GOBJ(A32(0));
+    RET(o && o->pal ? nearest(o->pal, o->paln, A32(1)) : 0, 2);
 }
 static void g_SelectPalette(void) { dc_t *d = DC(A32(0)); uint32_t old = d ? d->pal : 0; if (d) d->pal = A32(1); RET(old, 3); }
-static void g_RealizePalette(void) { dc_t *d = DC(A32(0)); gobj_t *o = d ? GOBJ(d->pal) : NULL; RET(o ? (uint32_t)o->paln : 0u, 1); }
-static void g_ResizePalette(void) { gobj_t *o = GOBJ(A32(0)); if (o) o->paln = (int)A32(1) > 256 ? 256 : (int)A32(1); RET(1, 2); }
-static void g_GetSystemPaletteEntries(void) { RET(0, 4); }       /* truecolour device: no system palette */
+static void g_RealizePalette(void) {
+    dc_t *d = DC(A32(0)); gobj_t *o = d ? GOBJ(d->pal) : NULL;
+    if (!g_indexed) RET(o ? (uint32_t)o->paln : 0u, 1);
+    if (!o || o->type != GO_PALETTE) RET(0, 1);
+    g_realized = d->pal;
+    memset(g_slot, 0, sizeof g_slot);
+    uint32_t changed = 0;
+    for (int i = 0; i < o->paln; i++) {
+        int s = o->paln == 256 ? i : 10 + i;
+        if (s < 10 || s > 245 || (o->pal[i] & PC_EXPLICIT)) continue;
+        g_slot[i] = (uint8_t)s;
+        uint32_t c = o->pal[i] & 0xffffffu;
+        if (g_sys[s] != c) g_sys[s] = c, changed++;
+    }
+    if (changed) palette_changed();
+    RET(changed, 1);
+}
+static void g_ResizePalette(void) { gobj_t *o = GOBJ(A32(0)); if (o) o->paln = A32(1) > 256 ? 256 : (int)A32(1); RET(1, 2); }
+static void g_GetSystemPaletteEntries(void) {
+    uint32_t start = A32(1), n = A32(2), lp = A32(3);
+    if (!g_indexed) RET(0, 4);
+    if (!lp) RET(256, 4);
+    if (start >= 256) RET(0, 4);
+    if (n > 256 - start) n = 256 - start;
+    memcpy(hle_ptr(lp), g_sys + start, n * 4);
+    RET(n, 4);
+}
 static void g_SetSystemPaletteUse(void) { RET(1, 2); }           /* SYSPAL_STATIC */
 static void g_GetSystemPaletteUse(void) { RET(1, 1); }
 static void g_UpdateColors(void) { RET(1, 1); }
@@ -434,6 +517,7 @@ static void g_DeleteObject(void) {
         RET(1, 1);
     }
     gobj_t *o = GOBJ(h);
+    if (h == g_realized) g_realized = 0;
     if (o) { if (o->owns) free(o->px); else hle_gdi_dib_delete(h); free(o->pal); o->used = 0; RET(1, 1); }
     RET(hle_gdi_dib_delete(h) || 1, 1);
 }
@@ -451,7 +535,7 @@ static void g_SelectObject(void) {                       /* (hdc, obj) -> the pr
     if (d && g && g->type == GO_BITMAP) {                /* select a bitmap into a memory DC */
         old = d->bmp ? d->bmp : stock(0);
         d->px = g->px, d->w = g->w, d->h = g->h, d->pitch = g->pitch, d->bpp = g->bpp;
-        d->is555 = g->is555, d->ctab = g->pal, d->bmp = o, d->win = 0;
+        d->is555 = g->is555, d->ctab = g->pal, d->bmp = o, d->win = 0, d->surface = NULL;
         RET(old, 2);
     }
     RET(stock(0), 2);
@@ -560,9 +644,11 @@ static void g_GetDIBColorTable(void) {
     for (uint32_t i = 0; i < n; i++) MEM32(q + 4 * i) = g->pal[start + i] & 0xFFFFFFu;
     RET(n, 4);
 }
-static void g_CreateCompatibleBitmap(void) {             /* (hdc, w, h) -> 32bpp bitmap */
+static void g_CreateCompatibleBitmap(void) {
+    dc_t *d = DC(A32(0));
+    int bpp = g_indexed && d && (d->win || !d->bpp || d->bpp == 8) ? 8 : 32;
     int w = (int)A32(1), h = (int)A32(2); if (w < 1) w = 1; if (h < 1) h = 1;
-    RET(hle_gdi_make_bitmap(w, h, 32, (uint8_t *)calloc((size_t)w * h, 4), 1), 3);
+    RET(hle_gdi_make_bitmap(w, h, bpp, (uint8_t *)calloc((size_t)w * h, bpp / 8), 1), 3);
 }
 static void g_CreateBitmap(void) {                       /* (w, h, planes, bpp, bits) */
     int w = (int)A32(0), h = (int)A32(1), bpp = (int)A32(3); if (bpp < 8) bpp = 8;
@@ -658,7 +744,16 @@ static void g_GetTextMetricsA(void) {                    /* TEXTMETRICA */
     RET(1, 2);
 }
 
+/* RGBQUADs in the DIB, PALETTEENTRYs on a surface or the desktop. */
+static uint32_t swap_rb(uint32_t c) { return (c & 255) << 16 | (c & 0xff00) | (c >> 16 & 255); }
+static const uint32_t *device_colors(const dc_t *d) {
+    return d->surface ? hle_dd_palette(d->surface) : g_sys;
+}
+static uint32_t indexed_pixel(const dc_t *d, uint32_t rgb) {
+    return d->ctab ? nearest(d->ctab, 256, rgb) : nearest(device_colors(d), 256, swap_rb(rgb));
+}
 static uint32_t pack(const dc_t *d, uint32_t cr) {       /* COLORREF 0x00BBGGRR -> the surface's pixel */
+    if (g_indexed && d->bpp == 8) return indexed_pixel(d, swap_rb(cr));
     uint32_t r = cr & 0xFF, g = (cr >> 8) & 0xFF, b = (cr >> 16) & 0xFF;
     if (d->bpp == 16) return d->is555 ? (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3) : (r >> 3) << 11 | (g >> 2) << 5 | (b >> 3);
     return r << 16 | g << 8 | b;
@@ -678,7 +773,10 @@ static uint32_t get(dc_t *d, int x, int y) {
 }
 /* A pixel as 0x00RRGGBB, and back: what a blit between depths goes through. */
 static uint32_t to_rgb(const dc_t *d, uint32_t v) {
-    if (d->bpp == 8) return d->ctab ? d->ctab[v & 0xFF] : v * 0x010101u;
+    if (d->bpp == 8) {
+        if (d->ctab) return d->ctab[v & 255] & 0xffffff;
+        return g_indexed ? swap_rb(device_colors(d)[v & 255]) : v * 0x010101u;
+    }
     if (d->bpp == 16) {
         uint32_t r = d->is555 ? v >> 10 & 31 : v >> 11, g = d->is555 ? (v >> 5 & 31) << 1 | (v >> 9 & 1) : v >> 5 & 63, b = v & 31;
         return (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2);
@@ -688,11 +786,13 @@ static uint32_t to_rgb(const dc_t *d, uint32_t v) {
 static uint32_t from_rgb(const dc_t *d, uint32_t c) {
     uint32_t r = c >> 16 & 0xFF, g = c >> 8 & 0xFF, b = c & 0xFF;
     if (d->bpp == 16) return d->is555 ? (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3) : (r >> 3) << 11 | (g >> 2) << 5 | (b >> 3);
-    if (d->bpp == 8) return (r * 77 + g * 151 + b * 28) >> 8;      /* ponytail: grey; nothing blits into an 8bpp DIB yet */
+    if (d->bpp == 8) return g_indexed ? indexed_pixel(d, c) : (r * 77 + g * 151 + b * 28) >> 8;
     return c;
 }
 static uint32_t mix(const dc_t *d, uint32_t under, uint32_t over, int a) {
     if (a >= 255) return over;
+    if (!a) return under;
+    if (g_indexed && d->bpp == 8) under = to_rgb(d, under), over = to_rgb(d, over);
     if (d->bpp == 16) {
         int r = ((under >> 11) * (255 - a) + (over >> 11) * a) / 255;
         int g = (((under >> 5) & 63) * (255 - a) + ((over >> 5) & 63) * a) / 255;
@@ -702,7 +802,7 @@ static uint32_t mix(const dc_t *d, uint32_t under, uint32_t over, int a) {
     uint32_t out = 0;
     for (int s = 0; s < 24; s += 8)
         out |= (uint32_t)((((under >> s) & 255) * (255 - a) + ((over >> s) & 255) * a) / 255) << s;
-    return out;
+    return g_indexed && d->bpp == 8 ? indexed_pixel(d, out) : out;
 }
 
 /* The text's coverage, 0..255 a pixel, the width GetTextExtentPoint32
@@ -847,7 +947,12 @@ static void g_PatBlt(void) {                             /* (hdc,x,y,w,h,rop): B
     RET(1, 6);
 }
 static void g_SetPixel(void) { dc_t *d = DC(A32(0)); if (d && d->px) { int x = (int)A32(1) - d->wox + d->vox, y = (int)A32(2) - d->woy + d->voy; if (x >= 0 && y >= 0 && x < d->w && y < d->h) put(d, x, y, pack(d, A32(3))); } RET(A32(3), 4); }
-static void g_GetPixel(void) { dc_t *d = DC(A32(0)); int x = (int)A32(1), y = (int)A32(2); RET(d && d->px && x >= 0 && y >= 0 && x < d->w && y < d->h ? get(d, x, y) : 0xFFFFFFFFu, 3); }
+static void g_GetPixel(void) {
+    dc_t *d = DC(A32(0)); int x = (int)A32(1), y = (int)A32(2);
+    if (!d || !d->px || x < 0 || y < 0 || x >= d->w || y >= d->h) RET(0xFFFFFFFFu, 3);
+    uint32_t v = get(d, x, y);
+    RET(g_indexed && d->bpp == 8 ? swap_rb(to_rgb(d, v)) : v, 3);
+}
 static void g_MoveToEx(void) { dc_t *d = DC(A32(0)); if (A32(3) && d) { MEM32(A32(3)) = (uint32_t)d->cpx; MEM32(A32(3) + 4) = (uint32_t)d->cpy; } if (d) { d->cpx = (int)A32(1); d->cpy = (int)A32(2); } RET(1, 4); }
 static void g_LineTo(void) {                             /* Bresenham cp -> (x,y) in pen colour */
     dc_t *d = DC(A32(0)); int x1 = (int)A32(1), y1 = (int)A32(2);
@@ -872,6 +977,9 @@ static void g_LineTo(void) {                             /* Bresenham cp -> (x,y
 static void blt(dc_t *dst, int dx, int dy, int w, int h, dc_t *src, int sx, int sy, int sw, int sh) {
     if (!dst || !dst->px || !src || !src->px || w <= 0 || h <= 0) return;
     int same = src->bpp == dst->bpp && src->is555 == dst->is555 && src->bpp != 8;
+    int indexed = g_indexed && src->bpp == 8 && dst->bpp == 8;
+    uint16_t map[256];                                /* destination index + 1, 0 if not seen */
+    if (indexed) memset(map, 0, sizeof map);
     if (dst->win) g_win_seq++;
     for (int j = 0; j < h; j++) {
         int py = dy + j; if (py < 0 || py >= dst->h) continue;
@@ -880,7 +988,16 @@ static void blt(dc_t *dst, int dx, int dy, int w, int h, dc_t *src, int sx, int 
             int px = dx + i; if (px < 0 || px >= dst->w) continue;
             int si = sx + (sw == w ? i : i * sw / w); if (si < 0 || si >= src->w) continue;
             uint32_t v = get(src, si, sj);
-            put(dst, px, py, same ? v : from_rgb(dst, to_rgb(src, v)));
+            if (indexed) {
+                /* Match each used colour just once per blit. Keep the index
+                 * when possible, even if another entry has the same RGB. */
+                if (!map[v]) {
+                    uint32_t c = to_rgb(src, v);
+                    map[v] = (uint16_t)(1 + (to_rgb(dst, v) == c ? v : indexed_pixel(dst, c)));
+                }
+                v = map[v] - 1;
+            } else if (!same) v = from_rgb(dst, to_rgb(src, v));
+            put(dst, px, py, v);
         }
     }
     if (dst->win && hle_gdi_window_hook) hle_gdi_window_hook();

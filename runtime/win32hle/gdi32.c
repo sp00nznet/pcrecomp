@@ -117,19 +117,25 @@ int hle_gdi_dib_delete(uint32_t h) {
     return 0;
 }
 
-/* GetDeviceCaps(hdc, index): report a plain 32bpp desktop the size of the
- * framebuffer. A software renderer reads these to size its backbuffer and to
- * decide it is NOT a palette device (so it takes the truecolour path). */
+/* A truecolour desktop unless the host requests a 256-colour display. */
 static void g_GetDeviceCaps(void) {
     int w, h; (void)hle_gdi_framebuffer(&w, &h);
+    int indexed = hle_gdi_system_palette() != NULL;
+    if (indexed && (w <= 0 || h <= 0)) {
+        int depth;
+        hle_dd_mode(&w, &h, &depth);
+    }
     uint32_t v;
     switch (A32(1)) {
         case 8:  v = (uint32_t)(w > 0 ? w : 640); break;  /* HORZRES   */
         case 10: v = (uint32_t)(h > 0 ? h : 480); break;  /* VERTRES   */
-        case 12: v = 32; break;                           /* BITSPIXEL */
-        case 14: v = 1;  break;                           /* PLANES    */
-        case 104: v = 0; break;                           /* SIZEPALETTE: not a palette device */
-        case 38: v = 0;  break;                           /* RASTERCAPS: no RC_PALETTE */
+        case 12:  v = indexed ? 8 : 32; break;             /* BITSPIXEL */
+        case 14:  v = 1; break;                            /* PLANES */
+        case 24:                                           /* NUMCOLORS */
+        case 106: v = indexed ? 20 : 0; break;             /* NUMRESERVED */
+        case 38:  v = indexed ? 0x100 : 0; break;          /* RASTERCAPS: RC_PALETTE */
+        case 104: v = indexed ? 256 : 0; break;            /* SIZEPALETTE */
+        case 108: v = indexed ? 18 : 0; break;             /* COLORRES */
         default: v = 0;  break;
     }
     RET(v, 2);

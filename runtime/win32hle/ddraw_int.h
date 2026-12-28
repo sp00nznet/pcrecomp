@@ -29,6 +29,11 @@ typedef struct surf {
     int argb_w, argb_h;                  /* the size it was made at (SetSurfaceDesc can change the surface's) */
 } surf_t;
 
+/* GDI draws into a surface between GetDC and ReleaseDC. */
+uint32_t hle_gdi_ddraw_dc(surf_t *s);
+const uint32_t *hle_dd_palette(const surf_t *s);
+void hle_dd_system_palette_changed(void);
+
 /* The surface behind a DirectDraw surface object, or NULL if obj is not one. */
 surf_t *hle_dd_surf(uint32_t obj);
 /* Called before a surface is read or written through DirectDraw (Lock, Blt,
