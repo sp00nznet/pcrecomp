@@ -255,6 +255,13 @@ static void tproc_set(HWND h, uint16_t id, uint16_t seg, uint16_t off) {
     g_tproc[i].h = h; g_tproc[i].id = id; g_tproc[i].seg = seg; g_tproc[i].off = off;
 }
 
+/* Windows cancels the window's timers even if the guest never calls KillTimer. */
+static void tproc_forget_window(HWND h) {
+    for (int i = 0; i < MAXTIMERS; ++i)
+        if (g_tproc[i].seg && g_tproc[i].h == h)
+            memset(&g_tproc[i], 0, sizeof g_tproc[i]);
+}
+
 /* Made by DialogBoxParam or CreateDialogParam (they tag it). */
 static int is_dialog(HWND h) { return GetPropA(h, "recomp.dlg") != NULL; }
 
@@ -282,6 +289,7 @@ static int native_of(HWND h) {               /* 1 + index in g_native, or 0 */
 }
 
 static LRESULT CALLBACK native_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCDESTROY) tproc_forget_window(h);
     int n = native_of(h);
     if (!n) return DefWindowProcA(h, msg, wp, lp);
     int guest = (msg >= WM_KEYFIRST && msg <= WM_DEADCHAR) || (msg >= WM_MOUSEFIRST && msg <= WM_MBUTTONDBLCLK)
@@ -449,6 +457,7 @@ static void popup_gone(HWND h) {
 }
 
 static LRESULT CALLBACK host_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_NCDESTROY) tproc_forget_window(hWnd);
     LRESULT nr;
     if (recomp_game.real_windows && native_notify(hWnd, msg, wParam, lParam, &nr)) return nr;
     if (hWnd == g_main_hwnd && frame_deaf(msg, wParam)) return 0;
