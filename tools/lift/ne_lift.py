@@ -352,9 +352,13 @@ class NELifter(Lifter):
         # 32-bit code (identity.c w16_far32).
         # A near ret, and a far one, record the offset they pop (cpu->ret_ip)
         # for the near call sites below.
-        if _IDENTITY and m == 'ret':
-            n = (op1.disp if op1 else 0) + (4 if inst.op32 else 2)   # o32 (a use32 segment): eip
-            self._emit(f'cpu->ret_ip = mem_read16(cpu, cpu->ss, cpu->sp); cpu->sp += 0x{n:X}; return;', orig)
+        # Outside identity mode the base lifter assumes a 2-byte IP. An
+        # operand-size-32 near call pushes EIP in both modes, even when the
+        # guest uses a 16-bit SP. RET n adds its argument count on top.
+        if m == 'ret' and (_IDENTITY or inst.op32):
+            n = (op1.disp if op1 else 0) + (4 if inst.op32 else 2)
+            save = 'cpu->ret_ip = mem_read16(cpu, cpu->ss, cpu->sp); ' if _IDENTITY else ''
+            self._emit(f'{save}cpu->sp += 0x{n:X}; return;', orig)
             return
         if _IDENTITY and m == 'retf' and inst.op32 and self.seg.use32:
             # a use32 segment's own far return pops eip and a 32-bit cs (its far
@@ -532,12 +536,13 @@ class NELifter(Lifter):
             # back by `pop cx; add cx,3; jmp cx`. Emitting a C call here would
             # run the rest of the function twice (once nested, once via the
             # fall-through) and pop a frame that no longer exists. Push only.
+            push = 'push32' if inst.op32 else 'push16'
             if target == local_off + inst.length:
-                self._emit(f'push16(cpu, 0x{target:04X});', 'push IP (call $+3)')
+                self._emit(f'{push}(cpu, 0x{target:04X});', 'push IP (call next)')
                 return
             func_name = f'seg{self.seg.index:03d}_{target:04X}'
             self.func_calls.add(func_name)
-            self._emit(f'{"push32" if inst.op32 else "push16"}(cpu, 0x{local_off + inst.length:04X});', 'near call return addr')
+            self._emit(f'{push}(cpu, 0x{local_off + inst.length:04X});', 'near call return addr')
             # A callee that pops its own return address and `jmp`s to it (KRNL386
             # seg1 AAE5: `pop dx; ...; jmp dx`) runs the continuation itself,
             # through dispatch_near. Returning here afterwards would run it a
