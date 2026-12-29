@@ -33,6 +33,7 @@ onto it rather than drift further.
 import re
 import sys
 import os
+from dataclasses import replace
 from typing import Optional
 
 # This file's own toolbox, never a sibling checkout: the path used to be
@@ -729,6 +730,23 @@ class NELifter(Lifter):
         # `_v / 0` verbatim for `aam 0`, which is UB in C, where bcd_aam guards a
         # zero divisor and leaves AX alone the way the hardware fault does.
         # Deleting the override is the fix.
+
+        # Non-additive OFFSET16 imports form a linked list through the
+        # immediates. MSVC's huge-pointer arithmetic uses both ADD/SUB and
+        # AND (mask a carry into a selector delta). Preserve the chain for
+        # other decoders and secondary entries. Additive sites were already
+        # adjusted by apply_huge_fixups.
+        if (op2 and op2.type == OpType.IMM16 and
+                m in ('add', 'adc', 'sub', 'sbb', 'and', 'or', 'xor', 'cmp', 'test')):
+            ann = self._get_reloc_at(self._imm_start(inst, m, op1, op2))
+            if ann:
+                r = ann.reloc
+                if (r.src_type == 5 and (r.flags & 3) == 1 and not r.additive
+                        and r.ordinal in (113, 114)
+                        and module_name(self.ne, r.module_idx).upper() == 'KERNEL'):
+                    name = '__AHSHIFT' if r.ordinal == 113 else '__AHINCR'
+                    value = win16.get_value('KERNEL', name)
+                    inst = replace(inst, op2=replace(op2, disp=value))
 
         # --- Default: delegate to base lifter ---
         super().lift_instruction(inst, func_start)
