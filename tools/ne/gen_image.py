@@ -7,9 +7,9 @@ one flat image, copies its bytes in, and applies every INTERNAL relocation so
 selector fields hold the segment index and offset fields hold the target
 offset.
 
-Import relocations are deliberately NOT applied: the lifter emits a far call
-to an import as MODULE_API(cpu), or a call into another lifted module as that
-module's segNNN_XXXX, so there is nothing in the image to fix up.
+The image builder leaves import relocations alone. The lifter emits direct
+calls to shims or lifted modules. For indirect calls through data, ne_link
+also generates a startup binder for known far procedure pointers.
 
     python gen_image.py GAME.DLL --image work/mem_image.bin \\
                                  --header work/runtime/mem_layout.h
