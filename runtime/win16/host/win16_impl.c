@@ -61,7 +61,7 @@ static uint32_t fl_base[MAX_FREE], fl_size[MAX_FREE];
 static uint16_t fl_sel[MAX_FREE];
 static int      fl_n;
 
-static uint16_t galloc(CPU *cpu, uint32_t bytes) {
+static uint16_t galloc_block(CPU *cpu, uint32_t bytes, int single_only) {
     if (bytes == 0) bytes = 1;
     uint32_t need = (bytes + 0xF) & ~0xFu;
     /* Best fit over freed blocks. A block keeps its selector (and the tiles
@@ -70,7 +70,10 @@ static uint16_t galloc(CPU *cpu, uint32_t bytes) {
     {
         int i = -1;
         for (int k = 0; k < fl_n; k++)
-            if (fl_size[k] >= need && (i < 0 || fl_size[k] < fl_size[i])) {
+            /* A tiled free block cannot exchange its consecutive selectors
+               with the live handle during a single-selector grow. */
+            if ((!single_only || fl_size[k] <= 0x10000u) && fl_size[k] >= need
+                && (i < 0 || fl_size[k] < fl_size[i])) {
                 i = k;
                 if (fl_size[k] == need) break;
             }
@@ -104,6 +107,10 @@ static uint16_t galloc(CPU *cpu, uint32_t bytes) {
         (unsigned)bytes, cpu->next_sel, (unsigned)cpu->heap_next,
         (unsigned)cpu->heap_end, fl_n); }
     return s;
+}
+
+static uint16_t galloc(CPU *cpu, uint32_t bytes) {
+    return galloc_block(cpu, bytes, 0);
 }
 
 /* GMEM_ZEROINIT. The engine relies on it: ball records are accumulated into
@@ -156,7 +163,7 @@ void KERNEL_GLOBALREALLOC(CPU *cpu) {
     if (bytes <= old) {                     /* fits: keep handle */
         cpu->ax = hMem;
     } else {                                /* grow: new block, copy, free old */
-        uint16_t nsel = galloc(cpu, bytes);
+        uint16_t nsel = galloc_block(cpu, bytes, old && bytes <= 0x10000u);
         if (nsel && hMem) {
             /* Flat: a 16-bit offset wrapped a block over 64 KB onto itself. */
             memmove(cpu->mem + cpu->sel_base[nsel], cpu->mem + cpu->sel_base[hMem], old);

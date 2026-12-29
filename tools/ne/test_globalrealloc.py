@@ -47,6 +47,11 @@ int recomp_dispatch_lookup(CPU *c, uint16_t seg, uint16_t off) {
     mem_write16(c, h, 4094, 0xcafe);
     mem_write16(c, other, 0, 123);
 
+    /* Even with a tiled block on the free list this grow must leave h live.
+       Preserve the larger range for a later request that needs both tiles. */
+    uint16_t tiled = alloc_block(c, 68736);
+    CHECK(tiled && c->sel_base[tiled + 1] == c->sel_base[tiled] + 65536);
+    push16(c, tiled); push32(c, 0); KERNEL_GLOBALFREE(c);
     CHECK(grow(c, h, 8192) == h);
     push16(c, h); push32(c, 0); KERNEL_GLOBALSIZE(c);
     CHECK(c->ax == 8192 && c->dx == 0);
@@ -70,7 +75,7 @@ int recomp_dispatch_lookup(CPU *c, uint16_t seg, uint16_t off) {
 
     /* Two tiles still need consecutive selectors. */
     uint16_t big = grow(c, h, 65552);
-    CHECK(big && mem_read16(c, big, 4096) == 456);
+    CHECK(big == tiled && mem_read16(c, big, 4096) == 456);
     CHECK(c->sel_base[big + 1] == c->sel_base[big] + 65536);
     push16(c, big); push32(c, 0); KERNEL_GLOBALFREE(c);
     CHECK(c->sp == sp);
