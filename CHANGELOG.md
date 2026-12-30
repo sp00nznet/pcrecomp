@@ -5,6 +5,34 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### recomp32: CPUID answers on every host
+- `CPUID` did nothing unless built with MSVC: the registers kept what they held, and a library's test for MMX got its
+  answer by chance. Caesar IV's Bink 1.6 took its path for processors without MMX, and its movies came out darker,
+  with full white from Y 235 up.
+- Built with gcc or clang on x86 it asks the host, as with MSVC. On a host that is no x86 (arm64) the guest sees one
+  processor, a Pentium M with what lift32 translates: the x87, RDTSC, CMPXCHG8B, CMOV, MMX, SSE and SSE2; no SSE3 and
+  no 3DNow!.
+- The `g_cpuid_*` masks and `g_cpuid_signature` apply to all three. A port built with gcc or clang whose library now
+  takes a path that is not lifted clears the bits, as an MSVC host does. New `cpuid_selftest.c`. By @ostoich (#397).
+
+### disasm32: code that reads as text is code
+- A function named only by data (a vtable slot, the C runtime's initializer table) was refused when its first bytes read
+  as a string, as `push 0x42424242; push 0` does ("hBBBBj"). Flash MX 2004 lost eleven entries by it and drew half its
+  window. The NUL decides now: in code it belongs to an instruction. In since November; relift a title built with a
+  toolkit from then on. Begun by @CodaLilitari in #407.
+
+### The 32-bit lifter and its tests, by @CodaLilitari
+Relift a title together with the new `recomp_types.h`.
+- lift32: `FNSTSW` reports the x87 stack's TOP, and `FNINIT` clears the status and the stack (#405).
+- disasm32, eh32: exception scope tables that lie side by side stay with their own frames (#424), and a vtable after one
+  is not taken for a nested `__try`.
+- disasm32: DirectInput's keyboard object table in a code section is data (#421). Switches through a byte offset in `cs:`
+  are followed, and `lift32_cpu` keeps their arms in the function (#426).
+- drive32: branches and fallthroughs past the reach cap are dispatched (#423).
+- recomp32: a tail call from a body with an exception frame returns first, so clang takes the frame down (#402).
+- difftest: links with Clang and Microsoft's runtime (#403); counts only comparisons the CPU completed and checks
+  secondary entries (#406); lists inputs it skipped, and `--strict` fails on them (#409); `--exact-memory` (#422).
+
 ### Win16: lifting and host fixes, all by @CodaLilitari
 Relift a Win16 title to get the lifter's part.
 - ne_lift: `__AHINCR`/`__AHSHIFT` immediates chained through arithmetic get their values; Jazz Jackrabbit, SimAnt and

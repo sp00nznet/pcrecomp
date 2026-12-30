@@ -37,6 +37,24 @@ RETS = {'ret', 'retn', 'retf'}
 # before its terminator is data: a string decodes as `arpl`, `bound`, BCD.
 NOT_COMPILED = {"arpl", "bound", "into", "salc", "sldt", "str", "lsl", "lar", "ud2",
                 "daa", "das", "aaa", "aas"}
+# What letters decode as and a compiler does not emit in a function whose
+# first bytes also read as text (probes_as_function_body): anywhere in the
+# body, and within those bytes.
+NOT_AFTER_TEXT = {"insb", "insd", "outsb", "outsd", "hlt", "les", "lds", "retf"}
+NOT_IN_TEXT = {"popal", "popfd", "in", "out", "cli", "sti"}
+
+
+def text_end(data: bytes) -> int:
+    """The length of the ASCII or UTF-16 string `data` opens with, NUL
+    included: four printable characters or more. 0 when it opens with none."""
+    for wide in (b'', b'\0'):
+        step = 1 + len(wide)
+        n = 0
+        while 0x20 <= data[n:n + 1].ljust(1, b'\0')[0] < 0x7F and data[n + 1:n + step] == wide:
+            n += step
+        if n >= 4 * step and data[n:n + step] == bytes(step):
+            return n + step
+    return 0
 
 
 def decode(md, code, va):
@@ -415,7 +433,7 @@ class Disassembler:
             return va
         return nxt
 
-    def probes_as_function_body(self, va: int, window: int = 4096, iat_map: dict = None) -> bool:
+    def probes_as_function_body(self, va: int, window: int = 4096) -> bool:
         """Read-only: does the instruction stream at `va` look like code?
 
         Corroboration for a candidate that came out of a raw byte scan rather
@@ -468,41 +486,17 @@ class Disassembler:
                     row == (key, i, 0x8000000C | (i << 8), 0)
                     for i, row in enumerate(struct.iter_unpack('<IIII', data[:4096]))):
                 return False
-        # A NUL-terminated ASCII name is not code either: `push offset
-        # "GetLayout"` ahead of GetProcAddress (mspaint), whose bytes decode
-        # and ran on into the vtable after it.
-        # Unless it opens with two register pushes ('P'..'W'): `push ebx;
-        # push esi; push edi; push 0` reads "SVWj\0" (MPREXE's thread start
-        # 0x005010C3, pushed ahead of its CreateThread wrapper).
-        n = 0
-        while n < len(data) and 0x20 <= data[n] < 0x7F:
-            n += 1
-        pushes = len(data) >= 2 and 0x50 <= data[0] <= 0x57 and 0x50 <= data[1] <= 0x57
-        if n >= 4 and n < len(data) and data[n] == 0 and not pushes:
-            # Small Soldiers' initializers and an atexit callback in
-            # Escape from HorrorLand push a data address that looks like
-            # a name, sometimes after saving one register. Require a call
-            # into code or through a known import, then probe as usual.
-            p = 1 if 0x50 <= data[0] <= 0x57 else 0
-            if n != p + 4 or data[p] != 0x68 or len(data) < p + 10:
-                return False
-            if not self.is_data_address(struct.unpack_from('<I', data, p + 1)[0]):
-                return False
-            if data[p + 5] == 0xE8:
-                rel = struct.unpack_from('<i', data, p + 6)[0]
-                if not self.is_code_address((va + p + 10 + rel) & 0xFFFFFFFF):
-                    return False
-            elif data[p + 5:p + 7] == b'\xff\x15' and len(data) >= p + 11:
-                slot = struct.unpack_from('<I', data, p + 7)[0]
-                if not iat_map or slot not in iat_map:
-                    return False
-            else:
-                return False
-        n = 0      # and UTF-16 (L"gdi32.dll" right after it)
-        while 2 * n + 1 < len(data) and 0x20 <= data[2 * n] < 0x7F and data[2 * n + 1] == 0:
-            n += 1
-        if n >= 4 and data[2 * n:2 * n + 2] == b'\0\0':
-            return False
+        # A name in a merged .text is not code either: `push offset "GetLayout"`
+        # ahead of GetProcAddress (mspaint), whose bytes decode and ran on into
+        # the vtable after it. But code can read as a name: `push ebx; push esi;
+        # push edi; push 0` is "SVWj\0", `push esi; push 0x2755` is "VhU'\0".
+        # The NUL tells them apart. In code it belongs to an instruction, the
+        # end of an immediate; decoded from a name, an instruction starts on
+        # it (`add [eax], al`), or one no compiler emits comes first (popal
+        # is 'a', insb to outsd 'l' to 'o'). Of 14,683 strings in Flash MX's
+        # data 10 pass, and none of the 238 places its code reads as a name
+        # fails.
+        text = text_end(data)
 
         end = va
         zeros = 0
@@ -510,6 +504,9 @@ class Disassembler:
             if insn.mnemonic in RETS or insn.mnemonic in UNCOND_JUMPS:
                 return True
             if insn.mnemonic in NOT_COMPILED:
+                return False
+            if text and (insn.mnemonic in NOT_AFTER_TEXT or insn.address - va < text
+                         and (insn.bytes[0] == 0 or insn.mnemonic in NOT_IN_TEXT)):
                 return False
             # Zero fill decodes as `add [eax], al` for as long as it lasts, so
             # a zeroed table passes the window test. No compiler emits four of
@@ -929,7 +926,7 @@ class Disassembler:
 
     def find_data_code_pointers(self, code_start: int, code_end: int,
                                 covered: set, queued: set,
-                                interior: bytearray = None, iat_map: dict = None) -> set:
+                                interior: bytearray = None) -> set:
         """Function pointers that exist only in data.
 
         A vtable slot, a callback table or a message-handler array can hold the
@@ -1078,7 +1075,7 @@ class Disassembler:
                     mid += 1
                     continue
                 probed += 1
-                if not self.probes_as_function_body(va, iat_map=iat_map):
+                if not self.probes_as_function_body(va):
                     rejected += 1
                     continue
                 found.add(va)
@@ -1337,7 +1334,7 @@ class Disassembler:
                               # Park's startup does `mov edx, offset "con"` for
                               # a device name in its code object, and decoding
                               # that as a body straddled the real entry.
-                              if not self.probes_as_function_body(tgt, iat_map=iat_map):
+                              if not self.probes_as_function_body(tgt):
                                   continue
                               if tgt in covered:
                                   # Inside another body: a function after a
@@ -1376,7 +1373,7 @@ class Disassembler:
               break
           data_scanned = True
           ptrs = self.find_data_code_pointers(code_start, code_end, covered, queued,
-                                              interior, iat_map=iat_map)
+                                              interior)
           if not ptrs:
               break
           print(f"[*] Data scan: {len(ptrs)} functions reachable only via data pointers...")
@@ -1530,6 +1527,12 @@ def seh_entries(read, code_start, code_end, resume=None):
                 break
             enclosing, flt, handler = dword(table + 12 * k), dword(table + 12 * k + 4), dword(table + 12 * k + 8)
             if not (enclosing == 0xFFFFFFFF or enclosing < k) or not code_start <= handler < code_end:
+                break
+            # The 4 bytes of padding after a table read as level 0, and a vtable
+            # after them as its filter and handler (Hellbender: AddRef taken for
+            # an __except block, so nothing dispatched it). A real nested block
+            # reloads esp first; XP's moved blocks that do not are all level -1.
+            if k and flt and enclosing != 0xFFFFFFFF and b"\x8b\x65" not in (read(handler, 16) or b""):
                 break
             if flt and code_start <= flt < code_end:
                 out.add(flt)
@@ -2101,35 +2104,32 @@ def demo():
     assert not d.probes_as_function_body(BASE + 0x9000), \
         "an address outside every code section is not code"
 
-    # The callbacks push 0x403030 ("h00@\0" with the opcode), then call
-    # the routine at the start of .text or an imported function.
-    stubs = bytearray(b'\xcc' * 0xa0)
-    stubs[0] = 0xc3
-    for off, prefix in ((0x10, b''), (0x20, b'\x53')):
-        call = b'\xe8' + struct.pack('<i', -(off + len(prefix) + 10))
-        stub = prefix + b'h00@\0' + call + b'\x83\xc4\x04' + (b'\x5b' if prefix else b'') + b'\xc3'
-        stubs[off:off + len(stub)] = stub
-    stubs[0x30:0x36] = b'h00@\0\xc3'                       # no call
-    stubs[0x40:0x4b] = b'h00@\0\xe8\0\x10\0\0\xc3'         # call outside code
-    stubs[0x50:0x5b] = b'help\0\xe8\0\0\0\0\xc3'           # no such data address
-    stubs[0x60:0x6d] = b'h00@\0\xe8\0\0\0\0\x0f\x0b\xc3'   # ud2 before ret
-    iat = {BASE + 0x3028: ('test.dll', 'Init'), BASE + 0x3038: ('test.dll', 'Cleanup')}
-    for off, slot in ((0x70, BASE + 0x3038), (0x80, BASE + 0x3034)):  # import vs gap in IAT
-        stubs[off:off + 12] = b'h00@\0\xff\x15' + struct.pack('<I', slot) + b'\xc3'
-    table = struct.pack('<8I', *(a_body + k for k in range(0x10, 0x90, 0x10)))
-    # A second copy is referenced only by code: push callback; call the
-    # registration stub at offset zero; pop ecx; ret.
-    stubs[0x90:0x9c] = stubs[0x70:0x7c]
-    stubs[1:13] = b'\x68' + struct.pack('<I', a_body + 0x90) + b'\xe8\xf5\xff\xff\xff\x59\xc3'
-    init = Disassembler(bytes(0x400) + stubs + table.ljust(0x40, b'\0'), BASE,
+    # Functions whose first bytes also read as a string, and strings that
+    # decode: only data names them all (MSVC's initializer table, vtables).
+    call = lambda at: b'\xe8' + struct.pack('<i', -(at + 5))     # noqa: E731  -- the ret at offset 0
+    reads = [b'h00@\0' + call(0x25) + b'\x59\xc3',               # push offset; call; pop ecx; ret
+             b'\x53h00@\0' + call(0x46) + b'\x59\x5b\xc3',       # after a saved register
+             b'h00@\0\xff\x15\x38\x30\x40\0\xc3',                # push offset; call [import]; ret
+             b'hBBBBj\0j j$' + call(0x8b) + b'\xc3',             # push 0x42424242; push 0; ...
+             b"VhU'\0\0h:\x1a\0\0\x5e\x5e\x5e\xc3",              # push esi; push 0x2755; push 0x1a3a
+             b'SVWj\0' + call(0xc5) + b'_^[\xc3',                # push ebx; push esi; push edi; push 0
+             b'j\0j\0j\0h\0\0\0\x40' + call(0xeb) + b'\xc3']           # as UTF-16: "jjjh"
+    names = [b'GetLayout\0\xc3', b'CWnd\0\xc3', b'help\0save\0\xc3', b'0%s-%d\0\xc3', b'k\0e\0r\0n\0e\0l\0\0\0',
+             b'h00@\0\x0f\x0b\xc3']                              # ud2 before ret
+    slots = [s.ljust(32, b'\xcc') for s in reads + names]
+    # Another callback, that only code names: push callback; call; pop; ret.
+    only = len(slots) * 32 + 32
+    stubs = (b'\xc3\x68' + struct.pack('<I', a_body + only) + call(6) + b'\x59\xc3').ljust(32, b'\xcc') \
+        + b''.join(slots) + slots[2]
+    at = [a_body + 32 * k for k in range(1, len(slots) + 1)]
+    table = struct.pack('<%dI' % len(at), *at)
+    init = Disassembler(bytes(0x400) + stubs + table, BASE,
                         [_Sec('.text', 0x1000, 0x400, len(stubs), True),
-                         _Sec('.data', 0x3000, 0x400 + len(stubs), 0x40, False)])
+                         _Sec('.data', 0x3000, 0x400 + len(stubs), len(table), False)])
     found = init.find_data_code_pointers(a_body, a_body + len(stubs), set(), set())
-    assert found == {a_body + 0x10, a_body + 0x20}, found
-    assert not init.probes_as_function_body(a_body + 0x70, window=10, iat_map=iat)
-    funcs = init.find_functions(a_body, a_body + len(stubs), iat, seeds={a_body + 1})
-    assert a_body + 0x70 in funcs and a_body + 0x80 not in funcs, sorted(funcs)
-    assert a_body + 0x90 in funcs, "callback passed as an immediate"
+    assert found == set(at[:len(reads)]), sorted(hex(f) for f in found ^ set(at[:len(reads)]))
+    funcs = init.find_functions(a_body, a_body + len(stubs), {}, seeds={a_body + 1})
+    assert a_body + only in funcs, "callback passed as an immediate"
 
     # Nops decode cleanly forever. Running to the end of .text without ever
     # reaching a terminator is still a reject: real code does not end by

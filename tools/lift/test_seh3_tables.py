@@ -36,6 +36,8 @@ second = install(0x1100, 0x3024, '')
 for i, (outer, flt, handler) in enumerate([(-1, 0, 0x1400), (0, 0x1410, 0x1420),
                                           (-1, 0x1430, 0x1440), (-1, 0x1510, 0x1520)]):
     struct.pack_into('<iII', mem, 0x3000 + i * 12, outer, flt, handler)
+    if flt:
+        mem[handler:handler + 3] = bytes.fromhex('8b65e8')   # mov esp,[ebp-0x18]
 
 # Trailing data shaped like another level, but outside the image.
 struct.pack_into('<iII', mem, 0x3030, 0, 0x80000000, 0x4147ffff)
@@ -51,4 +53,12 @@ assert frame(md, read, first, tables=tables) == ({0x1420, 0x1440}, 4)
 assert frame(md, read, second, tables=tables) == ({0x1520}, 4)
 for load in ('8b6518', '8b6d18', '83ec08'):  # clobber esp, ebp or allocate stack
     assert frame(md, read, install(0x1200, 0x3000, load), tables=tables) is None
+# Padding and a vtable after a table are not a nested level: both methods
+# stay out of the resume points, which the data scan never makes functions.
+struct.pack_into('<iII', mem, 0x3030, 0, 0x1600, 0x1610)
+mem[0x1610:0x1614] = bytes.fromhex('565768c3')     # push esi; push edi; ...
+resume = set()
+entries = disasm32.seh_entries(read, 0x1000, 0x2000, resume)
+assert 0x1600 not in entries and 0x1610 not in resume, (entries, resume)
+assert frame(md, read, second, tables=tables) == ({0x1520}, 4)
 print('ok')

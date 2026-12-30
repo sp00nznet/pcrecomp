@@ -157,6 +157,9 @@ def scope_table(read, table, levels, tables=()):
         # A table may end directly against unrelated constants.
         if k and (not read(handler, 1) or (flt and not read(flt, 1))):
             break
+        # Or against padding and a vtable: disasm32.seh_entries has the story.
+        if k and flt and enclosing != 0xFFFFFFFF and b'\x8b\x65' not in read(handler, 16):
+            break
         out.append((flt, handler))
     return out
 
