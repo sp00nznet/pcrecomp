@@ -1593,13 +1593,19 @@ RECOMP_WEAK void (*recomp_trap_hook)(uint32_t code, uint32_t va);
  * function a stack frame to pop after the call, so the call is no longer a
  * tail call. Native compilers jump anyway; wasm (-mtail-call) does not, and a
  * loop split across functions then overflows the browser's stack. */
-/* A lifted RECOMP_ITAIL is always followed by a return (lift32, generate),
- * so the call may return for it: clang's musttail makes it a jump, which wasm
- * needs (-mtail-call) and native code gets anyway. The registers are already
- * out, so skipping the caller's RECOMP_REGS_IN/OUT changes nothing. */
+/* Clang's musttail returns straight to our caller. The registers are
+ * already out, but in a body with an exception frame the generated return
+ * also runs RECOMP_EH_LEAVE. Skipping it leaves a pointer to dead stack
+ * storage in the runtime's list (Hellbender's MFC window procedure after
+ * saving). RECOMP_EH_FRAME shadows this constant so only those bodies
+ * make an ordinary call and reload the registers before returning. */
+enum { recomp_body_has_frame = 0 };
 #if defined(__clang__) && defined(__has_attribute)
 #if __has_attribute(musttail)
-#define RECOMP_TAIL_CALL(fn) __attribute__((musttail)) return (fn)()
+#define RECOMP_TAIL_CALL(fn) do { \
+    if (!recomp_body_has_frame) __attribute__((musttail)) return (fn)(); \
+    (fn)(); RECOMP_REGS_IN(); \
+} while (0)
 #endif
 #endif
 #ifndef RECOMP_TAIL_CALL
@@ -1690,6 +1696,7 @@ void recomp_eh_resume(recomp_ehframe_t* f, uint32_t resume);
  * indirect call or jump to an address that has no dispatch entry; the miss
  * goes to recomp_eh_jump_hook, which longjmps here. */
 #define RECOMP_EH_FRAME(off_, list_)                                          \
+    enum { recomp_body_has_frame = 1 };   /* RECOMP_ITAIL comes back */       \
     recomp_ehframe_t _ehf;                                                    \
     _ehf.entry_esp = g_esp;                                                   \
     _ehf.func = g_cur_func;                                                   \
