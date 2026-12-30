@@ -88,13 +88,44 @@ void hle_reg_set_dword(uint32_t root, const char *path, const char *name, uint32
     set_value(subkey(root_of(root), path, 1), name, REG_DWORD, &v, 4);
 }
 
+/* Read one complete record, including an unterminated last line. MinGW
+ * lacks getline. A short read must not turn a prefix into a saved value. */
+static int reg_line(FILE *f, char **line, size_t *cap) {
+    size_t n = 0;
+    for (;;) {
+        int c = fgetc(f);
+        if (c == EOF && (!n || ferror(f))) return 0;
+        if (n == *cap) {
+            if (*cap > SIZE_MAX / 2) return 0;
+            size_t next = *cap ? *cap * 2 : 2048;
+            char *p = realloc(*line, next);
+            if (!p) return 0;
+            *line = p, *cap = next;
+        }
+        if (c == '\n' || c == EOF) {
+            if (n && (*line)[n - 1] == '\r') n--;
+            (*line)[n] = 0;
+            return 1;
+        }
+        (*line)[n++] = (char)c;
+    }
+}
+
+static int hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
 /* the file: HKEY_LOCAL_MACHINE\SOFTWARE\x\name=sz:text | dword:0x1 | hex:0a0b */
 void hle_reg_load(const char *file) {
     FILE *f = fopen(file, "r");
-    char line[2048];
+    char *line = NULL;
+    size_t cap = 0;
     g_reg_file = file;
-    while (f && fgets(line, sizeof line, f)) {
-        line[strcspn(line, "\r\n")] = 0;
+    if (!f) return;
+    while (reg_line(f, &line, &cap)) {
         char *eq = strchr(line, '='), *colon = eq ? strchr(eq, ':') : NULL;
         if (!eq || !colon) continue;
         *eq = 0, *colon = 0;
@@ -104,16 +135,24 @@ void hle_reg_load(const char *file) {
         int r = root_index(line);
         if (r < 0) continue;
         rkey_t *k = subkey(&g_roots[r], name == bs + 1 ? "" : bs + 1, 1);
-        if (!strcmp(eq + 1, "sz")) set_value(k, name, REG_SZ, colon + 1, (uint32_t)strlen(colon + 1) + 1);
+        size_t len = strlen(colon + 1);
+        if (len > UINT32_MAX - 3u) continue;  /* size, string terminator and set_value's two spare bytes */
+        if (!strcmp(eq + 1, "sz")) set_value(k, name, REG_SZ, colon + 1, (uint32_t)len + 1);
         else if (!strcmp(eq + 1, "dword")) { uint32_t v = (uint32_t)strtoul(colon + 1, NULL, 0); set_value(k, name, REG_DWORD, &v, 4); }
         else {
-            uint8_t buf[1024];
-            uint32_t n = 0;
-            for (const char *p = colon + 1; p[0] && p[1] && n < sizeof buf; p += 2) { unsigned b; sscanf(p, "%2x", &b); buf[n++] = (uint8_t)b; }
-            set_value(k, name, REG_BINARY, buf, n);
+            /* Decode in place. An odd length or a bad digit invalidates the whole value. */
+            char *hex = colon + 1;
+            size_t i = 0;
+            for (; i + 1 < len; i += 2) {
+                int hi = hex_digit(hex[i]), lo = hex_digit(hex[i + 1]);
+                if (hi < 0 || lo < 0) break;
+                hex[i / 2] = (char)((hi << 4) | lo);
+            }
+            if (i == len) set_value(k, name, REG_BINARY, hex, (uint32_t)(len / 2));
         }
     }
-    if (f) fclose(f);
+    free(line);
+    fclose(f);
 }
 static void save_key(FILE *f, rkey_t *k, const char *path) {
     for (value_t *v = k->values; v; v = v->next) {
