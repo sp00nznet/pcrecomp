@@ -2911,7 +2911,9 @@ void KERNEL_OPENFILE(CPU *cpu) {
 
     char host[320];
     int mapped = map_guest_path(name, host, sizeof host);
-    if (style & 0x4000) {                    /* OF_EXIST: report, don't keep open */
+    if (style & 0x0100) {                   /* OF_PARSE only fills OFSTRUCT */
+        cpu->ax = mapped ? 0 : 0xFFFF;
+    } else if (style & 0x4000) {              /* OF_EXIST: open and close */
         FILE *f = mapped ? fopen(host, "rb") : NULL;
         if (f) fclose(f);
         cpu->ax = f ? 1 : 0xFFFF;
@@ -2921,7 +2923,7 @@ void KERNEL_OPENFILE(CPU *cpu) {
     }
     /* OFSTRUCT: cBytes, fFixedDisk, nErrCode, reserved[4], szPathName[128] */
     if (bseg) {
-        mem_write8(cpu, bseg, boff, (uint8_t)sizeof(name));
+        mem_write8(cpu, bseg, boff, 136);
         mem_write16(cpu, bseg, (uint16_t)(boff + 2), (uint16_t)(cpu->ax == 0xFFFF ? 2 : 0));
         int i = 0;
         for (; name[i] && i < 127; i++) mem_write8(cpu, bseg, (uint16_t)(boff + 8 + i), (uint8_t)name[i]);
