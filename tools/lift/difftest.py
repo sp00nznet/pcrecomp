@@ -50,6 +50,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
@@ -1096,6 +1097,20 @@ def compilers():
     return found
 
 
+@lru_cache(maxsize=None)
+def math_libs(cc):
+    # Clang targeting the MSVC runtime gets math from the CRT. With -lm it
+    # asks link.exe for m.lib. MinGW on the same machine still accepts -lm.
+    if sys.platform == 'win32':
+        try:
+            target = subprocess.check_output([cc, '-dumpmachine'], stderr=subprocess.DEVNULL, timeout=5)
+            if b'-windows-msvc' in target:
+                return ()
+        except (OSError, subprocess.SubprocessError):
+            pass  # Unknown driver: keep the original link line.
+    return ('-lm',)
+
+
 def run_lifted(cases, workdir, keep):
     src = os.path.join(workdir, 'difftest.c')
     exe = os.path.join(workdir, 'difftest.exe')
@@ -1109,7 +1124,7 @@ def run_lifted(cases, workdir, keep):
     # rather than the first that exists.
     err = ''
     for cc in compilers():
-        r = subprocess.run([cc, '-O0', '-g', '-w', '-I', include, src, '-o', exe, '-lm'],
+        r = subprocess.run([cc, '-O0', '-g', '-w', '-I', include, src, '-o', exe, *math_libs(cc)],
                            capture_output=True, text=True)
         if r.returncode == 0:
             break
@@ -1522,7 +1537,8 @@ def build_harness(body, name, workdir, defines, funcs_h, base, imglen):
                                      hdr=FN_CASE.size))
         for cc in compilers():
             r = subprocess.run([cc, '-O1', '-w', '-I', rt] + ['-D' + d for d in defines]
-                               + [body_c, main_c, '-o', exe, '-lm'], capture_output=True, text=True)
+                               + [body_c, main_c, '-o', exe, *math_libs(cc)],
+                               capture_output=True, text=True)
             if r.returncode == 0:
                 return exe
             missing = set(re.findall(r"undefined reference to `(\w+)'", r.stderr)) - set(extra)
