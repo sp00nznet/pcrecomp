@@ -16,6 +16,13 @@
 /* Every file binary, as on POSIX: the game's data, the PE image, saves. */
 __attribute__((constructor)) static void binary_files(void) { _set_fmode(_O_BINARY); }
 
+/* The Microsoft CRT rename fails when the destination exists. */
+int hle_win_replace_file(const char *src, const char *dst) {
+    DWORD attr = GetFileAttributesA(dst);
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT)) return 0;
+    return MoveFileExA(src, dst, MOVEFILE_REPLACE_EXISTING) != 0;
+}
+
 long sysconf(int name) {
     SYSTEM_INFO si;
     if (name != _SC_NPROCESSORS_ONLN) return -1;

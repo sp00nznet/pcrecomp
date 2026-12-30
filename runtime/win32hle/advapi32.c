@@ -9,15 +9,23 @@
  * (hle_reg_load/hle_reg_save: one "key\name=type:value" per line).
  */
 #define _GNU_SOURCE
+#if !defined(_WIN32) && !defined(_FILE_OFFSET_BITS)
+#define _FILE_OFFSET_BITS 64  /* lstat needs the full inode number even in a 32-bit build */
+#endif
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include "win32hle.h"
 
 #define ERROR_SUCCESS        0u
 #define ERROR_FILE_NOT_FOUND 2u
+#define ERROR_NOT_ENOUGH_MEMORY 8u
+#define ERROR_REGISTRY_IO_FAILED 1016u
 #define ERROR_MORE_DATA    234u
 #define ERROR_NO_MORE_ITEMS 259u
 #define REG_SZ     1u
@@ -61,18 +69,36 @@ static value_t *find_value(rkey_t *k, const char *name, int create) {
     while (v && strcasecmp(v->name, name)) v = v->next;
     if (!v && create) {
         v = (value_t *)calloc(1, sizeof *v);
+        if (!v) return NULL;
         snprintf(v->name, sizeof v->name, "%s", name);
         v->next = k->values, k->values = v;
     }
     return v;
 }
-static void set_value(rkey_t *k, const char *name, uint32_t type, const void *data, uint32_t size) {
+static int reg_save(void);
+static uint32_t store_value(rkey_t *k, const char *name, uint32_t type, const void *data, uint32_t size, int persist) {
+    if (size > UINT32_MAX - 2) return ERROR_NOT_ENOUGH_MEMORY;
+    uint8_t *bytes = malloc(size + 2);
+    if (!bytes) return ERROR_NOT_ENOUGH_MEMORY;
+    if (size) memcpy(bytes, data, size);
+    bytes[size] = bytes[size + 1] = 0;
     value_t *v = find_value(k, name, 1);
-    free(v->data);
-    v->data = (uint8_t *)malloc(size + 2);
-    memcpy(v->data, data, size);
-    v->data[size] = v->data[size + 1] = 0;
-    v->type = type, v->size = size;
+    if (!v) { free(bytes); return ERROR_NOT_ENOUGH_MEMORY; }
+    value_t old = *v;
+    v->data = bytes, v->type = type, v->size = size;
+    if (persist && !reg_save()) {
+        /* Don't let a later successful write commit a failed change. A new
+         * value was prepended by find_value and has no previous buffer. */
+        free(bytes);
+        if (old.data) *v = old;
+        else k->values = v->next, free(v);
+        return ERROR_REGISTRY_IO_FAILED;
+    }
+    free(old.data);
+    return ERROR_SUCCESS;
+}
+static void set_value(rkey_t *k, const char *name, uint32_t type, const void *data, uint32_t size) {
+    store_value(k, name, type, data, size, 0);            /* seed or load, without saving */
 }
 
 static int root_index(const char *name) {
@@ -167,12 +193,37 @@ static void save_key(FILE *f, rkey_t *k, const char *path) {
         save_key(f, c, p);
     }
 }
-static void reg_save(void) {
-    if (!g_reg_file) return;
-    FILE *f = fopen(g_reg_file, "w");
-    if (!f) return;
-    for (int i = 0; i < 6; i++) save_key(f, &g_roots[i], g_root_names[i]);
-    fclose(f);
+/* Stage beside the destination so replacement stays on the same filesystem.
+ * In particular, a full disk can first show up at fflush or fclose. */
+static int reg_save(void) {
+    if (!g_reg_file) return 1;
+#ifndef _WIN32
+    struct stat st;
+    if (lstat(g_reg_file, &st) == 0) {
+        if (!S_ISREG(st.st_mode) || access(g_reg_file, W_OK)) return 0;
+    } else if (errno != ENOENT) return 0;
+#endif
+    size_t n = strlen(g_reg_file) + sizeof ".XXXXXX";
+    char *tmp = malloc(n);
+    if (!tmp) return 0;
+    snprintf(tmp, n, "%s.XXXXXX", g_reg_file);
+    int fd = mkstemp(tmp);
+    if (fd < 0) { free(tmp); return 0; }
+    int ok = 0;
+    FILE *f = fdopen(fd, "w");
+    if (f) {
+        for (int i = 0; i < 6; i++) save_key(f, &g_roots[i], g_root_names[i]);
+        ok = !ferror(f) && fflush(f) == 0 && fsync(fd) == 0;
+        if (fclose(f)) ok = 0;
+    } else close(fd);
+#ifdef _WIN32
+    if (ok) ok = hle_win_replace_file(tmp, g_reg_file);
+#else
+    if (ok) ok = rename(tmp, g_reg_file) == 0;
+#endif
+    if (!ok) remove(tmp);
+    free(tmp);
+    return ok;
 }
 
 static uint32_t open_key(uint32_t parent, const char *path, uint32_t out, int create) {
@@ -211,22 +262,31 @@ static void r_RegQueryValueExA(void) {                   /* (key, name, 0, &type
 static void r_RegSetValueExA(void) {                     /* (key, name, 0, type, data, size) */
     rkey_t *k = root_of(A32(0));
     if (!k) RET(6u, 6);
-    set_value(k, ASTR(1), A32(3), APTR(4), A32(5));
-    reg_save();
-    RET(ERROR_SUCCESS, 6);
+    RET(store_value(k, ASTR(1), A32(3), APTR(4), A32(5), 1), 6);
 }
 static void r_RegDeleteValueA(void) {
     rkey_t *k = root_of(A32(0));
-    for (value_t **v = k ? &k->values : NULL; v && *v; v = &(*v)->next)
-        if (!strcasecmp((*v)->name, ASTR(1) ? ASTR(1) : "")) { value_t *d = *v; *v = d->next; free(d->data); free(d); reg_save(); RET(0, 2); }
+    for (value_t **v = k ? &k->values : NULL; v && *v; v = &(*v)->next) {
+        if (strcasecmp((*v)->name, ASTR(1) ? ASTR(1) : "")) continue;
+        value_t *d = *v;
+        *v = d->next;
+        if (!reg_save()) { *v = d; RET(ERROR_REGISTRY_IO_FAILED, 2); }
+        free(d->data);
+        free(d);
+        RET(ERROR_SUCCESS, 2);
+    }
     RET(ERROR_FILE_NOT_FOUND, 2);
 }
 static void r_RegDeleteKeyA(void) {                      /* (key, sub): a key without subkeys */
     rkey_t *k = root_of(A32(0)), *d = k ? subkey(k, ASTR(1), 0) : NULL;
     if (!d || d->child || !d->parent) RET(ERROR_FILE_NOT_FOUND, 2);
-    for (rkey_t **c = &d->parent->child; *c; c = &(*c)->next) if (*c == d) { *c = d->next; break; }
-    reg_save();
-    RET(ERROR_SUCCESS, 2);
+    for (rkey_t **c = &d->parent->child; *c; c = &(*c)->next) {
+        if (*c != d) continue;
+        *c = d->next;
+        if (!reg_save()) { *c = d; RET(ERROR_REGISTRY_IO_FAILED, 2); }
+        RET(ERROR_SUCCESS, 2);
+    }
+    RET(ERROR_FILE_NOT_FOUND, 2);
 }
 static void r_RegEnumKeyExA(void) {                      /* (key, index, name, &nameN, 0, class, &classN, &time) */
     rkey_t *k = root_of(A32(0)), *c = k ? k->child : NULL;
