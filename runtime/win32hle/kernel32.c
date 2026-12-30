@@ -208,10 +208,27 @@ static local_mem **local_slot(uint32_t addr) {
     while (*s && (*s)->addr != addr) s = &(*s)->next;
     return s;
 }
-static local_mem *local_block(uint32_t h) {
+/* A block at an address still listed was freed by another family (HeapFree
+ * on a local pointer): the old entry goes. */
+static void local_link(local_mem *b) {
+    local_mem **s = local_slot(b->addr), *old = *s;
+    b->next = old ? old->next : NULL;
+    *s = b;
+    if (old && old->handle == old->addr) free(old);      /* a movable one still has its handle */
+}
+static local_mem *local_known(uint32_t h) {
     local_mem *b = hle_handle_obj(h, HLE_H_LOCAL);
     if (!b) b = *local_slot(h);
     return b && b->handle == h ? b : NULL;
+}
+/* Local and global memory are one heap on Win32, and a program may free one
+ * with the other: a block GlobalAlloc or HeapAlloc made is a fixed one here. */
+static local_mem *local_block(uint32_t h) {
+    local_mem *b = local_known(h);
+    if (b || h < 0x10000u || !blk_ok(hle_ptr(h)) || *local_slot(h) || !(b = calloc(1, sizeof *b))) return b;
+    b->addr = b->handle = h;
+    local_link(b);
+    return b;
 }
 static void local_release(void *obj) {
     local_mem *b = obj;
@@ -224,7 +241,7 @@ static uint32_t local_alloc(uint32_t flags, uint32_t size) {
     if (!b) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; return 0; }
     b->addr = hle_va(blk_alloc(size, flags & LMEM_ZEROINIT));
     if (!b->addr) { free(b); g_last_error = ERROR_NOT_ENOUGH_MEMORY; return 0; }
-    *local_slot(b->addr) = b;
+    local_link(b);
     if (flags & LMEM_MOVEABLE) {
         hle_handle_set_closer(HLE_H_LOCAL, local_release);
         b->handle = hle_handle_alloc(HLE_H_LOCAL, b);
@@ -263,8 +280,7 @@ static void k_LocalReAlloc(void) {
     if (!q) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; RET(0, 3); }
     *local_slot(b->addr) = b->next;
     b->addr = hle_va(q);
-    b->next = NULL;
-    *local_slot(b->addr) = b;
+    local_link(b);
     if (fixed) b->handle = b->addr;
     RET(b->handle, 3);
 }
@@ -292,11 +308,13 @@ static void k_LocalSize(void) {
 }
 
 static void k_GlobalAlloc(void) { RETP(blk_alloc(A32(1), (A32(0) & 0x40u) != 0), 2); }
-static void k_GlobalFree(void)  { blk_free(APTR(0)); RET(0, 1); }
-static void k_GlobalReAlloc(void){ RETP(blk_realloc(APTR(0), A32(1), (A32(2) & 0x40u) != 0), 3); }
-static void k_GlobalLock(void)  { RETP(APTR(0), 1); }        /* GMEM_FIXED: the handle is the pointer */
-static void k_GlobalUnlock(void){ RET(1, 1); }
-static void k_GlobalSize(void)  { RET(blk_size(APTR(0)), 1); }
+/* A LocalAlloc handle given to these goes to its own family. */
+#define LOCAL_TOO(shim) if (local_known(A32(0))) { shim(); return; }
+static void k_GlobalFree(void)  { LOCAL_TOO(k_LocalFree) blk_free(APTR(0)); RET(0, 1); }
+static void k_GlobalReAlloc(void){ LOCAL_TOO(k_LocalReAlloc) RETP(blk_realloc(APTR(0), A32(1), (A32(2) & 0x40u) != 0), 3); }
+static void k_GlobalLock(void)  { LOCAL_TOO(k_LocalLock) RETP(APTR(0), 1); }        /* GMEM_FIXED: the handle is the pointer */
+static void k_GlobalUnlock(void){ LOCAL_TOO(k_LocalUnlock) RET(1, 1); }
+static void k_GlobalSize(void)  { LOCAL_TOO(k_LocalSize) RET(blk_size(APTR(0)), 1); }
 static void k_GlobalHandle(void){ RET(A32(0), 1); }
 
 /* --- virtual memory ---

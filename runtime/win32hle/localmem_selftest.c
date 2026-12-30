@@ -63,6 +63,21 @@ int main(void) {
     h = alloc(2, 0);
     ok("discarded allocation", h && !one("LocalLock", h) && hle_get_last_error() == 157);
     ok("free discarded", !one("LocalFree", h));
+
+    /* One heap: a block of one family freed, locked or sized by the other. */
+    fixed = alloc(0, 16);
+    ok("GlobalFree of a local block", !one("GlobalFree", fixed));
+    uint32_t again = alloc(0, 16), more = alloc(0, 16);
+    ok("its address can be used again", again && more && one("LocalHandle", again) == again && one("LocalHandle", more) == more);
+    ok("free both again", !one("LocalFree", again) && !one("LocalFree", more));
+    uint32_t global = hle_call_guest(hle_resolve("GlobalAlloc"), 2, (uint32_t[]){ 0, 24 });
+    ok("LocalSize of a global block", one("LocalSize", global) == 24);
+    ok("LocalFree of a global block", !one("LocalFree", global));
+    h = alloc(2, 16);
+    p = one("GlobalLock", h);
+    ok("GlobalLock of a movable local block", p && p != h && one("LocalHandle", p) == h && one("GlobalSize", h) == 16);
+    ok("GlobalFree of it", !one("GlobalUnlock", h) && !one("GlobalFree", h) && !one("LocalLock", h));
+    ok("not a block", one("LocalFree", 0x104) == 0x104 && hle_get_last_error() == 6);
     mach_leave();
     return fails != 0;
 }
