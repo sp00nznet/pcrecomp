@@ -1562,7 +1562,7 @@ def run_harness(exe, workdir, img, cases, skips):
             if not p:
                 continue
             if p[0] == 'C':
-                cur = int(p[1]); out[cur] = {'regs': {}, 'mem': {}, 'st': [], 'depth': 0, 'eflags': 0}
+                cur = int(p[1]); out[cur] = {'stop': 'missing', 'regs': {}, 'mem': {}, 'st': [], 'depth': 0, 'eflags': 0}
             elif cur is None:
                 continue
             elif p[0] == 'S':
@@ -1587,8 +1587,8 @@ def near(a, b, rel):
 
 
 def fn_diff(lifted, real):
-    """What two runs of one function disagree on. Only a reference fault or
-    hang permits the harness to skip a case."""
+    """What two runs of one function disagree on. A fault on both sides, or a
+    reference fault or hang paired with a harness skip, is agreement."""
     if real['stop'] in ('fault', 'hang'):
         return [] if lifted['stop'] in (real['stop'], 'skip') else [('stop', lifted['stop'], real['stop'])]
     st = lambda s: s if isinstance(s, str) else ('ret' if s == FN_RET else f'{s:08X}')
@@ -1622,22 +1622,19 @@ def fn_diff(lifted, real):
 
 
 def test_function(base, img, va, body, cases, workdir, defines, funcs_h, show=3):
-    """Return (differences, cases compared), excluding skipped inputs."""
+    """(cases that differ, cases run) for one lifted body; prints each difference."""
     name = 'sub_%08X' % va
     insns = body_insns(body)
     real = [uc_function(base, img, va, insns, c) for c in cases]
     exe = build_harness(body, name, workdir, defines, funcs_h, base, len(img))
     skips = [r['stop'] in ('fault', 'hang') for r in real]
     got = run_harness(exe, workdir, img, cases, skips)
-    bad = skipped = 0
+    # Only an acknowledged skip reduces the count. A missing or incomplete
+    # harness result is still a difference, even on a reference fault.
+    skipped = sum(skip and got.get(i, {}).get('stop') == 'skip' for i, skip in enumerate(skips))
+    bad = 0
     for i, (c, r) in enumerate(zip(cases, real)):
-        result = got.get(i, {})
-        if 'stop' not in result:
-            result = {'stop': 'missing'}
-        if skips[i] and result['stop'] == 'skip':
-            skipped += 1
-            continue
-        fields = fn_diff(result, r)
+        fields = fn_diff(got.get(i, {'stop': 'missing'}), r)
         if not fields:
             continue
         bad += 1
