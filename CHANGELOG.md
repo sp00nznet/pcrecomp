@@ -5,6 +5,10 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### win32hle screen: `hle_screen_host_cursor`, the host's pointer for a guest's cursors
+- 1: a cursor from the guest's own resources is shown as the host's pointer, as a system cursor already is: Red Alert
+  2's menu arrow, a copy of Windows 95's, becomes the desktop's arrow. 0 (the default): nothing changes.
+
 ### recomp32: CPUID answers on every host
 - `CPUID` did nothing unless built with MSVC: the registers kept what they held, and a library's test for MMX got its
   answer by chance. Caesar IV's Bink 1.6 took its path for processors without MMX, and its movies came out darker,

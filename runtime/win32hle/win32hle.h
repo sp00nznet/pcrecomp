@@ -415,6 +415,7 @@ extern void (*hle_screen_poll_hook)(void);
 int hle_screen_relative(void);
 void hle_screen_title(const char *title);
 extern int (*hle_screen_cursor_hook)(void);   /* nonzero: show the cursor the guest set (its Win32 menus); unset: the game draws its own */
+void hle_screen_host_cursor(int on);       /* 1: the host's own pointer for the guest's cursors too, not those in its resources */
 /* Optional: a part of the w x h picture to fill the window with (*x, *y, *cw, *ch); nonzero
  * when it should. The whole picture is still drawn, larger, its rest off the window, so
  * the mouse maps through the same rectangle (a Red Alert 2 menu centred on a big screen). */
