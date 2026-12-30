@@ -191,20 +191,45 @@ static void absolute(const char *host, char *out, size_t n) {
     char cwd[768];
     if (HLE_HOST_ABS(host) || !getcwd(cwd, sizeof cwd)) snprintf(out, n, "%s", host);
     else snprintf(out, n, "%s/%s", cwd, strcmp(host, ".") ? host : "");
-    size_t l = strlen(out);
-    while (l > 1 && out[l - 1] == '/') out[--l] = 0;
+    /* normalize_absolute handles trailing slashes, including the one in C:/. */
 }
 
+#ifdef _WIN32
+static int drive_absolute(const char *p) {
+    int letter = p[0] | 0x20;
+    return letter >= 'a' && letter <= 'z' && p[1] == ':' && p[2] == '/';
+}
+#endif
+
 static int under(const char *path, const char *dir) {
+#ifdef _WIN32
+    if (drive_absolute(dir)) {
+        if (!drive_absolute(path) || (path[0] | 0x20) != (dir[0] | 0x20)) return 0;
+        path += 2;
+        dir += 2;
+    }
+#endif
     size_t l = strlen(dir);
     if (l == 1 && dir[0] == '/') return path[0] == '/';
     return !strncmp(path, dir, l) && (path[l] == '/' || !path[l]);
 }
 
-/* Lexically canonicalize an absolute POSIX path without resolving symlinks.
+/* Lexically canonicalize an absolute host path without resolving symlinks.
  * This is used for overlay prefix classification, not filesystem isolation. */
 static int normalize_absolute(const char *path, char *out, size_t n) {
-    if (!path || path[0] != '/' || !n) return 0;
+    if (!path || !n) return 0;
+#ifdef _WIN32
+    /* win/posix.c gives us C:/... . Normalize from the slash so that
+     * a parent can never remove the drive. */
+    if (drive_absolute(path)) {
+        if (n <= 2) return 0;
+        memcpy(out, path, 2);
+        out += 2;
+        path += 2;
+        n -= 2;
+    }
+#endif
+    if (path[0] != '/') return 0;
     if (snprintf(out, n, "/") >= (int)n) return 0;
     const char *p = path;
     while (*p == '/') p++;
