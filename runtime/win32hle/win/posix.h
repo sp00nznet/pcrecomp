@@ -34,8 +34,7 @@ int hle_win_font_file(char *path, size_t n, const wchar_t *const *names);  /* fi
 #define HLE_HOST_ABS(p) ((p)[0] == '/' || ((p)[0] && (p)[1] == ':'))
 ssize_t readlink(const char *path, char *buf, size_t n);   /* "/proc/self/exe" only */
 
-int hle_win_replace(const char *from, const char *to);   /* rename, over a file that is there */
-#define HLE_REPLACE_FILE hle_win_replace
+#define HLE_REPLACE_FILE(from, to) (hle_win_replace_file(from, to) ? 0 : (errno = EACCES, -1))   /* as rename answers */
 
 #define UTIME_OMIT ((1l << 30) - 2l)
 int futimens(int fd, const struct timespec ts[2]);   /* access, write */
