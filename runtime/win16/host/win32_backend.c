@@ -2287,7 +2287,7 @@ void USER_RELEASEDC(CPU *cpu) {
 static void write_msg(CPU *cpu, uint16_t mseg, uint16_t moff, const MSG *m) {
     if (getenv("RECOMP_LOG_ACCEL") && m->message >= WM_KEYFIRST && m->message <= WM_KEYLAST)
         fprintf(stderr, "[key] msg %04X vk %02X\n", m->message, (unsigned)m->wParam);
-    mem_write16(cpu, mseg, (uint16_t)(moff +  0), put_hwnd(m->hwnd));
+    mem_write16(cpu, mseg, (uint16_t)(moff +  0), m->hwnd ? put_hwnd(m->hwnd) : 0);
     mem_write16(cpu, mseg, (uint16_t)(moff +  2), (uint16_t)m->message);
     mem_write16(cpu, mseg, (uint16_t)(moff +  4), (uint16_t)m->wParam);
     mem_write16(cpu, mseg, (uint16_t)(moff +  6), (uint16_t)(m->lParam & 0xFFFF));
@@ -2305,8 +2305,10 @@ void USER_GETMESSAGE(CPU *cpu) {
     UINT lo       = b_a16(cpu, 2), hi = b_a16(cpu, 0);
     MSG m;
     BOOL r = GetMessageA(&m, filt, lo, hi);
-    if (r) write_msg(cpu, mseg, moff, &m);
-    cpu->ax = (uint16_t)(r ? 1 : 0);
+    /* GetMessage also fills MSG when returning zero for WM_QUIT.
+       A negative return is an error and leaves no valid MSG to copy. */
+    if (r != -1) write_msg(cpu, mseg, moff, &m);
+    cpu->ax = (uint16_t)r;
     b_ret(cpu, 10);   /* lpMsg(4)+hWnd(2)+min(2)+max(2) */
 }
 
