@@ -573,6 +573,19 @@ class NELifter(Lifter):
             self._emit(f'{func_name}(cpu);', orig)
             return
 
+        # Win16 MFC compares a saved WNDPROC's segment with its own.
+        # The word on disk is a chain link (or FFFF), just as in push SEG.
+        # Look only at the immediate, even when the address also has a fixup.
+        if m == 'cmp' and op2 and op2.type == OpType.IMM16:
+            ann = self._get_reloc_at(self._imm_start(inst, m, op1, op2))
+            if ann:
+                r = ann.reloc
+                if (r.src_type == 2 and (r.flags & 3) == 0 and not r.additive
+                        and r.target_seg in self.seg_by_index):
+                    self._emit(f'flags_cmp16(cpu, {_read(op1)}, SEG_{r.target_seg});',
+                               f'{orig} -- selector for seg{r.target_seg}')
+                    return
+
         # --- Relocated immediates: `mov reg/mem, SELECTOR|OFFSET of symbol` ---
         # The immediate in the original bytes is a placeholder (0xFFFF); the real
         # value comes from the relocation. gen_image patches these in DATA, but
