@@ -176,6 +176,18 @@ static win_t *W(uint32_t h) {
     return i < MAX_WIN && g_win[i].used && g_win[i].hwnd == h ? &g_win[i] : NULL;
 }
 
+/* A 32-bit Windows program can address a window by its low word.
+ * Hellbender passes just that much of its callback HWND to MCI. The
+ * queue, filters and window procedure need the full handle (MFC uses
+ * it as a key). Keep thread messages and HWND_BROADCAST as they are. */
+static uint32_t message_hwnd(uint32_t h) {
+    if (h && h < 0xFFFFu) {
+        win_t *x = W(0x00010000u | h);
+        if (x) return x->hwnd;
+    }
+    return h;
+}
+
 /* ---- calling window procedures ----
  * hle_proc_hook sees every message a window procedure is given (a test
  * driver watching for a button's click). */
@@ -214,6 +226,7 @@ static void deliver_sent(void) {
         }
 }
 uint32_t hle_send(uint32_t h, uint32_t m, uint32_t w, uint32_t l) {
+    h = message_hwnd(h);
     win_t *x = W(h);
     if (!x) return 0;
     if (!x->thread || x->thread == hle_thread_id()) return call_proc(x->proc, h, m, w, l);
@@ -248,6 +261,7 @@ static void q_push_to(uint32_t h, uint32_t m, uint32_t w, uint32_t l, uint32_t t
     g_q[g_qn++] = x;
 }
 static void q_push(uint32_t h, uint32_t m, uint32_t w, uint32_t l) {
+    h = message_hwnd(h);
     win_t *x = W(h == 0xFFFFu ? hle_first_hwnd() : h);   /* HWND_BROADCAST: the top-level windows, the game's */
     q_push_to(h, m, w, l, x ? x->thread : 0);
 }
@@ -523,6 +537,7 @@ static int matches(const msg_t *m, uint32_t hwnd, uint32_t lo, uint32_t hi) {
 }
 
 static int next_message(msg_t *out, uint32_t hwnd, uint32_t lo, uint32_t hi, int remove) {
+    hwnd = message_hwnd(hwnd);
     deliver_sent();
     /* drop the dead (messages to destroyed windows) */
     while (g_qn && g_q[0].message == 0xFFFFFFFFu) memmove(g_q, g_q + 1, sizeof g_q[0] * (size_t)--g_qn);
@@ -699,7 +714,7 @@ static void u_TranslateMessage(void) {
     RET(0, 1);
 }
 static void u_DispatchMessageA(void) {
-    uint32_t lp = A32(0), h = MEM32(lp), m = MEM32(lp + 4);
+    uint32_t lp = A32(0), h = message_hwnd(MEM32(lp)), m = MEM32(lp + 4);
     if (m == WM_TIMER && MEM32(lp + 12)) {               /* a TIMERPROC */
         uint32_t a[4] = { h, WM_TIMER, MEM32(lp + 8), hle_ticks_ms() };
         RET(hle_call_guest(MEM32(lp + 12), 4, a), 1);
@@ -1626,7 +1641,7 @@ static void u_CreateWindowExA(void) {
                           A32(8), A32(9), A32(10), A32(11)), 12);
 }
 static void u_DestroyWindow(void) { int ok = W(A32(0)) != NULL; destroy(A32(0)); RET((uint32_t)ok, 1); }
-static void u_IsWindow(void) { RET(W(A32(0)) != NULL, 1); }
+static void u_IsWindow(void) { RET(W(message_hwnd(A32(0))) != NULL, 1); }
 static void u_IsWindowVisible(void) { win_t *x = W(A32(0)); RET(x && visible(x), 1); }
 static void u_IsWindowEnabled(void) { win_t *x = W(A32(0)); RET(x && !(x->style & WS_DISABLED), 1); }
 static void u_EnableWindow(void) {
