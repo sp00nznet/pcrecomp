@@ -1174,6 +1174,13 @@ extern RECOMP_HOSTDATA double  g_stbuf[X87_RING], *g_stp;
 extern RECOMP_HOSTDATA int64_t g_sti64buf[X87_RING], *g_sti64p;
 void recomp_x87_recentre(void);
 #define g_st_i64 g_sti64p
+/* The host can recentre the ring with a depth already in g_fp_top.
+ * Locally held pushes have yet to move either pointer. */
+static inline uint32_t recomp_x87_ring_depth(void) {
+    return (uint32_t)g_fp_top + (uint32_t)(g_stbuf + X87_RING / 2 - g_stp);
+}
+#define RECOMP_X87_RESET() do { RECOMP_X87_CLEAR(); g_fp_top = 0; \
+    g_stp = g_stbuf + X87_RING / 2; g_sti64p = g_sti64buf + X87_RING / 2; } while (0)
 #if defined(_MSC_VER) && !defined(__clang__)
 #define RECOMP_X87_RARE(c) (c)
 #else
@@ -1197,6 +1204,7 @@ static __forceinline void recomp_x87_flush(const double* xs, const int64_t* xsi,
 #endif
 #else
 RECOMP_SHARED_DATA int64_t g_st_i64[8] = {0};
+#define RECOMP_X87_RESET() (g_fp_top = 0)
 #endif
 
 static inline void fp_push_impl(double* st, int* top, double val) {
@@ -1218,6 +1226,7 @@ static inline double fp_pop_impl(double* st, int* top) {
 
 #if defined(RECOMP_X87_LOCAL) && defined(RECOMP_GENERATED_CODE) && defined(RECOMP_LOCAL_REGS)
 /* st(i) and its shadow: a local while the function pushed it, else the ring */
+#define RECOMP_X87_DEPTH() (recomp_x87_ring_depth() + (uint32_t)_xk)
 #define _ST(i)  (*((_xk - 1 - (i)) >= 0 ? &_xs[_xk - 1 - (i)] : &g_stp[(i) - _xk]))
 #define _STI(i) (*((_xk - 1 - (i)) >= 0 ? &_xsi[_xk - 1 - (i)] : &g_sti64p[(i) - _xk]))
 /* (eight locals at most: a ninth push hands them to the ring first) */
@@ -1225,11 +1234,13 @@ static inline double fp_pop_impl(double* st, int* top) {
     _xs[_xk] = _pv_, _xsi[_xk] = 0, _xk++; } while (0)
 #define fp_pop()     (_xk > 0 ? _xs[--_xk] : fp_pop_ring())
 #elif defined(RECOMP_X87_RING)
+#define RECOMP_X87_DEPTH() recomp_x87_ring_depth()
 #define _ST(i)  _st[i]
 #define _STI(i) g_st_i64[i]
 #define fp_push(val) fp_push_ring((val), 0)
 #define fp_pop()     fp_pop_ring()
 #else
+#define RECOMP_X87_DEPTH() g_fp_top
 #define _ST(i)  _st[i]
 #define _STI(i) g_st_i64[i]
 #define fp_push(val) fp_push_impl(_st, &_fp_top, (val))

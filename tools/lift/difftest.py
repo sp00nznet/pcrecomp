@@ -33,9 +33,8 @@ Every callee and import is a stub: a call or jump out of the function stops
 both machines, and the state is compared there. The method is Exhume's
 tools/fuzzasm.py (github.com/abedegno/exhume, MIT, abedegno), reimplemented.
 Exits 1 when the (new) gen differs from the CPU anywhere.
-Known noise: the lift's fnstsw leaves TOP (status bits 11-13) at 0, so eax
-after an fnstsw differs from the CPU's in 0x3800 -- harmless to every caller
-that tests C0-C3. Inputs that pop the empty x87 stack count as a fault.
+The x87 condition bits start clear on entry. TOP follows the stack depth.
+Inputs that pop the empty x87 stack count as a fault.
 
 Needs: unicorn, capstone (pip), and a C compiler (gcc/clang/cc, or $RECOMP_CC).
 Unicorn is GPL-2, so it is a test-time dependency only: never vendor it or link
@@ -131,6 +130,11 @@ CASES = [
     # the values stay plausible for a long time afterwards -- so a comparison
     # of values alone can pass while the model is already one slot out. These
     # cases check the balance first and the arithmetic second.
+    # Read the status before a compare, with a value on the stack, and
+    # after resetting a nonempty stack whose last comparison was equal.
+    Case('fpu.status-entry', bytes.fromhex('dfe0')),                  # fnstsw ax
+    Case('fpu.status-top', bytes.fromhex('d9ee d9e4 dd3f')),         # fldz; ftst; fnstsw [edi]
+    Case('fpu.status-init', bytes.fromhex('d9ee d9e4 dbe3 dfe0')),   # fldz; ftst; fninit; fnstsw ax
     # fld dword [esi]; fcomp dword [esi+4]; fnstsw ax -- an unordered compare
     # sets C3|C2|C0 (ah = 0x45). It used to read as "equal" (0x40).
     # fldz; fld [esi]; fst st(1); fstp [esi+8]; fstp [esi+0xc] -- the register
@@ -694,7 +698,7 @@ CASES = [
     Case('fstp.m80', bytes.fromhex('dd06' 'db3f' 'db2f' 'dd5f10'),
          mem={SCRATCH: struct.pack('<d', -1234.5678) + bytes(24)}),
     # the CRT's sin: fld; fxam (a normal: C2 set); fsin; fstp; fnstsw ax;
-    # sahf; setp cl -- stored first so TOP (which fnstsw does not model) is 0
+    # sahf; setp cl -- stored first so TOP is 0
     Case('fsin.c2', bytes.fromhex('dd06' 'd9e5' 'd9fe' 'dd1f' 'dfe0' '9e' '0f9ac1'),
          mem={SCRATCH: struct.pack('<d', 0.5) + bytes(24)}, undef=('OF',)),
     # MSVC's fprem helper: fnstenv; set a condition bit in the stored status;
@@ -1019,7 +1023,7 @@ static uint32_t out_eflags;
 
 CASE_FN = r'''
 static void case_%d(void) {   /* %s */
-    int _fpu_cmp = 0;
+    int _fpu_cmp = 1;
     uint32_t _cf = 0;
     int _df = 1;
     uint32_t _flag_a = 0, _flag_b = 0;
