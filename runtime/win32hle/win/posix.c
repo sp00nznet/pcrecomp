@@ -5,6 +5,9 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shlobj.h>
+#include <wchar.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
@@ -50,6 +53,23 @@ char *hle_win_getcwd(char *buf, size_t n) {
     char *r = _getcwd(buf, (int)n);
     for (char *c = r; c && *c; c++) if (*c == '\\') *c = '/';
     return r;
+}
+
+/* The host's Fonts directory, independent of the guest's drive mappings.
+ * SDL_ttf takes a UTF-8 path. Only the host's fixed face names go here. */
+int hle_win_font_file(char *path, size_t n, const wchar_t *const *names) {
+    wchar_t file[MAX_PATH + 32];
+    if (!n || n > INT_MAX) return 0;
+    if (SHGetFolderPathW(NULL, CSIDL_FONTS, NULL, SHGFP_TYPE_CURRENT, file) != S_OK || !file[0]) return 0;
+    size_t off = wcslen(file);
+    file[off++] = L'/';
+    for (; *names; names++) {
+        size_t len = wcslen(*names) + 1;
+        if (len > sizeof file / sizeof *file - off) continue;
+        memcpy(file + off, *names, len * sizeof *file);
+        if (_waccess(file, 4) == 0 && WideCharToMultiByte(CP_UTF8, 0, file, -1, path, (int)n, NULL, NULL)) return 1;
+    }
+    return 0;
 }
 
 ssize_t readlink(const char *path, char *buf, size_t n) {

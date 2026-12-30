@@ -8,9 +8,9 @@
  * draws nothing, and the measuring calls answer either way.
  *
  * Fonts are CreateFont's requests matched to TrueType files the way a
- * desktop's font substitution would: Arial and MS Sans Serif to Liberation
- * Sans (Arial's metrics), Times to Liberation Serif, Courier to Liberation
- * Mono, else DejaVu, found by fontconfig (fc-match) or in the usual places.
+ * desktop's font substitution would: Arial, Times New Roman and Courier New
+ * on Windows, their Liberation counterparts through fontconfig or the usual
+ * paths on Unix, and the original faces on macOS.
  */
 #define _GNU_SOURCE
 #include <stdint.h>
@@ -213,9 +213,19 @@ static void g_RemoveFontResourceA(void) { RET(1, 1); }
 const char *hle_font_file(const char *face, int bold, int italic) {
     static char path[512];
     for (int i = 0; i < g_nadded; i++) if (!strcasecmp(g_added[i].family, face)) return g_added[i].path;   /* ponytail: one file per face, its style whatever bold asks */
-    const char *family = "Liberation Sans", *style = bold && italic ? "Bold Italic" : bold ? "Bold" : italic ? "Italic" : "Regular";
-    if (!strncasecmp(face, "Times", 5) || !strcasecmp(face, "MS Serif") || !strcasecmp(face, "Georgia")) family = "Liberation Serif";
-    else if (!strncasecmp(face, "Courier", 7) || !strcasecmp(face, "Fixedsys") || !strcasecmp(face, "Terminal")) family = "Liberation Mono";
+    int serif = !strncasecmp(face, "Times", 5) || !strcasecmp(face, "MS Serif") || !strcasecmp(face, "Georgia");
+    int mono = !strncasecmp(face, "Courier", 7) || !strcasecmp(face, "Fixedsys") || !strcasecmp(face, "Terminal");
+#ifdef _WIN32
+    static const wchar_t *const sans[] = { L"arial.ttf", L"arialbd.ttf", L"ariali.ttf", L"arialbi.ttf" };
+    static const wchar_t *const times[] = { L"times.ttf", L"timesbd.ttf", L"timesi.ttf", L"timesbi.ttf" };
+    static const wchar_t *const cour[] = { L"cour.ttf", L"courbd.ttf", L"couri.ttf", L"courbi.ttf" };
+    const wchar_t *const *files = serif ? times : mono ? cour : sans;
+    int style = (bold ? 1 : 0) + (italic ? 2 : 0);
+    const wchar_t *choices[] = { files[style], files[0], sans[style], sans[0], L"segoeui.ttf", NULL };
+    return hle_win_font_file(path, sizeof path, choices) ? path : NULL;
+#else
+    const char *family = serif ? "Liberation Serif" : mono ? "Liberation Mono" : "Liberation Sans";
+    const char *style = bold && italic ? "Bold Italic" : bold ? "Bold" : italic ? "Italic" : "Regular";
     char cmd[256];
     snprintf(cmd, sizeof cmd, "fc-match -f '%%{file}' '%s:style=%s' 2>/dev/null", family, style);
     FILE *p = popen(cmd, "r");
@@ -245,6 +255,7 @@ const char *hle_font_file(const char *face, int bold, int italic) {
              bold && italic ? " Bold Italic" : bold ? " Bold" : italic ? " Italic" : "");
     if (access(path, R_OK) == 0) return path;
     return NULL;
+#endif
 }
 static font_t *FONT(uint32_t h) {
     if (h == SYSTEM_FONT || h < FONT_BASE || h - FONT_BASE >= MAX_FONTS || !g_font[h - FONT_BASE].used) {

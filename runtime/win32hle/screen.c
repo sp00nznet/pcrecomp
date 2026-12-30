@@ -824,7 +824,14 @@ void hle_screen_menu(const hle_menu_item_t *items, int n, void (*chosen)(int id)
         if (g_menu_font) TTF_CloseFont(g_menu_font);
         g_menu_font = path ? TTF_OpenFont(path, 16 * scale) : NULL;
         g_menu_scale = scale;
-        if (!g_menu_font) { fprintf(stderr, "[screen] no font for the menu: install fonts-liberation\n"); return; }
+        if (!g_menu_font) {
+#ifdef _WIN32
+            fprintf(stderr, "[screen] could not load a menu font from Windows Fonts\n");
+#else
+            fprintf(stderr, "[screen] no font for the menu: install fonts-liberation\n");
+#endif
+            return;
+        }
     }
     SDL_GetMouseState(&mx, &my);
     if (ww > 0 && wh > 0) mx = mx * pw / ww, my = my * ph / wh;
