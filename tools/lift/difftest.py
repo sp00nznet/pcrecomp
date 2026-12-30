@@ -31,12 +31,13 @@ Whole functions of a game, the original bytes against the project's gen:
 
 Function mode reports skipped inputs separately. Use --strict to require a
 supported new body for every requested address and a comparison on every
-input. Differences in the new gen always fail. The old gen is informational.
+input. The old gen is informational. A secondary entry runs its generated
+wrapper and the body it selects.
 
 Every callee and import is a stub: a call or jump out of the function stops
 both machines, and the state is compared there. The method is Exhume's
 tools/fuzzasm.py (github.com/abedegno/exhume, MIT, abedegno), reimplemented.
-A secondary entry runs its generated wrapper and the body it selects.
+Exits 1 when the (new) gen differs from the CPU anywhere.
 Known noise: the lift's fnstsw leaves TOP (status bits 11-13) at 0, so eax
 after an fnstsw differs from the CPU's in 0x3800 -- harmless to every caller
 that tests C0-C3. Inputs that pop the empty x87 stack count as a fault.
@@ -1239,6 +1240,12 @@ def gen_bodies(gen, aliases=None):
     return out
 
 
+@dataclass
+class FunctionSource:
+    text: str
+    ret_pop: int = None
+
+
 def fn_source(va, bodies, aliases):
     """The entry and its code, and (for a shared epilogue) bytes popped by ret."""
     import re
@@ -1253,16 +1260,27 @@ def fn_source(va, bodies, aliases):
             raise ValueError(f'no dispatch in sub_{owner:08X}')
         body += '\n' + bodies[va]
     elif 'g_alias_entry' not in body:
-        return body, None
+        return FunctionSource(body)
     # A shared body can unwind an existing frame. Read the actual guest return
     # address from the lifted stack instead of assuming the caller's FN_RET.
     rets = re.findall(r'/\* 0x[0-9A-F]{8}: ret\s*(0x[0-9a-fA-F]+|\d+)?\s*\*/', body)
     pops = {4 + int(n or '0', 0) for n in rets}
     if len(pops) != 1:
         if va == owner:
-            return body, None    # ordinary entry keeps the harness's usual caller
+            return FunctionSource(body)    # ordinary entry keeps the harness's usual caller
         raise ValueError(f'no unique ret cleanup in sub_{owner:08X}')
-    return body, pops.pop()
+    return FunctionSource(body, pops.pop())
+
+
+def prepare_entries(vas, bodies, aliases):
+    """Resolve against the original bodies, including owners outside vas."""
+    ready, unsupported = {}, {}
+    for va in bodies.keys() & set(vas):
+        try:
+            ready[va] = fn_source(va, bodies, aliases)
+        except ValueError as exc:
+            unsupported[va] = str(exc)
+    return ready, unsupported
 
 
 def norm_body(b):
@@ -1603,7 +1621,7 @@ def run_harness(exe, workdir, img, cases, skips):
             if not p:
                 continue
             if p[0] == 'C':
-                cur = int(p[1]); out[cur] = {'regs': {}, 'mem': {}, 'st': [], 'depth': 0, 'eflags': 0}
+                cur = int(p[1]); out[cur] = {'stop': 'missing', 'regs': {}, 'mem': {}, 'st': [], 'depth': 0, 'eflags': 0}
             elif cur is None:
                 continue
             elif p[0] == 'S':
@@ -1628,8 +1646,8 @@ def near(a, b, rel):
 
 
 def fn_diff(lifted, real):
-    """What two runs of one function disagree on. Only a reference fault or
-    hang permits the harness to skip a case."""
+    """What two runs of one function disagree on. A fault on both sides, or a
+    reference fault or hang paired with a harness skip, is agreement."""
     if real['stop'] in ('fault', 'hang'):
         return [] if lifted['stop'] in (real['stop'], 'skip') else [('stop', lifted['stop'], real['stop'])]
     st = lambda s: s if isinstance(s, str) else ('ret' if s == FN_RET else f'{s:08X}')
@@ -1662,23 +1680,21 @@ def fn_diff(lifted, real):
     return out
 
 
-def test_function(base, img, va, body, cases, workdir, defines, funcs_h, show=3, ret_pop=None):
-    """Return (differences, cases compared), excluding skipped inputs."""
+def test_function(base, img, va, body, cases, workdir, defines, funcs_h, show=3):
+    """(cases that differ, cases run) for one lifted body; prints each difference."""
     name = 'sub_%08X' % va
-    insns = body_insns(body)
+    source = body if isinstance(body, FunctionSource) else FunctionSource(body)
+    insns = body_insns(source.text)
     real = [uc_function(base, img, va, insns, c) for c in cases]
-    exe = build_harness(body, name, workdir, defines, funcs_h, base, len(img), ret_pop)
+    exe = build_harness(source.text, name, workdir, defines, funcs_h, base, len(img), source.ret_pop)
     skips = [r['stop'] in ('fault', 'hang') for r in real]
     got = run_harness(exe, workdir, img, cases, skips)
-    bad = skipped = 0
+    # Only an acknowledged skip reduces the count. A missing or incomplete
+    # harness result is still a difference, even on a reference fault.
+    skipped = sum(skip and got.get(i, {}).get('stop') == 'skip' for i, skip in enumerate(skips))
+    bad = 0
     for i, (c, r) in enumerate(zip(cases, real)):
-        result = got.get(i, {})
-        if 'stop' not in result:
-            result = {'stop': 'missing'}
-        if skips[i] and result['stop'] == 'skip':
-            skipped += 1
-            continue
-        fields = fn_diff(result, r)
+        fields = fn_diff(got.get(i, {'stop': 'missing'}), r)
         if not fields:
             continue
         bad += 1
@@ -1760,26 +1776,25 @@ def fn_main(args):
     funcs_h = lambda g: os.path.abspath(os.path.join(g, 'recomp_funcs.h')) \
         if os.path.exists(os.path.join(g, 'recomp_funcs.h')) else None
     failed = 0
+    versions = [('old', args.old, *prepare_entries(vas, old, old_aliases)),
+                ('new', args.gen, *prepare_entries(vas, new, new_aliases))]
     for va in dict.fromkeys(vas):
-        for label, gen, bodies, aliases in (('old', args.old, old, old_aliases),
-                                            ('new', args.gen, new, new_aliases)):
+        for label, gen, bodies, unsupported in versions:
             if not gen:
                 continue
             entry = f'sub_{va:08X}' + (f' {label}' if args.old else '')
+            if va in unsupported:
+                print(f'UNSUPPORTED {entry} ({unsupported[va]})')
+                failed += label == 'new' and args.strict
+                continue
             if va not in bodies:
                 print(f'MISS {entry} missing from --{"gen" if label == "new" else "old"}')
                 failed += label == 'new' and args.strict
                 continue
-            try:
-                body, ret_pop = fn_source(va, bodies, aliases)
-            except ValueError as e:
-                print(f'UNSUPPORTED {entry} ({e})')
-                failed += label == 'new' and args.strict
-                continue
             workdir = tempfile.mkdtemp(prefix='difftest-fn-')
             try:
-                bad, n = test_function(base, img, va, body, cases, workdir,
-                                       args.define or ['RECOMP_LOCAL_REGS'], funcs_h(gen), ret_pop=ret_pop)
+                bad, n = test_function(base, img, va, bodies[va], cases, workdir,
+                                       args.define or ['RECOMP_LOCAL_REGS'], funcs_h(gen))
             finally:
                 shutil.rmtree(workdir, ignore_errors=True)
             skipped = len(cases) - n
