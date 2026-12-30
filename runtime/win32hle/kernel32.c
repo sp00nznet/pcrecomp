@@ -30,6 +30,8 @@
 #define ERROR_NOT_ENOUGH_MEMORY     8u
 #define ERROR_INVALID_PARAMETER    87u
 #define ERROR_CALL_NOT_IMPLEMENTED 120u
+#define ERROR_DISCARDED           157u
+#define ERROR_NOT_LOCKED          158u
 #define ERROR_ALREADY_EXISTS      183u
 #define WAIT_OBJECT_0               0u
 #define WAIT_TIMEOUT              258u
@@ -118,15 +120,18 @@ static void k_MulDiv(void) {                            /* (a, b, c): a*b/c roun
     int64_t p = a * b, q = (p >= 0) == (c >= 0) ? (p + (c >= 0 ? c : -c) / 2) / c : (p - (c >= 0 ? c : -c) / 2) / c;
     RET((uint32_t)(int32_t)q, 3);
 }
+static uint32_t local_alloc(uint32_t flags, uint32_t size);
 /* FormatMessageA: a message for an error number, which is all a game asks. */
 static void k_FormatMessageA(void) {                     /* (flags, source, id, lang, buf, size, args) */
     char text[64];
     snprintf(text, sizeof text, "Error %u.\r\n", A32(2));
     uint32_t n = (uint32_t)strlen(text);
     if (A32(0) & 0x100u) {                               /* FORMAT_MESSAGE_ALLOCATE_BUFFER */
-        char *p = (char *)hle_alloc(n + 1);
-        memcpy(p, text, n + 1);
-        if (A32(4)) MEM32(A32(4)) = hle_va(p);
+        if (!A32(4)) RET(0, 7);
+        uint32_t p = local_alloc(0, n + 1);
+        if (!p) RET(0, 7);
+        memcpy(hle_ptr(p), text, n + 1);
+        MEM32(A32(4)) = p;
         RET(n, 7);
     }
     if (!A32(4) || A32(5) <= n) RET(0, 7);
@@ -186,12 +191,106 @@ static void k_HeapReAlloc(void) {                        /* (hHeap, flags, ptr, 
 }
 static void k_HeapSize(void)   { void *u = APTR(2); RET(blk_ok(u) ? blk_size(u) : 0xFFFFFFFFu, 3); }
 static void k_HeapValidate(void) { RET(1, 3); }
-static void k_LocalAlloc(void) { RETP(blk_alloc(A32(1), (A32(0) & 0x40u) != 0), 2); }
-static void k_LocalFree(void)  { blk_free(APTR(0)); RET(0, 1); }
-static void k_LocalReAlloc(void) { RETP(blk_realloc(APTR(0), A32(1), (A32(2) & 0x40u) != 0), 3); }
-static void k_LocalLock(void)  { RETP(APTR(0), 1); }
-static void k_LocalUnlock(void){ RET(1, 1); }
-static void k_LocalSize(void)  { RET(blk_size(APTR(0)), 1); }
+/* Fixed local handles are pointers. A movable handle stays valid when the
+ * block moves. The Neverhood goes back from LocalLock's pointer with
+ * LocalHandle before reallocating or freeing. Index live blocks by their
+ * guest address so that lookup needn't dereference an arbitrary pointer. */
+#define LMEM_MOVEABLE  0x02u
+#define LMEM_ZEROINIT  0x40u
+typedef struct local_mem {
+    uint32_t addr, handle, locks;
+    struct local_mem *next;
+} local_mem;
+static local_mem *g_local[256];
+
+static local_mem **local_slot(uint32_t addr) {
+    local_mem **s = &g_local[(addr >> 4) & 255];
+    while (*s && (*s)->addr != addr) s = &(*s)->next;
+    return s;
+}
+static local_mem *local_block(uint32_t h) {
+    local_mem *b = hle_handle_obj(h, HLE_H_LOCAL);
+    if (!b) b = *local_slot(h);
+    return b && b->handle == h ? b : NULL;
+}
+static void local_release(void *obj) {
+    local_mem *b = obj;
+    *local_slot(b->addr) = b->next;
+    blk_free(hle_ptr(b->addr));
+    free(b);
+}
+static uint32_t local_alloc(uint32_t flags, uint32_t size) {
+    local_mem *b = calloc(1, sizeof *b);
+    if (!b) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; return 0; }
+    b->addr = hle_va(blk_alloc(size, flags & LMEM_ZEROINIT));
+    if (!b->addr) { free(b); g_last_error = ERROR_NOT_ENOUGH_MEMORY; return 0; }
+    *local_slot(b->addr) = b;
+    if (flags & LMEM_MOVEABLE) {
+        hle_handle_set_closer(HLE_H_LOCAL, local_release);
+        b->handle = hle_handle_alloc(HLE_H_LOCAL, b);
+        if (!b->handle) { local_release(b); g_last_error = ERROR_NOT_ENOUGH_MEMORY; return 0; }
+    } else b->handle = b->addr;
+    return b->handle;
+}
+static void k_LocalAlloc(void) { RET(local_alloc(A32(0), A32(1)), 2); }
+static void k_LocalHandle(void) {
+    local_mem *b = *local_slot(A32(0));
+    if (!b) g_last_error = A32(0) ? ERROR_INVALID_HANDLE : 998u /* ERROR_NOACCESS */;
+    RET(b ? b->handle : 0, 1);
+}
+static void k_LocalFree(void) {
+    local_mem *b = local_block(A32(0));
+    if (!b) {
+        if (A32(0)) g_last_error = ERROR_INVALID_HANDLE;
+        RET(A32(0), 1);
+    }
+    if (b->handle == b->addr) local_release(b);
+    else hle_handle_close(b->handle);
+    RET(0, 1);
+}
+static void k_LocalReAlloc(void) {
+    uint32_t h = A32(0), n = A32(1), flags = A32(2);
+    local_mem *b = local_block(h);
+    if (!b) { g_last_error = ERROR_INVALID_HANDLE; RET(0, 3); }
+    int fixed = b->handle == b->addr;
+    void *p = hle_ptr(b->addr);
+    if ((fixed || b->locks) && !(flags & LMEM_MOVEABLE)) {
+        if (n > blk_size(p)) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; RET(0, 3); }
+        hle_heap_resize(p, n);
+        RET(h, 3);
+    }
+    void *q = blk_realloc(p, n, flags & LMEM_ZEROINIT);
+    if (!q) { g_last_error = ERROR_NOT_ENOUGH_MEMORY; RET(0, 3); }
+    *local_slot(b->addr) = b->next;
+    b->addr = hle_va(q);
+    b->next = NULL;
+    *local_slot(b->addr) = b;
+    if (fixed) b->handle = b->addr;
+    RET(b->handle, 3);
+}
+static void k_LocalLock(void) {
+    local_mem *b = local_block(A32(0));
+    if (!b) { if (A32(0)) g_last_error = ERROR_INVALID_HANDLE; RET(0, 1); }
+    if (b->handle != b->addr) {
+        if (!blk_size(hle_ptr(b->addr))) { g_last_error = ERROR_DISCARDED; RET(0, 1); }
+        b->locks++;
+    }
+    RET(b->addr, 1);
+}
+static void k_LocalUnlock(void) {
+    local_mem *b = local_block(A32(0));
+    if (!b && A32(0)) { g_last_error = ERROR_INVALID_HANDLE; RET(0, 1); }
+    if (!b || !b->locks) { g_last_error = ERROR_NOT_LOCKED; RET(0, 1); }
+    if (--b->locks) RET(1, 1);
+    g_last_error = 0;
+    RET(0, 1);
+}
+static void k_LocalSize(void) {
+    local_mem *b = local_block(A32(0));
+    if (!b) { g_last_error = ERROR_INVALID_HANDLE; RET(0, 1); }
+    RET(blk_size(hle_ptr(b->addr)), 1);
+}
+
 static void k_GlobalAlloc(void) { RETP(blk_alloc(A32(1), (A32(0) & 0x40u) != 0), 2); }
 static void k_GlobalFree(void)  { blk_free(APTR(0)); RET(0, 1); }
 static void k_GlobalReAlloc(void){ RETP(blk_realloc(APTR(0), A32(1), (A32(2) & 0x40u) != 0), 3); }
@@ -610,6 +709,7 @@ const win32hle_shim win32hle_kernel32[] = {
     { "LocalFree",          k_LocalFree },
     { "LocalReAlloc",       k_LocalReAlloc },
     { "LocalLock",          k_LocalLock },
+    { "LocalHandle",        k_LocalHandle },
     { "LocalUnlock",        k_LocalUnlock },
     { "LocalSize",          k_LocalSize },
     { "GlobalAlloc",        k_GlobalAlloc },
