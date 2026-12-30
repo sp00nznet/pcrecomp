@@ -2,8 +2,7 @@
  * screen_selftest.c - SetCursorPos moves the host's pointer to where the
  * mouse maps back from, on the picture shown: with no DirectDraw mode (a
  * Direct3D game's window), with one, and across a mode change, when the game
- * centres its cursor before the new mode's first frame. Also sends keyboard
- * events through the presenter to a guest window.
+ * centres its cursor before the new mode's first frame.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -101,10 +100,11 @@ int main(int argc, char **argv) {
     set_cursor(320, 240);
     ok("a 640x480 mode", cursor_at(320, 240));
 
+    keyboard();
+
     mode(800, 600), set_cursor(400, 300), primary(), hle_screen_flip();
     ok("800x600, the cursor set before its first frame", cursor_at(400, 300));
 
-    keyboard();
     if (fails == 0) printf("screen_selftest: all checks passed\n");
     return fails != 0;
 }
