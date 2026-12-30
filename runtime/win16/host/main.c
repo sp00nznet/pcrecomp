@@ -455,6 +455,14 @@ int main(int argc, char *argv[])
     for (uint32_t n = 0; n <= RECOMP_NUM_SEG; ++n)
         cpu.sel_base[n] = SEG_SEGMENT_BASE[n];
 
+#ifdef RECOMP_NE_DATA_IMPORTS
+    /* The DLL initializers can already call through imported pointers. */
+    if (!recomp_bind_ne_imports(&cpu, recomp_host_thunk)) {
+        fprintf(stderr, "No host thunk left for a Win16 data import\n");
+        cpu_free(&cpu);
+        return 1;
+    }
+#endif
     if (recomp_game.start) recomp_game.start(&cpu);
 
     printf("%s recomp - starting\n", recomp_game.title);

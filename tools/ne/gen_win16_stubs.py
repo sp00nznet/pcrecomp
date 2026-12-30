@@ -117,9 +117,59 @@ def hand_written(shim_dirs, stubs_path):
     for path in [p for d in shim_dirs for p in glob.glob(os.path.join(d, '*.c'))]:
         if os.path.abspath(path) == os.path.abspath(stubs_path):
             continue
-        names.update(DEF_RE.findall(
-            open(path, encoding='utf-8', errors='replace').read()))
+        with open(path, encoding='utf-8', errors='replace') as source:
+            names.update(DEF_RE.findall(source.read()))
     return names
+
+
+def data_imports(nes, skip, have):
+    """FAR16 procedure slots in DGROUP or other data, in ne_link image order.
+
+    Direct calls are already lifted to C. A call through a variable must
+    instead see a guest pointer, and may replace that pointer at run time.
+    Only bind known hand-written procedures. An external data export is
+    not necessarily callable, and an additive fixup may address its interior.
+    """
+    from gen_image import chain_offsets
+    slots = {}
+    base = 0
+    for ne in nes:
+        for seg in ne.segments:
+            if not seg.is_data:
+                continue
+            for r in seg.relocations:
+                if r.src_type != 3 or r.additive or (r.flags & 3) not in (1, 2):
+                    continue
+                mod = win16.module_name(ne, r.module_idx)
+                if mod.upper() in skip:
+                    continue
+                imp = win16.get_import(mod, r.ordinal, r.name)
+                if imp.name not in have or win16.get_value(mod, imp.api) is not None:
+                    continue
+                for off in chain_offsets(seg, r):
+                    if 0 <= off and off + 4 <= min(0x10000, len(seg.data)):
+                        slots.setdefault(imp.name, []).append((base + seg.index, off))
+        base += len(ne.segments)
+    return slots
+
+
+def emit_bindings(slots, h, c):
+    """One host thunk per API, shared by every pointer to that procedure."""
+    if not slots:
+        return
+    signature = ('int recomp_bind_ne_imports(CPU *cpu, '
+                 'uint32_t (*bind)(void (*)(CPU *, uint16_t), uint16_t))')
+    h.extend(['', '#define RECOMP_NE_DATA_IMPORTS 1', signature + ';'])
+    for name in sorted(slots):
+        c.append(f'static void slot_{name}(CPU *cpu, uint16_t arg) '
+                 f'{{ (void)arg; {name}(cpu); }}')
+    c.extend(['', signature, '{', '    uint32_t fp;'])
+    for name, sites in sorted(slots.items()):
+        c.append(f'    fp = bind(slot_{name}, 0);')
+        c.append('    if (!fp) return 0;')
+        for seg, off in sites:
+            c.append(f'    mem_write32(cpu, {seg}, 0x{off:04X}, fp);')
+    c.extend(['    return 1;', '}', ''])
 
 
 def main():
@@ -133,6 +183,8 @@ def main():
     ap.add_argument('--shims', action='append',
                     help='directory of hand-written shims, repeatable '
                          '(default: the stubs file directory)')
+    ap.add_argument('--bind-data-imports', action='store_true',
+                    help='bind FAR16 procedures in data (binaries in ne_link image order)')
     ap.add_argument('--skip-module', action='append', default=[],
                     help='an imported module that is lifted too, so its '
                          'imports are direct calls and get no stub (repeatable)')
@@ -146,8 +198,9 @@ def main():
     shim_dirs = args.shims or [os.path.dirname(args.stubs) or '.']
     skip = {m.upper() for m in args.skip_module}
     used = {}
-    for path in args.binary:
-        imports_used(parse_ne(path), skip, used)
+    nes = [parse_ne(path) for path in args.binary]
+    for ne in nes:
+        imports_used(ne, skip, used)
     have = hand_written(shim_dirs, args.stubs)
 
     by_mod = {}
@@ -204,6 +257,9 @@ def main():
                 unknown_purge.append(f'{imp.module}.{imp.api} (@{imp.ordinal})')
             kind = f'purge {purge}' if called else 'absolute value, not called'
             h.append(f'void {name}(CPU *cpu);  /* @{imp.ordinal} {imp.api}, {kind} */')
+    bindings = []
+    if args.bind_data_imports:
+        emit_bindings(data_imports(nes, skip, have), h, bindings)
     h += ['', f'#endif /* {guard}_RUNTIME_API_H */']
     os.makedirs(os.path.dirname(os.path.abspath(args.api)), exist_ok=True)
     with open(args.api, 'w', encoding='utf-8', newline='\n') as f:
@@ -263,7 +319,7 @@ def main():
                 c.append(f'void {name}(CPU *cpu) {{ '
                          f'unimpl(cpu, "{imp.module}.{imp.api}", {purge if purge is not None else 0}); }}')
             generated += 1
-    c.append('')
+    c.extend(['', *bindings])
     os.makedirs(os.path.dirname(os.path.abspath(args.stubs)), exist_ok=True)
     with open(args.stubs, 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n'.join(c) + '\n')
