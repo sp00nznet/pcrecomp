@@ -263,6 +263,15 @@ fills `MSG` for `WM_QUIT`, `KERNEL.DOS3Call` reaches the `INT 21h` handler, and
 far procedure pointers stored in data segments are bound. Each came with a test
 that fails without it.
 
+**The 32-bit lifter, disassembler and difftest** (#402, #403, #405, #406, #407,
+#409, #421, #422, #423, #424, #426): the x87 stack's TOP in `FNSTSW` and an
+`FNINIT` that empties it; tail calls that take an exception frame down under
+clang; exception scope tables lying side by side; branches past the reach cap;
+callbacks whose first push reads as a name, which led to the end of a fault that
+had cost Flash MX 2004 eleven functions; DirectInput's key table in a code section; and
+switches through byte offsets. difftest builds with Clang on Windows, says what it
+did not compare, and can compare all of memory.
+
 ### Nicholas Gower ([@nicholasgower](https://github.com/nicholasgower))
 **Computed near `ret` in lift16** (#292): hand-written 16-bit asm jumps by
 pushing an offset and running `ret`; every near `ret` was lifted as a plain
@@ -280,6 +289,12 @@ LE programs that manage their own return addresses, with the DOS interrupt hooks
 the Sound Blaster's 4-bit ADPCM beside them, out of the 52 DOS games of their
 [DOS Ports](https://github.com/soarqin/dos-recomp). On the way they corrected the flags
 that lift32 gave CMPS, SCAS, narrow shifts, full rotations and `fprem` in every title.
+
+### ostoich ([@ostoich](https://github.com/ostoich))
+**CPUID on gcc and clang** (#397): it did nothing unless built with MSVC, so a
+library asking for MMX got its answer by chance, and Caesar IV's Bink movies came
+out too dark. It asks the host on x86 now, and elsewhere answers as a Pentium M with
+what lift32 translates, with a self-test. Their testing is credited below too.
 
 ---
 
