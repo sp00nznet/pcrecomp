@@ -1905,14 +1905,22 @@ void KERNEL_LOCALUNLOCK(CPU *cpu) { cpu->ax = 0; ret(cpu, 2); }
  * gives up on a carry, so anything near 0xFFFF makes it exit 255. */
 void KERNEL_INITTASK(CPU *cpu) {
     uint16_t hinst = RECOMP_AUTO_DATA_SEG;   /* fake hInstance == WAD DGROUP sel */
-    /* The command line in the (fake) PSP at DGROUP:0080: length byte, text, CR.
-       Empty, except for a screen saver's switch (screensaver.c). */
+    /* A PSP is not part of DGROUP. DGROUP:0080 can contain initialized
+       program data even when the command line is empty. Return an independent
+       selector in ES while leaving the instance handle in DI. */
     extern char recomp_guest_cmdline[];
-    uint8_t len = (uint8_t)strlen(recomp_guest_cmdline);
-    mem_write8(cpu, hinst, 0x80, len);
-    for (uint8_t i = 0; i < len; i++) mem_write8(cpu, hinst, (uint16_t)(0x81 + i), (uint8_t)recomp_guest_cmdline[i]);
-    mem_write8(cpu, hinst, (uint16_t)(0x81 + len), len ? 0 : 0x0D);   /* lpCmdLine is a C string */
-    if (len) mem_write8(cpu, hinst, (uint16_t)(0x82 + len), 0x0D);
+    size_t len = strlen(recomp_guest_cmdline);
+    uint16_t psp = len <= 125 ? cpu_alloc_selector(cpu, 256) : 0;
+    if (!psp) {
+        cpu->ax = 0;
+        ret(cpu, 0);
+        return;
+    }
+    mem_write8(cpu, psp, 0x80, (uint8_t)len);
+    for (size_t i = 0; i < len; i++)
+        mem_write8(cpu, psp, (uint16_t)(0x81 + i), (uint8_t)recomp_guest_cmdline[i]);
+    mem_write8(cpu, psp, (uint16_t)(0x81 + len), len ? 0 : 0x0D);
+    if (len) mem_write8(cpu, psp, (uint16_t)(0x82 + len), 0x0D);
     cpu->ax = 1;                 /* success (nonzero) */
     cpu->cx = RECOMP_MODULES[RECOMP_NUM_MODULES - 1].stack;   /* the host's, last in load order */
     cpu->dx = 1;                 /* nCmdShow = SW_SHOWNORMAL */
@@ -1921,7 +1929,7 @@ void KERNEL_INITTASK(CPU *cpu) {
     /* ES:BX -> command line: the text at 0x81, as Windows hands it to WinMain.
        Kept at the (empty) length byte when there is none, as every game
        before the first screen saver was brought up with. */
-    cpu->es = hinst; cpu->bx = len ? 0x0081 : 0x0080;
+    cpu->es = psp; cpu->bx = len ? 0x0081 : 0x0080;
     cpu->bp = 0;
     ret(cpu, 0);
 }
