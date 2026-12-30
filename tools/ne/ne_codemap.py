@@ -388,6 +388,57 @@ class CodeMap:
                         out.append((r.target_seg, seg.data[p] | seg.data[p + 1] << 8, True))
         return out
 
+    def _near_tables(self):
+        """Promote shared tails in bounded, DS-relative arithmetic dispatches.
+
+        Some 16-bit math libraries swap the operands and fall through into
+        the other entry. Both are instruction heads but only the first gets
+        a label from after_terminators(). The index is a byte displacement:
+        cmp bx,N / jae past / push bp / mov [saved_sp],sp / call [bx+base].
+        Use the default data segment only for that unprefixed sequence, and
+        only if every table word already points into decoded code here.
+        """
+        ds = getattr(self.ne, 'auto_data_seg', 0)
+        data = next((s for s in self.ne.segments if s.index == ds and not s.is_code), None)
+        if data is None:
+            return
+
+        def overlaps(relocs, lo, hi):
+            # A selector just before the table is common. Reject only
+            # fixups/chain links extending into the inspected range.
+            widths = {0: 1, 2: 2, 3: 4, 5: 2, 11: 6, 13: 4}
+            for p in range(max(lo - 5, 0), hi):
+                r = relocs.get(p)
+                if r and p + max(widths.get(r.src_type, 6), 0 if r.additive else 2) > lo:
+                    return True
+            return False
+
+        sites = None
+        for s in self.segs.values():
+            if getattr(s.seg, 'use32', False):
+                continue
+            for m in re.finditer(rb'\x83\xfb.\x73.\x55\x89\x26..\xff\x97..', s.data, re.S):
+                start = m.start()
+                size, skip = s.data[start + 2], s.data[start + 4]
+                if not (4 <= size < 128 and size % 2 == 0 and 9 <= skip < 128):
+                    continue
+                if start + 5 + skip not in s.heads or any(
+                        s.heads.get(start + i) != n for i, n in ((0, 3), (3, 2), (5, 1), (6, 4), (10, 4))):
+                    continue
+                base = struct.unpack_from('<H', s.data, start + 12)[0]
+                if base + size > min(len(data.data), 0x10000):
+                    continue
+                if sites is None:
+                    # _Seg follows word chains. Also include a low-byte
+                    # fixup on the last byte, which cannot hold a link.
+                    sites = {r.offset: r for r in data.relocations}
+                    sites.update(_Seg(data).relocs)
+                if overlaps(sites, base, base + size) or overlaps(s.relocs, start, m.end()):
+                    continue
+                targets = struct.unpack_from('<%dH' % (size // 2), data.data, base)
+                if all(t in s.heads for t in targets):
+                    s.funcs.update(targets)
+
     def after_terminators(self):
         """The first free byte after each ret/retf/iret/jmp, past alignment
         fill. Code nothing references -- Borland's RTL is full of it, reached
@@ -443,6 +494,7 @@ class CodeMap:
                 break
         self._seed(self.relocated((5, 13, 2)), True)    # offsets, seg+imm pairs
         self._seed(self.after_terminators(), True, follow=True)
+        self._near_tables()
         return self.result()
 
     def result(self):
