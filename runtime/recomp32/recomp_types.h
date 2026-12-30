@@ -29,7 +29,6 @@
 #include <intrin.h>
 #elif defined(__i386__) || defined(__x86_64__)
 #include <x86intrin.h>   /* __rdtsc, as <intrin.h> gives MSVC */
-#include <cpuid.h>       /* __cpuid_count */
 #else
 /* Not an x86 host (arm64): rdtsc reads a monotonic nanosecond count, a
  * counter that rises steadily, which is all a game times with it. */
@@ -1368,7 +1367,8 @@ static inline void CPUID_impl(uint32_t eax_val, uint32_t ebx_val, uint32_t ecx_v
 #if defined(_MSC_VER)
     __cpuidex((int*)r, (int)eax_val, (int)ecx_val);
 #elif defined(__i386__) || defined(__x86_64__)
-    __cpuid_count(eax_val, ecx_val, r[0], r[1], r[2], r[3]);
+    /* not <cpuid.h>: its __cpuid macro breaks mingw's <intrin.h> after this header */
+    __asm__ volatile("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "0"(eax_val), "2"(ecx_val));
 #else
     if (eax_val == 0) { r[0] = 1; r[1] = 0x756E6547u; r[3] = 0x49656E69u; r[2] = 0x6C65746Eu; }   /* "GenuineIntel" */
     else if (eax_val == 1) { r[0] = RECOMP_CPUID_SIGNATURE; r[3] = RECOMP_CPUID_EDX1; }
