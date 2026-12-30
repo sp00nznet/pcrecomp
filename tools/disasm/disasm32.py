@@ -1531,6 +1531,12 @@ def seh_entries(read, code_start, code_end, resume=None):
             enclosing, flt, handler = dword(table + 12 * k), dword(table + 12 * k + 4), dword(table + 12 * k + 8)
             if not (enclosing == 0xFFFFFFFF or enclosing < k) or not code_start <= handler < code_end:
                 break
+            # The 4 bytes of padding after a table read as level 0, and a vtable
+            # after them as its filter and handler (Hellbender: AddRef taken for
+            # an __except block, so nothing dispatched it). A real nested block
+            # reloads esp first; XP's moved blocks that do not are all level -1.
+            if k and flt and enclosing != 0xFFFFFFFF and b"\x8b\x65" not in (read(handler, 16) or b""):
+                break
             if flt and code_start <= flt < code_end:
                 out.add(flt)
                 if resume is not None:
