@@ -1037,7 +1037,18 @@ class Disassembler:
                                                          or data[off + 4:off + 28] == bytes(24)))):
                         continue
                     in_code += 1
-                table = s.is_code and run3
+                # Not on three that read as UTF-16: L"ABCDFG" in Sim Theme
+                # Park's .text names 0x00420041, one byte into the static
+                # constructor 0x00420040, and as a table target it outlived it.
+                # Aligned functions of an image at 0x00400000 read so as well.
+                # Nor on `push 0; push 0`, 0x006A006A: a run of them vouched
+                # for the 0x006AFF14 before it, and that cost 0x006AFE80.
+                def fake(o):
+                    t = data[o:o + 12]
+                    return b'j\0j\0' in t or (t[1::2] == bytes(6) and all(0x20 <= c < 0x7F for c in t[::2])
+                                              and any(c % 16 for c in t[::4]))
+                table = s.is_code and any(ptr(o) and ptr(o + 4) and ptr(o + 8) and not fake(o)
+                                          for o in (off - 8, off - 4, off))
                 if va in queued or va in found or va in getattr(self, 'seh_resume', ()):
                     continue
                 # A vtable slot is a start even where a body decoded from a
@@ -2505,6 +2516,30 @@ def demo():
                         BASE, [_Sec(".text", 0x1000, 0x400, 0x200, True)])
     hf = hdis.find_functions(BASE + 0x1000, BASE + 0x1200, {}, seeds={BASE + 0x1030})
     assert BASE + 0x1010 in hf, sorted(map(hex, hf))
+
+    # L"ABCDEF" between functions is not a table of code pointers, though its
+    # dwords all land in the code: 0x00420041 is one byte into a constructor
+    # only .rdata names (Sim Theme Park).
+    text = bytearray(b"\xcc" * 0x60000)                       # 0x00401000 ..
+    text[0] = 0xC3                                            # 0x00401000: ret
+    text[0xF000:0xF00E] = "ABCDEF\0".encode("utf-16-le")     # 0x00410000
+    ctor = (b"\x68\xc0\x79\x44\x00\xb9\xf8\xd6\x44\x00"      # push imm32; mov ecx, imm32
+            + b"\xe8" + (0x401000 - 0x42004F).to_bytes(4, "little", signed=True) + b"\xc3")
+    text[0x1F040:0x1F040 + len(ctor)] = ctor                  # 0x00420040
+    rd = (0x420040).to_bytes(4, "little") + b"\0" * 0x1FC
+    wd = Disassembler(b"\0" * 0x400 + bytes(text) + rd, 0x400000,
+                      [_Sec(".text", 0x1000, 0x400, len(text), True),
+                       _Sec(".rdata", 0x70000, 0x400 + len(text), len(rd), False)])
+    wf = wd.find_functions(0x401000, 0x401000 + len(text), {}, seeds={0x401000})
+    assert 0x420040 in wf and 0x420041 not in wf, sorted(map(hex, wf))
+    # Nor is `mov byte ptr [esp+0x14], 0xff; push 0; push 0; ...`: 0x006AFF14.
+    code = b"\xc6\x44\x24\x14\xff" + b"\x6a\0" * 7 + b"\xc3"
+    text = bytearray(b"\xcc" * 0x1000)
+    text[1:1 + len(code)] = code
+    pd = Disassembler(b"\0" * 0x400 + bytes(text), 0x6AF000, [_Sec(".text", 0, 0x400, len(text), True)])
+    pd.table_targets = set()
+    pd.find_data_code_pointers(0x6A0000, 0x6B0000, set(), set(), bytearray(0x10000))
+    assert not pd.table_targets, sorted(map(hex, pd.table_targets))
 
     print("disasm32.py self-test OK")
 
