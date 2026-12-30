@@ -312,6 +312,10 @@ int   hle_exe_path(char *out, size_t n);           /* this program's own path (t
  * The host adds its main image (main_image 1); LoadLibraryA adds DLLs. A
  * NULL module is the main image. */
 int      hle_module_add(const char *guest_path, uint32_t base, uint32_t rsrc_rva, uint32_t rsrc_size, int main_image);
+/* PE resource lookups in all modules: exact LANGID, neutral sublanguage,
+ * language-neutral, same primary language, then directory order.
+ * Zero restores the default (first entry). Does not set the guest locale. */
+void     hle_set_resource_language(uint16_t langid);
 uint32_t hle_find_resource(uint32_t hmod, uint32_t name, uint32_t type);   /* HRSRC, or 0 */
 uint32_t hle_first_resource(uint32_t hmod, uint32_t type);                /* the first of a type: HRSRC, or 0 */
 /* The main EXE's own icon, from its first icon group: the largest DIB image
