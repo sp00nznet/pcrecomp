@@ -29,9 +29,10 @@ Whole functions of a game, the original bytes against the project's gen:
     python tools/lift/difftest.py --pe GAME.EXE --gen NEW --old OLD --changed
         [--cases 100] [--seed N] [--strict] [-D RECOMP_LOCAL_REGS ...]
 
-Function mode reports skipped inputs separately. By default a skip does
-not fail the run. Use --strict to require a new body for every requested
-address and a comparison on every input.
+Function mode reports skipped inputs separately. Use --strict to require a
+supported new body for every requested address and a comparison on every
+input. The old gen is informational. A secondary entry runs its generated
+wrapper and the body it selects.
 
 Every callee and import is a stub: a call or jump out of the function stops
 both machines, and the state is compared there. The method is Exhume's
@@ -1239,15 +1240,66 @@ def pe_image(path):
     return base, bytes(img)
 
 
-def gen_bodies(gen):
-    """{va: C source} of every lifted body in a gen directory."""
+def gen_bodies(gen, aliases=None):
+    """{va: C source}. With an alias map, include generate.alias_stub entries
+    too and record their owner VAs without copying the bodies."""
     import glob, re
     out = {}
     for f in sorted(glob.glob(os.path.join(gen, 'recomp_*.c'))):
-        for m in re.finditer(r'^void sub_([0-9A-F]{8})\(void\) \{\n.*?^\}\n',
-                             open(f).read(), re.M | re.S):
+        with open(f) as src:
+            text = src.read()
+        for m in re.finditer(r'^void sub_([0-9A-F]{8})\(void\) \{\n.*?^\}(?:\n|\Z)', text, re.M | re.S):
             out[int(m.group(1), 16)] = m.group(0)
+        if aliases is not None:
+            for m in re.finditer(r'^void sub_([0-9A-F]{8})\(void\) \{ g_alias_entry = 0x\1u; '
+                                 r'sub_([0-9A-F]{8})\(\); \}$', text, re.M):
+                va = int(m.group(1), 16)
+                aliases[va] = int(m.group(2), 16)
+                out[va] = m.group(0)
     return out
+
+
+@dataclass
+class FunctionSource:
+    text: str
+    ret_pop: int = None
+
+
+def fn_source(va, bodies, aliases):
+    """The entry and its code, and (for a shared epilogue) bytes popped by ret."""
+    import re
+    owner = aliases.get(va, va)
+    if owner not in bodies or owner in aliases:
+        raise ValueError(f'no body for owner sub_{owner:08X}')
+    body = bodies[owner]
+    if va not in body_insns(body):
+        raise ValueError(f'no instruction for entry in sub_{owner:08X}')
+    if va != owner:
+        if 'g_alias_entry' not in body or f'case 0x{va:08X}u: goto L_{va:08X};' not in body:
+            raise ValueError(f'no dispatch in sub_{owner:08X}')
+        body += '\n' + bodies[va]
+    elif 'g_alias_entry' not in body:
+        return FunctionSource(body)
+    # A shared body can unwind an existing frame. Read the actual guest return
+    # address from the lifted stack instead of assuming the caller's FN_RET.
+    rets = re.findall(r'/\* 0x[0-9A-F]{8}: ret\s*(0x[0-9a-fA-F]+|\d+)?\s*\*/', body)
+    pops = {4 + int(n or '0', 0) for n in rets}
+    if len(pops) != 1:
+        if va == owner:
+            return FunctionSource(body)    # ordinary entry keeps the harness's usual caller
+        raise ValueError(f'no unique ret cleanup in sub_{owner:08X}')
+    return FunctionSource(body, pops.pop())
+
+
+def prepare_entries(vas, bodies, aliases):
+    """Resolve against the original bodies, including owners outside vas."""
+    ready, unsupported = {}, {}
+    for va in bodies.keys() & set(vas):
+        try:
+            ready[va] = fn_source(va, bodies, aliases)
+        except ValueError as exc:
+            unsupported[va] = str(exc)
+    return ready, unsupported
 
 
 def norm_body(b):
@@ -1420,6 +1472,10 @@ ptrdiff_t g_mem_base;
 uint32_t g_icall_trace[ICALL_TRACE_SIZE], g_icall_from[ICALL_TRACE_SIZE], g_icall_trace_idx, g_icall_count;
 void recomp_dump_trace(const char *why) { (void)why; }
 void recomp_not_lifted(uint32_t va) { void dt_stop(uint32_t); dt_stop(va); }
+/* The single body can register a landing pad. No guest handler runs here:
+ * the first call out of the body already stops the comparison. */
+void recomp_eh_push(recomp_ehframe_t *f) { f->prev = NULL; }
+void recomp_eh_pop(recomp_ehframe_t *f) { (void)f; }
 %(decls)s
 %(body)s
 void dt_stop(uint32_t va);
@@ -1428,7 +1484,7 @@ static void dt_icall(void) { dt_stop(dt_target); }
 recomp_func_t recomp_lookup_manual(uint32_t va) { (void)va; return 0; }
 recomp_func_t recomp_lookup(uint32_t va) { dt_target = va; return dt_icall; }
 recomp_func_t recomp_lookup_import(uint32_t va) { dt_target = va; return dt_icall; }
-void dt_run(void) { %(name)s(); }
+void dt_run(void) { %(name)s(); %(finish)s }
 uint32_t dt_eflags(void) { return recomp_eflags(g_flag_k, g_flag_a, g_flag_b, g_flag_cf, 1); }
 '''
 
@@ -1522,20 +1578,23 @@ int main(int argc, char **argv) {
 '''
 
 
-def build_harness(body, name, workdir, defines, funcs_h, base, imglen):
+def build_harness(body, name, workdir, defines, funcs_h, base, imglen, ret_pop=None):
     """Compile one lifted body into a harness executable, stubbing every
     function it calls. Undefined symbols the gen's header did not declare get
     a stub too, found from the linker's complaint."""
     import re
     rt = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'runtime', 'recomp32'))
-    callees = sorted(set(re.findall(r'\bsub_[0-9A-F]{8}\b', body)) - {name})
+    # The call from an alias to its owner must reach the lifted body.
+    defined = set(re.findall(r'^void (sub_[0-9A-F]{8})\(void\) \{', body, re.M))
+    callees = sorted(set(re.findall(r'\bsub_[0-9A-F]{8}\b', body)) - defined - {name})
+    finish = f'dt_stop(MEM32(g_esp - {ret_pop}u));' if ret_pop else ''
     extra, err = [], ''
     body_c, main_c = os.path.join(workdir, 'fn.c'), os.path.join(workdir, 'main.c')
     exe = os.path.join(workdir, 'fn.exe')
     with open(body_c, 'w') as f:
         f.write(FN_BODY_C % {'funcs_h': '#include "%s"' % funcs_h.replace('\\', '/') if funcs_h else '',
                              'teb': FN_TEB, 'x87': X87_C, 'decls': ''.join('void %s(void);\n' % c for c in callees),
-                             'body': body, 'name': name})
+                             'body': body, 'name': name, 'finish': finish})
     for _ in range(4):
         stubs = ''.join('void %s(void) { dt_stop(0x%su); }\n' % (c, c[4:]) for c in callees)
         stubs += ''.join('void %s(void) { dt_stop(0xFFFFFFFFu); }\n' % e for e in extra)
@@ -1644,9 +1703,10 @@ def fn_diff(lifted, real):
 def test_function(base, img, va, body, cases, workdir, defines, funcs_h, show=3):
     """(cases that differ, cases run) for one lifted body; prints each difference."""
     name = 'sub_%08X' % va
-    insns = body_insns(body)
+    source = body if isinstance(body, FunctionSource) else FunctionSource(body)
+    insns = body_insns(source.text)
     real = [uc_function(base, img, va, insns, c) for c in cases]
-    exe = build_harness(body, name, workdir, defines, funcs_h, base, len(img))
+    exe = build_harness(source.text, name, workdir, defines, funcs_h, base, len(img), source.ret_pop)
     skips = [r['stop'] in ('fault', 'hang') for r in real]
     got = run_harness(exe, workdir, img, cases, skips)
     # Only an acknowledged skip reduces the count. A missing or incomplete
@@ -1717,11 +1777,17 @@ def fn_main(args):
     if args.cases < 1:
         raise SystemExit('--cases must be positive')
     base, img = pe_image(args.pe)
-    new = gen_bodies(args.gen)
-    old = gen_bodies(args.old) if args.old else {}
+    new_aliases, old_aliases = {}, {}
+    new = gen_bodies(args.gen, new_aliases)
+    old = gen_bodies(args.old, old_aliases) if args.old else {}
     vas = [int(v, 16) for v in args.va]
     if args.changed:
-        vas += [v for v in sorted(set(old) & set(new)) if norm_body(old[v]) != norm_body(new[v])]
+        common = old.keys() & new.keys()
+        changed = {v for v in common if norm_body(old[v]) != norm_body(new[v])}
+        # An unchanged stub can lead to different code.
+        changed |= {v for v, owner in new_aliases.items()
+                    if v in common and (owner in changed or (owner in old) != (owner in new))}
+        vas += sorted(changed)
     if not vas:
         raise SystemExit('no functions: give VAs or --old DIR --changed')
     seed = args.seed if args.seed is not None else random.randrange(1 << 32)
@@ -1730,12 +1796,20 @@ def fn_main(args):
     funcs_h = lambda g: os.path.abspath(os.path.join(g, 'recomp_funcs.h')) \
         if os.path.exists(os.path.join(g, 'recomp_funcs.h')) else None
     failed = 0
-    for va in vas:
-        for label, gen, bodies in (('old', args.old, old), ('new', args.gen, new)):
+    versions = [('old', args.old, *prepare_entries(vas, old, old_aliases)),
+                ('new', args.gen, *prepare_entries(vas, new, new_aliases))]
+    for va in dict.fromkeys(vas):
+        for label, gen, bodies, unsupported in versions:
+            if not gen:
+                continue
+            entry = f'sub_{va:08X}' + (f' {label}' if args.old else '')
+            if va in unsupported:
+                print(f'UNSUPPORTED {entry} ({unsupported[va]})')
+                failed += label == 'new' and args.strict
+                continue
             if va not in bodies:
-                if label == 'new':
-                    print(f'MISS sub_{va:08X} missing from --gen')
-                    failed += args.strict
+                print(f'MISS {entry} missing from --{"gen" if label == "new" else "old"}')
+                failed += label == 'new' and args.strict
                 continue
             workdir = tempfile.mkdtemp(prefix='difftest-fn-')
             try:
@@ -1748,8 +1822,7 @@ def fn_main(args):
             if skipped and not bad:
                 status = 'PART' if n else 'SKIP'
             detail = f', {bad} differ, {skipped} skipped' if skipped else ''
-            print(f"{status} sub_{va:08X} {label if old else ''} "
-                  f'{n - bad}/{len(cases)} cases match{detail}')
+            print(f'{status} {entry} {n - bad}/{len(cases)} cases match{detail}')
             if label == 'new' and (bad or (args.strict and skipped)):
                 failed += 1
     return 1 if failed else 0
@@ -1769,7 +1842,7 @@ def main():
     fn.add_argument('va', nargs='*', help='function VAs (hex)')
     fn.add_argument('--cases', type=int, default=100, help='inputs a function (default 100)')
     fn.add_argument('--seed', type=int, help='repeat a run')
-    fn.add_argument('--strict', action='store_true', help='fail on a skipped input or missing new body')
+    fn.add_argument('--strict', action='store_true', help='fail on a skipped input or a missing or unsupported new entry')
     fn.add_argument('-D', dest='define', action='append',
                     help='a define the project builds its gen with (default RECOMP_LOCAL_REGS)')
     fn.add_argument('--self-check', action='store_true', help='the function mode on a hand-made function')
