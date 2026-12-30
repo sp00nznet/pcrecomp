@@ -2622,6 +2622,14 @@ void dos_int21(CPU *cpu) {
     /* `int` is not a far call - no stack frame to clean. */
 }
 
+/* KERNEL.102 takes its arguments in registers like INT 21h, but the
+ * import was reached by a far call. Keep DOS's results, including CF,
+ * and consume just the return address. */
+void KERNEL_DOS3CALL(CPU *cpu) {
+    dos_int21(cpu);
+    ret(cpu, 0);
+}
+
 /* ===== KERNEL: private profile (INI) =====
  * The engine reads its per-pet configuration out of the game's INI files; with
  * the stub returning empty it composed filenames from an empty key and threw an
