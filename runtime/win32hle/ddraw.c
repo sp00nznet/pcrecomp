@@ -664,13 +664,22 @@ static void sf_EnumOverlayZOrders(void) { RET(DD_OK, 4); }
 static void sf_Flip(void) {                              /* (this, target, flags) */
     ACCESS();
     surf_t *s = S(A32(0)), *to = s->back;
-    if (A32(1)) {
-        surf_t *t = hle_dd_surf(A32(1));
+    uint32_t target = A32(1);
+    if (target) {
+        surf_t *t = hle_dd_surf(target);
         if (t) to = t == s ? NULL : t;
     }
     if (to) {
         uint8_t *t = s->px;
         s->px = to->px, to->px = t;
+        /* A second, unused primary can hide the chain still being flipped.
+         * Follow a real swap with its own back buffer in the current mode.
+         * A newer chain or a primary already drawn into keeps the display. */
+        if (s->primary && to == s->back && to->back == s && (!target || target == to->self)
+            && g_primary && !g_primary->back && !g_primary->gen
+            && s->w == g_primary->w && s->h == g_primary->h && s->bpp == g_primary->bpp
+            && s->w == g_mode_w && s->h == g_mode_h && s->bpp == g_mode_bpp)
+            g_primary = s;
         if (hle_dd_flip_hook) hle_dd_flip_hook(s, to);
     }
     if (s->back || to) {
