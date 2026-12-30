@@ -7,7 +7,7 @@ versions follow [SemVer](https://semver.org/).
 
 ### win32hle screen: `hle_screen_host_cursor`, the host's pointer for a guest's cursors
 - 1: a cursor from the guest's own resources is shown as the host's pointer, as a system cursor already is: Red Alert
-  2's menu arrow, a copy of Windows 95's, becomes the desktop's arrow. 0 (the default): nothing changes.
+  2's menu arrow, a copy of Windows 95's, becomes the desktop's arrow. 0 (the default): nothing changes. By @GatoHusmeador (#400).
 
 ### recomp32: CPUID answers on every host
 - `CPUID` did nothing unless built with MSVC: the registers kept what they held, and a library's test for MMX got its
@@ -18,6 +18,21 @@ versions follow [SemVer](https://semver.org/).
   no 3DNow!.
 - The `g_cpuid_*` masks and `g_cpuid_signature` apply to all three. A port built with gcc or clang whose library now
   takes a path that is not lifted clears the bits, as an MSVC host does. New `cpuid_selftest.c`. By @ostoich (#397).
+
+### win32hle: closer to Windows, by @CodaLilitari
+- Private profiles (`.ini`) are edited in place, comments and line endings kept, and read as Windows reads them (#404).
+  Each write used to add a section that no read reached: Yoda Stories forgot its sound settings at every start.
+- The registry file is replaced whole, and a save that fails is reported and undone (#412). Long values load whole, and
+  malformed ones are refused (#410). Both files are written through a link.
+- Movable `LocalAlloc` blocks have handles and lock counts (#419); Global and Local calls still take each other's blocks.
+- The first visible window is activated when it is made or shown (#413); `IsIconic`, with minimized windows tracked
+  (#420); window calls take a handle's low 16 bits (#411); the keypad, right Ctrl and Alt and Pause carry their scan
+  codes (#408); a flip reaches the screen after an unused primary surface hid its chain (#417).
+- `mmio` streams large files that are only read (#427).
+- Off unless a host asks: a 256-colour display (`hle_set_palette_device`, #416), the language of a program's resources
+  (`hle_set_resource_language`, #418), and `LoadImageA` failing on a bad bitmap file (`hle_set_strict_bitmap_files`, #414).
+- On Windows hosts: overlay paths with a drive letter (#401) and the system's fonts (#425). The self-tests build with
+  64-bit file offsets (#415).
 
 ### disasm32: code that reads as text is code
 - A function named only by data (a vtable slot, the C runtime's initializer table) was refused when its first bytes read
