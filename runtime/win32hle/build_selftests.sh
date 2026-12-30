@@ -19,7 +19,9 @@ if [ "$(uname -s)" = Darwin ] || [ "${HLE_BASED:-0}" = 1 ]; then
   mkdir -p "$TMP"
 else
   CC=${CC:-gcc}
-  ARCH=-m32
+  # A small file can still have a 64-bit inode (e.g. on a Windows drive
+  # under WSL). Without the wide stat ABI even opening a test fixture fails.
+  ARCH="-m32 -D_FILE_OFFSET_BITS=64"
   # pkg-config reads the .pc files beside the 32-bit libSDL2.so and
   # libSDL2_ttf.so the compiler itself would link (Debian
   # /usr/lib/i386-linux-gnu, Fedora /usr/lib, Arch /usr/lib32), never the
