@@ -454,6 +454,15 @@ class Disassembler:
         if va % 4 == 0 and len(data) >= 12 and all(
                 bounds[0] <= int.from_bytes(data[k:k + 4], 'little') < sec_end for k in (0, 4, 8)):
             return False
+        # DirectInput's c_dfDIKeyboard can put its object array in .text.
+        # All 4096 bytes of it can decode, enough to pass a full probe.
+        # Require GUID_Key and all 256 indexed, optional button records.
+        if len(data) >= 4096 and data[4:16] == struct.pack('<III', 0, 0x8000000C, 0):
+            key, = struct.unpack_from('<I', data)
+            if self.read_bytes(key, 16) == bytes.fromhex('208272553cd3cf11bfc7444553540000') and all(
+                    row == (key, i, 0x8000000C | (i << 8), 0)
+                    for i, row in enumerate(struct.iter_unpack('<IIII', data[:4096]))):
+                return False
         # A NUL-terminated ASCII name is not code either: `push offset
         # "GetLayout"` ahead of GetProcAddress (mspaint), whose bytes decode
         # and ran on into the vtable after it.
@@ -2111,6 +2120,22 @@ def demo():
     # ...but zero fill is a table, however long it decodes (House of the Dead).
     zd = Disassembler(b"\x00" * 0x600, BASE, [_Sec(".text", 0x1000, 0x400, 0x200, True)])
     assert not zd.probes_as_function_body(BASE + 0x1000, window=64), "zero fill is not code"
+
+    # The DirectInput key records alone decode for the full window. Only
+    # the standard array is data. A different GUID or last record still
+    # gets the usual probe, and the callback after the array stays code.
+    key = BASE + 0x52A0
+    rows = b''.join(struct.pack('<IIII', key, i, 0x8000000C | (i << 8), 0) for i in range(256))
+    guid = bytes.fromhex('208272553cd3cf11bfc7444553540000')
+    def keyboard(records, target):
+        return Disassembler(bytes(0x400) + records + body + target, BASE, [
+            _Sec('.text', 0x1000, 0x400, len(records) + len(body), True),
+            _Sec('.rdata', key - BASE, 0x400 + len(records) + len(body), 16, False)])
+    kd = keyboard(rows, guid)
+    assert not kd.probes_as_function_body(BASE + 0x1000)
+    assert kd.probes_as_function_body(BASE + 0x2000)
+    assert keyboard(rows, bytes(16)).probes_as_function_body(BASE + 0x1000)
+    assert keyboard(rows[:-4] + struct.pack('<I', 1), guid).probes_as_function_body(BASE + 0x1000)
 
     # A false pointer into a switch's table does not take the function after
     # it, which only a push names (Episode I Racer's 0x00401340).
