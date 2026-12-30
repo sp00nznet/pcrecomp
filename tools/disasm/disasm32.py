@@ -42,6 +42,10 @@ NOT_COMPILED = {"arpl", "bound", "into", "salc", "sldt", "str", "lsl", "lar", "u
 # body, and within those bytes.
 NOT_AFTER_TEXT = {"insb", "insd", "outsb", "outsd", "hlt", "les", "lds", "retf"}
 NOT_IN_TEXT = {"popal", "popfd", "in", "out", "cli", "sti"}
+# The printable opcodes an immediate follows directly: and, sub, xor and cmp
+# with al or eax, and push. After any other a NUL is a ModRM ("NUMPAD0" ends
+# `xor [eax], al`) or a jump to the next instruction ("help": `jo $+2`).
+IMM_OPS = b"$%,-45<=hj"
 
 
 def text_end(data: bytes) -> int:
@@ -494,8 +498,7 @@ class Disassembler:
         # end of an immediate; decoded from a name, an instruction starts on
         # it (`add [eax], al`), or one no compiler emits comes first (popal
         # is 'a', insb to outsd 'l' to 'o'). Of 14,683 strings in Flash MX's
-        # data 10 pass, and none of the 238 places its code reads as a name
-        # fails.
+        # data 6 pass, and no function whose code reads as a name fails.
         text = text_end(data)
 
         end = va
@@ -505,8 +508,12 @@ class Disassembler:
                 return True
             if insn.mnemonic in NOT_COMPILED:
                 return False
-            if text and (insn.mnemonic in NOT_AFTER_TEXT or insn.address - va < text
-                         and (insn.bytes[0] == 0 or insn.mnemonic in NOT_IN_TEXT)):
+            off = insn.address - va
+            if text and off >= text:      # a name can stand in a list of names
+                text = off + text_end(data[off:off + 256])
+            if text and (insn.mnemonic in NOT_AFTER_TEXT or off < text
+                         and (insn.bytes[0] == 0 or insn.mnemonic in NOT_IN_TEXT
+                              or insn.bytes[1:2] == b'\0' and insn.bytes[0] not in IMM_OPS)):
                 return False
             # Zero fill decodes as `add [eax], al` for as long as it lasts, so
             # a zeroed table passes the window test. No compiler emits four of
@@ -2114,7 +2121,7 @@ def demo():
              b"VhU'\0\0h:\x1a\0\0\x5e\x5e\x5e\xc3",              # push esi; push 0x2755; push 0x1a3a
              b'SVWj\0' + call(0xc5) + b'_^[\xc3',                # push ebx; push esi; push edi; push 0
              b'j\0j\0j\0h\0\0\0\x40' + call(0xeb) + b'\xc3']           # as UTF-16: "jjjh"
-    names = [b'GetLayout\0\xc3', b'CWnd\0\xc3', b'help\0save\0\xc3', b'0%s-%d\0\xc3', b'k\0e\0r\0n\0e\0l\0\0\0',
+    names = [b'GetLayout\0\xc3', b'CWnd\0\xc3', b'NUMPAD0\0\xc3', b'KEYUP\0\xc3', b'help\0save\0\xc3', b'NUMPAD4\0NUMPAD5\0DECIMAL\0\xc3', b'0%s-%d\0\xc3', b'k\0e\0r\0n\0e\0l\0\0\0',
              b'h00@\0\x0f\x0b\xc3']                              # ud2 before ret
     slots = [s.ljust(32, b'\xcc') for s in reads + names]
     # Another callback, that only code names: push callback; call; pop; ret.
