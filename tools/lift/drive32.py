@@ -134,15 +134,17 @@ def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=
     starts -= set().union(*eh_at.values()) if eh_at else set()
 
     def walk(addr):
-        reached, behind, called = set(), set(), set()
+        # A direct branch past the reach cap needs a dispatch entry
+        # just like one below the start. Both become tail dispatches.
+        reached, branches, called = set(), set(), set()
         end, clean = true_extent(md, code, cs, addr, min(addr + EXTENT_REACH, ce), starts,
-                                 reached=reached, behind=behind, called=called, read=read)
+                                 reached=reached, behind=branches, far=branches, called=called, read=read)
         for r in eh_at.get(addr, ()):
             if cs <= r < ce:
                 e2, _ = true_extent(md, code, cs, r, min(r + EXTENT_REACH, ce), starts,
-                                    reached=reached, behind=behind, called=called, read=read)
+                                    reached=reached, behind=branches, far=branches, called=called, read=read)
                 end = max(end, e2)
-        return end, clean, reached, {t for t in behind if t not in reached} | called
+        return end, clean, reached, (branches - reached) | called
 
     def jump_tables(insns):
         """Every local target of the body's indirect jumps, or None when one
