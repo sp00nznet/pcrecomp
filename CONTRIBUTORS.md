@@ -251,6 +251,18 @@ id of -1 got past the check for negative ids and the game crashed as a map
 loaded. Their port of it is
 [OpenGalacticBattlegrounds](https://github.com/CodaLilitari/OpenGalacticBattlegrounds).
 
+**Win16 lifting and host** (#428, #429, #430, #431, #432, #433, #434, #435, #436,
+#438, #440, #441): in the lifter, `__AHINCR` and `__AHSHIFT` chained through
+arithmetic (Jazz Jackrabbit, SimAnt and Outpost had wrong constants), segment
+fixups in a `cmp`, 32-bit near calls and returns, call tables in DGROUP, and
+imports by name between modules lifted together, where a missing export now stops
+the lift. In the host, a global block keeps its handle as it grows, the command
+line has a PSP of its own and no longer overwrites the program's data,
+`OF_PARSE` opens nothing, a destroyed window's timers are let go, `GetMessage`
+fills `MSG` for `WM_QUIT`, `KERNEL.DOS3Call` reaches the `INT 21h` handler, and
+far procedure pointers stored in data segments are bound. Each came with a test
+that fails without it.
+
 ### Nicholas Gower ([@nicholasgower](https://github.com/nicholasgower))
 **Computed near `ret` in lift16** (#292): hand-written 16-bit asm jumps by
 pushing an offset and running `ret`; every near `ret` was lifted as a plain

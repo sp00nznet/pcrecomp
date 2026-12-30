@@ -5,6 +5,19 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Win16: lifting and host fixes, all by @CodaLilitari
+Relift a Win16 title to get the lifter's part.
+- ne_lift: `__AHINCR`/`__AHSHIFT` immediates chained through arithmetic get their values; Jazz Jackrabbit, SimAnt and
+  Outpost had wrong constants (#435). `cmp` with a segment fixup compares with the selector (#428). A near call and `ret`
+  with a 32-bit operand size push and pop 4 bytes (#434).
+- ne_link: imports by name between modules lifted together resolve to their ordinals, and a missing export stops the lift
+  (#433). Far procedure pointers stored in data segments are bound to the host's functions at start (#440).
+- ne_codemap: near call tables in DGROUP are followed (#441).
+- win16: `GlobalReAlloc` keeps the handle of a block that grows up to 64 KB (#429). `OpenFile` with `OF_PARSE` fills the
+  OFSTRUCT and opens nothing (#430). `InitTask` gives the command line a PSP of its own; it was written over DGROUP:0080
+  (#431). A destroyed window's timer callbacks are let go (#432). `GetMessage` fills `MSG` for `WM_QUIT` and passes -1
+  on (#436). `KERNEL.DOS3Call` is the host's; relift a title that has a generated stub for it (#438).
+
 ### gpu3d: twice the size, scaled down (`g_gpu3d.ss`)
 - 2: the 3D is drawn twice as large each way and averaged, on top of the samples: cut-out edges, thin lines and
   textures in the distance stop crawling. 0 (the default) or 1: nothing changes. The self-test has its cases.
