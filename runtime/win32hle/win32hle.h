@@ -179,6 +179,9 @@ void     hle_set_pump_hook(void (*fn)(void)); /* called when the queue is empty 
 /* The window manager's host side (user32.c): the screen size (the display
  * mode), input as a mouse and keyboard would give it, and what is where. */
 void     hle_set_screen_size(int w, int h);
+/* LoadImageA(IMAGE_BITMAP, LR_LOADFROMFILE): return NULL and set last error
+ * on failure. Off by default for programs that rely on placeholder handles. */
+void     hle_set_strict_bitmap_files(int enabled);
 void     hle_input_mouse(uint32_t message, int screen_x, int screen_y);   /* WM_MOUSEMOVE, WM_LBUTTONDOWN, ... */
 void     hle_input_key(int down, uint32_t vk, uint32_t scan);  /* set-1 code, plus 0x100 for an extended key */
 void     hle_input_cursor(int screen_x, int screen_y);                    /* GetCursorPos, without a message */

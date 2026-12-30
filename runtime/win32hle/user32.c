@@ -27,6 +27,7 @@
 #include <string.h>
 #include <strings.h>
 #include <stdarg.h>
+#include <errno.h>
 #include <unistd.h>
 #include "win32hle.h"
 
@@ -2299,6 +2300,8 @@ static void u_LoadCursorA(void) {                        /* (hinst, name): an id
  * and GetObjectA hands back its pixels, which is how a program that keeps its
  * own copy of a texture reads one. Icons and cursors stay placeholders. */
 #define LR_LOADFROMFILE 0x0010u
+static int g_strict_bitmap_files;
+void hle_set_strict_bitmap_files(int enabled) { g_strict_bitmap_files = enabled; }
 static uint32_t bitmap_from_packed(const uint8_t *bmi, uint32_t n, const uint8_t *bits_at) {
     if (n < 40) return 0;
     uint32_t hsize = bmi[0] | bmi[1] << 8, bpp = bmi[14] | bmi[15] << 8, comp = bmi[16] | bmi[17] << 8;
@@ -2323,9 +2326,15 @@ static uint32_t load_bitmap(uint32_t hinst, uint32_t name, int from_file) {
     if (from_file) {
         char path[1024];
         const char *guest = (const char *)hle_ptr(name);
-        if (!guest || !hle_host_path(guest, path, sizeof path)) return 0;
+        if (!guest || !hle_host_path(guest, path, sizeof path)) {
+            if (g_strict_bitmap_files) hle_set_last_error(2);  /* ERROR_FILE_NOT_FOUND */
+            return 0;
+        }
         FILE *f = fopen(path, "rb");
-        if (!f) return 0;
+        if (!f) {
+            if (g_strict_bitmap_files) hle_set_last_error(errno == EACCES ? 5 : 2);
+            return 0;
+        }
         fseek(f, 0, SEEK_END);
         long n = ftell(f);
         fseek(f, 0, SEEK_SET);
@@ -2337,6 +2346,7 @@ static uint32_t load_bitmap(uint32_t hinst, uint32_t name, int from_file) {
         }
         free(b);
         fclose(f);
+        if (!hb && g_strict_bitmap_files) hle_set_last_error(13);  /* ERROR_INVALID_DATA */
         if (hle_filetrace()) fprintf(stderr, "[file] LoadImageA \"%s\" -> 0x%08X\n", guest, hb);
         return hb;
     }
@@ -2346,9 +2356,10 @@ static uint32_t load_bitmap(uint32_t hinst, uint32_t name, int from_file) {
 }
 static void u_LoadImageA(void) {                         /* (hinst, name, type, cx, cy, flags) */
     if (A32(2) != 0) RET(0x1C000003u, 6);                /* an icon or a cursor: a placeholder */
-    /* one that cannot be read keeps the placeholder these always answered:
-     * titles already running here treat NULL as fatal */
-    uint32_t hb = load_bitmap(A32(0), A32(1), (A32(5) & LR_LOADFROMFILE) != 0);
+    /* Some titles try another file on NULL, others treat it as fatal. */
+    int from_file = (A32(5) & LR_LOADFROMFILE) != 0;
+    uint32_t hb = load_bitmap(A32(0), A32(1), from_file);
+    if (from_file && g_strict_bitmap_files) RET(hb, 6);
     RET(hb ? hb : 0x1C000003u, 6);
 }
 static void u_LoadBitmapA(void) {                        /* (hinst, name) */
