@@ -178,6 +178,10 @@ rectangle, so it reaches the bottom row after leaving full screen and back; the
 game's own icon for the window and the Dock; and `hle_proc_filter`, so a host's
 text in a control the game keeps emptying doesn't flicker.
 
+**The desktop's own pointer** (#400): `hle_screen_host_cursor`, for a host that shows
+its own pointer in place of a cursor from the game's resources, as Red Alert 2's
+menu arrow is.
+
 ### Erik Ozzetti Martins ([@erikomis](https://github.com/erikomis))
 **GTA and GTA2, and DirectX 7** (#200): what GTA1's and GTA2's native hosts
 (sp00nznet/gta#1) needed, each learned from a fault or a capture. `Flip` honours
@@ -271,6 +275,15 @@ callbacks whose first push reads as a name, which led to the end of a fault that
 had cost Flash MX 2004 eleven functions; DirectInput's key table in a code section; and
 switches through byte offsets. difftest builds with Clang on Windows, says what it
 did not compare, and can compare all of memory.
+
+**win32hle closer to Windows** (#401, #404, #408, #410, #411, #412, #413, #414,
+#415, #416, #417, #418, #419, #420, #425, #427): private profiles edited in
+place, where each write had added a section no read reached (Yoda Stories forgot its
+sound settings at every start); a registry file replaced whole or not at all; movable
+local memory with lock counts; the first window's activation, minimized windows,
+low-word handles and the extended keys' scan codes; and large `mmio` files streamed.
+For hosts that ask: a 256-colour display, a resource language and strict bitmap
+files. On Windows hosts: overlay paths and fonts. Nearly all with a self-test.
 
 ### Nicholas Gower ([@nicholasgower](https://github.com/nicholasgower))
 **Computed near `ret` in lift16** (#292): hand-written 16-bit asm jumps by

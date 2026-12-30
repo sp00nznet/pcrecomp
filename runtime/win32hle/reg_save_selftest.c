@@ -12,6 +12,7 @@
 #else
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #endif
 #include "win32hle.h"
 
@@ -107,13 +108,21 @@ int main(void) {
     call("RegCloseKey", 1, &g->other);
     call("RegCloseKey", 1, &g->key);
 #ifndef _WIN32
-    /* Replacing a symlink would detach it from the user's actual file. */
+    /* Replacing a symlink would detach it from the user's actual file: the
+     * save goes to the file, which keeps its mode. */
     char alias[sizeof file + 8];
     snprintf(alias, sizeof alias, "%s.link", file);
     if (symlink(file, alias) == 0) {
         hle_reg_load(alias);
         set[0] = HKCU;
-        ok("don't replace a symlink", call("RegSetValueExA", 6, set) == ERROR_REGISTRY_IO_FAILED);
+        chmod(file, 0640);
+        g->value = 31;
+        ok("save through a symlink", call("RegSetValueExA", 6, set) == 0);
+        struct stat st;
+        ok("the file keeps its mode", stat(file, &st) == 0 && (st.st_mode & 0777) == 0640);
+        n = snapshot(file, after, sizeof after - 1);
+        after[n] = 0;
+        ok("the linked file has the value", strstr(after, "dword:0x1F") != NULL);
         char target[sizeof file];
         ok("link intact", readlink(alias, target, sizeof target) == (ssize_t)strlen(file) &&
            !memcmp(target, file, strlen(file)));

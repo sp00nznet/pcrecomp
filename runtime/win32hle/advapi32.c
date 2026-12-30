@@ -194,35 +194,43 @@ static void save_key(FILE *f, rkey_t *k, const char *path) {
     }
 }
 /* Stage beside the destination so replacement stays on the same filesystem.
- * In particular, a full disk can first show up at fflush or fclose. */
+ * In particular, a full disk can first show up at fflush or fclose. A link
+ * is written through: the file it names is the one replaced. */
 static int reg_save(void) {
     if (!g_reg_file) return 1;
+    char *file = realpath(g_reg_file, NULL), *tmp = NULL;
+    int ok = 0, fd = -1;
+    if (!file && !(file = strdup(g_reg_file))) return 0;
 #ifndef _WIN32
     struct stat st;
-    if (lstat(g_reg_file, &st) == 0) {
-        if (!S_ISREG(st.st_mode) || access(g_reg_file, W_OK)) return 0;
-    } else if (errno != ENOENT) return 0;
+    mode_t mode = 0644;                                  /* mkstemp's file is 0600 */
+    if (lstat(file, &st) == 0) {
+        if (!S_ISREG(st.st_mode) || access(file, W_OK)) goto done;
+        mode = st.st_mode & 0777;
+    } else if (errno != ENOENT) goto done;
 #endif
-    size_t n = strlen(g_reg_file) + sizeof ".XXXXXX";
-    char *tmp = malloc(n);
-    if (!tmp) return 0;
-    snprintf(tmp, n, "%s.XXXXXX", g_reg_file);
-    int fd = mkstemp(tmp);
-    if (fd < 0) { free(tmp); return 0; }
-    int ok = 0;
+    size_t n = strlen(file) + sizeof ".XXXXXX";
+    if (!(tmp = malloc(n))) goto done;
+    snprintf(tmp, n, "%s.XXXXXX", file);
+    if ((fd = mkstemp(tmp)) < 0) goto done;
+#ifndef _WIN32
+    (void)!fchmod(fd, mode);                             /* a file system without modes keeps its own */
+#endif
     FILE *f = fdopen(fd, "w");
     if (f) {
         for (int i = 0; i < 6; i++) save_key(f, &g_roots[i], g_root_names[i]);
-        ok = !ferror(f) && fflush(f) == 0 && fsync(fd) == 0;
+        ok = !ferror(f) && fflush(f) == 0;
         if (fclose(f)) ok = 0;
     } else close(fd);
 #ifdef _WIN32
-    if (ok) ok = hle_win_replace_file(tmp, g_reg_file);
+    if (ok) ok = hle_win_replace_file(tmp, file);
 #else
-    if (ok) ok = rename(tmp, g_reg_file) == 0;
+    if (ok) ok = rename(tmp, file) == 0;
 #endif
     if (!ok) remove(tmp);
+done:
     free(tmp);
+    free(file);
     return ok;
 }
 

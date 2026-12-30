@@ -680,7 +680,8 @@ static ini_pos ini_find(const char *text, const char *sec, const char *key) {
 }
 
 /* Only a missing file can start out empty. Never replace a file after a
- * partial read or treat a binary or UTF-16 profile as a short ANSI one. */
+ * partial read, or treat a binary or UTF-16 profile as a short ANSI one
+ * (a reader still gets what comes before the first NUL). */
 static char *ini_load(const char *file, int create) {
     char path[1024];
     hle_host_path(file, path, sizeof path);
@@ -690,7 +691,7 @@ static char *ini_load(const char *file, int create) {
     char *t = n >= 0 ? malloc((size_t)n + 1) : NULL;
     if (t) {
         rewind(f);
-        if (fread(t, 1, (size_t)n, f) != (size_t)n || ferror(f) || memchr(t, 0, (size_t)n)) {
+        if (fread(t, 1, (size_t)n, f) != (size_t)n || ferror(f) || (create && memchr(t, 0, (size_t)n))) {
             free(t);
             errno = EIO;
             t = NULL;
@@ -724,7 +725,7 @@ static void k_GetPrivateProfileIntA(void) {              /* (sec,key,def,file) *
 }
 
 #ifndef HLE_REPLACE_FILE
-#define HLE_REPLACE_FILE rename   /* win/posix.h supplies the Windows equivalent */
+#define HLE_REPLACE_FILE(from, to) rename(from, to)   /* win/posix.h supplies the Windows equivalent */
 #endif
 static int ini_update(const char *file, const char *sec, const char *key, const char *val, const char *t) {
     ini_pos p = ini_find(t, sec, key);
@@ -745,6 +746,10 @@ static int ini_update(const char *file, const char *sec, const char *key, const 
     char path[1024], tmp[1040];
     hle_host_path_for_write(file, path, sizeof path, 0);
     if (!*path) { errno = ENOENT; return 0; }
+    /* A link is written through, not replaced: the file it names is. */
+    char *real = realpath(path, NULL);
+    if (real && strlen(real) < sizeof path) strcpy(path, real);
+    free(real);
 #ifndef _WIN32
     struct stat st;
     int exists = lstat(path, &st) == 0;

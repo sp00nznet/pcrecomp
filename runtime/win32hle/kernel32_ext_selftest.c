@@ -178,6 +178,28 @@ static void check_profiles(void) {
     ok("ini: unsupported encoding left untouched", refused && f &&
        fread(bytes, 1, sizeof bytes, f) == sizeof wide - 1 && !memcmp(wide, bytes, sizeof wide - 1));
     if (f) fclose(f);
+
+    /* An ANSI file padded with NULs is still read, up to them. */
+    f = fopen(g_ini_host, "wb");
+    if (!f) { ok("ini: create padded fixture", 0); return; }
+    fwrite("[video]\nwidth=512\n\0\0\0", 1, 21, f);
+    fclose(f);
+    ok("ini: read up to the first NUL", hle_call_guest(get_int, 4, width) == 512);
+
+#ifndef _WIN32
+    /* A player's settings file may be a link: the file it names is written. */
+    const char *target = "/tmp/win32hle_k32ext.target";
+    remove(g_ini_host);
+    f = fopen(target, "wb");
+    if (f) { fputs("[video]\nwidth=320\n", f); fclose(f); }
+    if (symlink(target, g_ini_host) == 0) {
+        char link[64];
+        ok("ini: written through a link", ini_write(g_ini, "video", "width", "640") && ini_is(target, "[video]\nwidth=640\n"));
+        ok("ini: the link stays", readlink(g_ini_host, link, sizeof link) == (ssize_t)strlen(target));
+    }
+    remove(g_ini_host);
+    remove(target);
+#endif
 }
 
 int main(void) {
