@@ -43,6 +43,45 @@ static void primary(void) {                               /* DDSURFACEDESC: 108 
     ok("CreateSurface", call("IDirectDraw::CreateSurface", 4, a) == 0 && *out);
 }
 
+/* Hellbender binds the scan code in lParam. Read the guest message so the
+ * virtual key, extended bit and key-up bits are tested along with the map. */
+static void keyboard(void) {
+    static const struct { SDL_Scancode sc; uint32_t vk, scan; } keys[] = {
+        { SDL_SCANCODE_KP_0, 0x60, 0x52 }, { SDL_SCANCODE_KP_1, 0x61, 0x4F },
+        { SDL_SCANCODE_KP_2, 0x62, 0x50 }, { SDL_SCANCODE_KP_3, 0x63, 0x51 },
+        { SDL_SCANCODE_KP_4, 0x64, 0x4B }, { SDL_SCANCODE_KP_5, 0x65, 0x4C },
+        { SDL_SCANCODE_KP_6, 0x66, 0x4D }, { SDL_SCANCODE_KP_7, 0x67, 0x47 },
+        { SDL_SCANCODE_KP_8, 0x68, 0x48 }, { SDL_SCANCODE_KP_9, 0x69, 0x49 },
+        { SDL_SCANCODE_KP_MINUS, 0x6D, 0x4A }, { SDL_SCANCODE_KP_PLUS, 0x6B, 0x4E },
+        { SDL_SCANCODE_KP_MULTIPLY, 0x6A, 0x37 }, { SDL_SCANCODE_KP_DIVIDE, 0x6F, 0x135 },
+        { SDL_SCANCODE_KP_ENTER, 0x0D, 0x11C }, { SDL_SCANCODE_RETURN, 0x0D, 0x1C },
+        { SDL_SCANCODE_KP_PERIOD, 0x6E, 0x53 }, { SDL_SCANCODE_DELETE, 0x2E, 0x153 },
+        { SDL_SCANCODE_LEFT, 0x25, 0x14B }, { SDL_SCANCODE_PAUSE, 0x13, 0x45 },
+        { SDL_SCANCODE_LCTRL, 0x11, 0x1D }, { SDL_SCANCODE_RCTRL, 0x11, 0x11D },
+        { SDL_SCANCODE_LALT, 0x12, 0x38 }, { SDL_SCANCODE_RALT, 0x12, 0x138 }
+    };
+    uint32_t create[12] = { 0, hle_guest_strdup("STATIC"), 0, 0x10000000u, 0, 0, 100, 100 };
+    uint32_t h = call("CreateWindowExA", 12, create);
+    ok("keyboard window", h != 0);
+    uint32_t *msg = hle_alloc(28), peek[] = { hle_va(msg), h, 0x100, 0x105, 1 };
+    for (unsigned i = 0; i < SDL_arraysize(keys); ++i) {
+        for (unsigned up = 0; up < 2; ++up) {
+            SDL_Event e;
+            SDL_zero(e);
+            e.type = up ? SDL_KEYUP : SDL_KEYDOWN;
+            e.key.state = up ? SDL_RELEASED : SDL_PRESSED;
+            e.key.keysym.scancode = keys[i].sc;
+            ok("inject key", SDL_PushEvent(&e) == 1);
+            hle_screen_pump();
+            uint32_t message = (keys[i].vk == 0x12 ? 0x104u : 0x100u) + up;
+            ok(SDL_GetScancodeName(keys[i].sc), call("PeekMessageA", 5, peek) &&
+               msg[0] == h && msg[1] == message && msg[2] == keys[i].vk &&
+               ((msg[3] >> 16) & 0x1FFu) == keys[i].scan && (msg[3] >> 30) == 3 * up);
+        }
+    }
+    call("DestroyWindow", 1, &h);
+}
+
 int main(int argc, char **argv) {
     (void)argc, (void)argv;
     recomp_host_init();
@@ -60,6 +99,8 @@ int main(int argc, char **argv) {
     mode(640, 480), primary(), hle_screen_flip();
     set_cursor(320, 240);
     ok("a 640x480 mode", cursor_at(320, 240));
+
+    keyboard();
 
     mode(800, 600), set_cursor(400, 300), primary(), hle_screen_flip();
     ok("800x600, the cursor set before its first frame", cursor_at(400, 300));
