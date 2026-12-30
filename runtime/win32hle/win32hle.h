@@ -337,6 +337,10 @@ void hle_eh_throw(void);
 void hle_eh_raise(uint32_t n, uint32_t args);          /* RaiseException(0xE06D7363): a throw by a C runtime in the exe */
 extern const win32hle_shim win32hle_gdi32[];
 extern const win32hle_shim win32hle_gdidc[];          /* DCs, fonts, text (SDL2_ttf) */
+/* Optional 256-colour display (default: truecolour). The current system
+ * palette is 256 PALETTEENTRYs, R,G,B,0 in memory, or NULL when disabled. */
+void     hle_set_palette_device(int enabled);
+const uint32_t *hle_gdi_system_palette(void);
 uint32_t hle_gdi_surface_dc(uint8_t *px, int w, int h, int pitch, int bpp);   /* a DC drawing into those pixels */
 /* A GDI game's screen: the pixels its window DCs (GetDC, BeginPaint) draw
  * into, at the display mode's size; screen.c shows them when there is no

@@ -101,6 +101,21 @@ const uint8_t *(*hle_dd_frame_hook)(surf_t *primary);
 #define S(self) ((surf_t *)hle_ptr(MEM32((self) + 8)))
 #define P(self) ((pal_t *)hle_ptr(MEM32((self) + 8)))
 
+/* An explicit DirectDraw palette takes precedence over the GDI desktop.
+ * The back buffer uses its front buffer's palette when it has none. */
+const uint32_t *hle_dd_palette(const surf_t *s) {
+    if (s->palette) return P(s->palette)->entries;
+    if (s->bpp != 8) return NULL;
+    if (g_primary && g_primary->back == s && g_primary->palette) return P(g_primary->palette)->entries;
+    return hle_gdi_system_palette();
+}
+void hle_dd_system_palette_changed(void) {
+    if (g_primary && g_primary->bpp == 8 && !g_primary->palette) {
+        g_frame_seq++;
+        if (hle_dd_primary_hook) hle_dd_primary_hook();
+    }
+}
+
 /* What the presenter shows: the primary's pixels and their format. 0 if
  * there is no primary yet. */
 int hle_dd_frame(const uint8_t **px, int *w, int *h, int *pitch, int *bpp, const uint32_t **palette, unsigned *seq) {
@@ -108,7 +123,7 @@ int hle_dd_frame(const uint8_t **px, int *w, int *h, int *pitch, int *bpp, const
     if (!s) return 0;
     const uint8_t *shown = hle_dd_frame_hook ? hle_dd_frame_hook(s) : NULL;
     *px = shown ? shown : s->px, *w = s->w, *h = s->h, *pitch = s->pitch, *bpp = s->bpp;
-    *palette = s->palette ? P(s->palette)->entries : NULL;
+    *palette = hle_dd_palette(s);
     if (seq) *seq = g_frame_seq;
     return 1;
 }
@@ -192,13 +207,18 @@ static void release_zbuf(surf_t *s) {
     s->zbuf = NULL;
     if (MEM32(zo + 4) && --MEM32(zo + 4) == 0) { free_surface(z); hle_com_free(zo); }
 }
+static uint32_t release_palette(uint32_t p) {
+    uint32_t n = --MEM32(p + 4);
+    if (!n) { hle_free(P(p)); hle_com_free(p); }
+    return n;
+}
 static void free_surface(surf_t *s) {
     if (hle_dd_free_hook) hle_dd_free_hook(s);
     free(s->argb), free(s->keyed);
     release_zbuf(s);
     if (g_primary == s) g_primary = NULL, g_frame_seq++;
     if (s->mip) { surf_t *m = s->mip; uint32_t mo = m->self; s->mip = NULL; free_surface(m); hle_com_free(mo); }
-    if (s->palette) { uint32_t p = s->palette; if (--MEM32(p + 4) == 0) { hle_free(P(p)); hle_com_free(p); } }
+    if (s->palette) release_palette(s->palette);
     hle_free(s->own_px);
     hle_free(s);
 }
@@ -690,7 +710,7 @@ static void sf_GetDC(void) {
     ACCESS();
     surf_t *s = S(A32(0));
     TOUCH(s);
-    if (A32(1)) MEM32(A32(1)) = hle_gdi_surface_dc(s->px, s->w, s->h, s->pitch, s->bpp);
+    if (A32(1)) MEM32(A32(1)) = hle_gdi_ddraw_dc(s);
     RET(DD_OK, 2);
 }
 static void sf_GetOverlayPosition(void) { RET(DDERR_UNSUPPORTED, 3); }
@@ -739,6 +759,7 @@ static void sf_SetOverlayPosition(void) { RET(DDERR_UNSUPPORTED, 3); }
 static void sf_SetPalette(void) {
     surf_t *s = S(A32(0));
     if (A32(1)) MEM32(A32(1) + 4)++;
+    if (s->palette) release_palette(s->palette);
     s->palette = A32(1);
     mark(s);
     RET(DD_OK, 2);
@@ -778,11 +799,7 @@ static void sf_GetUniquenessValue(void) { if (A32(1)) MEM32(A32(1)) = S(A32(0))-
 static void sf_ChangeUniquenessValue(void) { S(A32(0))->gen++; RET(DD_OK, 1); }
 
 /* ---- IDirectDrawPalette, IDirectDrawClipper ---- */
-static void pl_Release(void) {
-    uint32_t self = A32(0), n = --MEM32(self + 4);
-    if (!n) { hle_free(P(self)); hle_com_free(self); }
-    RET(n, 1);
-}
+static void pl_Release(void) { RET(release_palette(A32(0)), 1); }
 static void pl_GetCaps(void) { if (A32(1)) MEM32(A32(1)) = 0x4u; RET(DD_OK, 2); }   /* DDPCAPS_8BIT */
 static void pl_GetEntries(void) {                        /* (this, flags, start, count, entries) */
     pal_t *p = P(A32(0));
