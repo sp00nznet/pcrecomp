@@ -242,14 +242,19 @@ class Function:
 
 # `cmp r32, imm32; ja default` ahead of a jump table's `jmp`
 _TABLE_BOUND = re.compile(rb"(?:\x3D|\x81[\xF8-\xFF])(.{4})(?:\x77.|\x0F\x87.{4})", re.S)
+_CS_TABLE_BOUND = re.compile(rb"\x83[\xF8-\xFF]([\x00-\x7F])(?:\x77.|\x0F\x87.{4})\Z", re.S)
 
 
 def table_limit(read, at):
-    """How many entries to read of the table the `jmp` at `at` uses: 256, or
-    more if the bounds check before it says so (D3DX has a switch of 297 cases,
-    KotOR one of 728). Never without one: where a linker puts all tables in
-    a row, a table reads on into the next."""
+    """Entries to consider at a switch. Watcom puts short tables back to
+    back. Other switches use the usual 256 or more if the check says so
+    (D3DX has a switch of 297 cases, KotOR one of 728)."""
     before = read(at - 32, 32) or b''
+    # cmp r32, imm8; ja default; jmp cs:[reg + disp32]. A short guard
+    # can be right at the start of a section. Leave scaled jumps alone.
+    guard = _CS_TABLE_BOUND.search(before or read(at - 9, 9) or read(at - 5, 5) or b'')
+    if guard and re.match(rb"\x2e\xff[\xa0-\xa3\xa5-\xa7]", read(at, 3) or b''):
+        return guard[1][0] + 1
     last = None
     for last in _TABLE_BOUND.finditer(before):
         pass
@@ -655,7 +660,11 @@ class Disassembler:
         if not insn.operands:
             return []
         op = insn.operands[0]
-        if op.type != X86_OP_MEM or op.mem.scale != 4 or not op.mem.index:
+        if op.type != X86_OP_MEM:
+            return []
+        # A cs: table may take a byte offset, as in the interior and
+        # closure walks. Light operands retain op_str but not the segment.
+        if not (op.mem.index and op.mem.scale == 4) and not _TABLE_JMP.fullmatch(insn.op_str):
             return []
         return table_entries(self.read_bytes, op.mem.disp & 0xFFFFFFFF,
                              self.is_code_address, table_limit(self.read_bytes, insn.address))
@@ -2149,6 +2158,35 @@ def demo():
                       [_Sec(".text", 0x1000, 0x400, 0x200, True), _Sec(".rdata", 0x2000, 0x600, 0x10, False)])
     fs = ds.find_functions(A, A + 0x200, {}, seeds=[A])
     assert A + 0x20 in fs and A + 0x1B not in fs, [hex(a) for a in fs]
+
+    # A compiler can multiply the index by four before the jmp. The other
+    # walks already follow this cs: form (_TABLE_JMP). Descent must too,
+    # including when a catalog keeps only the light operands.
+    def switch_arms(body, light):
+        code = (body.ljust(0x10, b"\x90") + struct.pack("<II", A + 10, A + 12)).ljust(0x40, b"\0")
+        walker = Disassembler(code, BASE, [_Sec(".text", 0x1000, 0, len(code), True)])
+        walker.light_operands = light
+        return walker.disassemble_function(A)
+
+    table = struct.pack("<I", A + 0x10)
+    for light in False, True:
+        # shl ecx, 2; jmp cs:[ecx + table]; inc eax; ret; dec eax; ret
+        fn = switch_arms(b"\xc1\xe1\x02\x2e\xff\xa1" + table + b"\x40\xc3\x48\xc3", light)
+        assert fn.jump_targets == {A + 10, A + 12}, fn.jump_targets
+        assert fn.tables == [(A + 0x10, A + 0x18)], fn.tables
+        # A fixed import slot has no register. It is still just a thunk.
+        assert not switch_arms(b"\x2e\xff\x25" + table, light).jump_targets
+
+    # Adjacent Watcom tables. A byte offset in ecx selects one of two
+    # entries. The very next dword belongs to a different switch.
+    for ja in (b"\x77\x10", b"\x0f\x87\x10\x00\x00\x00"):
+        guard = b"\x83\xfa\x01" + ja       # cmp edx, 1; ja default
+        body = guard + b"\x2e\xff\xa1" + struct.pack("<I", A + 0x30)
+        code = body.ljust(0x30, b"\xc3") + struct.pack("<III", A + 40, A + 42, A + 44)
+        walker = Disassembler(code, BASE, [_Sec(".text", 0x1000, 0, len(code), True)])
+        fn = walker.disassemble_function(A)
+        assert fn.jump_targets == {A + 40, A + 42}, fn.jump_targets
+        assert fn.tables == [(A + 0x30, A + 0x38)], fn.tables
 
     # A window that cuts its own last instruction in half stopped for a reason
     # that has nothing to do with the bytes, and must not read as a reject.

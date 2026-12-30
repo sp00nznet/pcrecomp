@@ -235,7 +235,28 @@ class Lifter:
         self.md = Cs(CS_ARCH_X86, CS_MODE_32)
         self.md.detail = True
 
-    def resolve_jumptable(self, table_va):
+    def _switch_targets(self, insns, i, op):
+        m = op.mem
+        table = m.disp & 0xffffffff
+        if not self.in_image(table):
+            return []
+        if m.index and m.scale == 4:
+            return self.resolve_jumptable(table)
+        # Watcom also shifts a register before jumping: shl reg, 2;
+        # jmp cs:[reg + table]. Never scan fixed IAT slots as tables.
+        if not (m.segment == X86_REG_CS and m.base and not m.index and op.size == 4):
+            return []
+        # Match disasm32.table_limit for back-to-back Watcom tables.
+        # cmp r32, imm8; ja default checks the unscaled index, which
+        # can be in a different register from the byte offset.
+        limit = 256
+        if i >= 2 and insns[i - 1].mnemonic == "ja":
+            cmp = insns[i - 2].bytes
+            if len(cmp) == 3 and cmp[0] == 0x83 and cmp[1] >= 0xf8 and cmp[2] < 128:
+                limit = cmp[2] + 1
+        return self.resolve_jumptable(table, limit)
+
+    def resolve_jumptable(self, table_va, limit=256):
         """Read consecutive dword targets from a jump table.
 
         The old rule - stop at the first entry outside the *current function* -
@@ -258,7 +279,7 @@ class Lifter:
         targets = []
         if not self.read_va:
             return targets
-        for i in range(256):
+        for i in range(limit):
             try:
                 raw = self.read_va(table_va + 4 * i, 4)
             except Exception:
@@ -1599,7 +1620,7 @@ class Lifter:
         self.func_start, self.func_end = start, end
         insn_addrs = set(ins.address for ins in insns)   # only these can be goto labels
         labels = set()
-        for ins in insns:
+        for i, ins in enumerate(insns):
             if ins.mnemonic.startswith("j") or ins.mnemonic in ("loop","loopne","loope","loopz","loopnz","loope"):
                 for op in ins.operands:
                     # only label real instruction boundaries; targets that land
@@ -1607,21 +1628,13 @@ class Lifter:
                     if op.type == X86_OP_IMM and op.imm in insn_addrs:
                         labels.add(op.imm)
                     elif op.type == X86_OP_MEM and ins.mnemonic == "jmp":
-                        d = op.mem.disp & 0xffffffff      # jump table base
-                        # A switch indexes: `jmp [reg*4 + table]`. Without the
-                        # scaled index this is `jmp [__imp_memcpy]` - an IAT
-                        # thunk, of which a PE has hundreds - and walking the
-                        # import table as if it were a jump table invents
-                        # thousands of branch targets out of hint RVAs.
-                        if (op.mem.index and op.mem.scale == 4 and
-                                self.in_image(d)):
-                            tgts = self.resolve_jumptable(d)
-                            if tgts:
-                                self.jumptables[ins.address] = tgts
-                                # Only the arms that are instruction boundaries
-                                # in THIS function can be goto labels; the rest
-                                # are dispatched, see the emitter.
-                                labels.update(t for t in tgts if t in insn_addrs)
+                        tgts = self._switch_targets(insns, i, op)
+                        if tgts:
+                            self.jumptables[ins.address] = tgts
+                            # Only the arms that are instruction boundaries
+                            # in THIS function can be goto labels; the rest
+                            # are dispatched, see the emitter.
+                            labels.update(t for t in tgts if t in insn_addrs)
         out = []
         out.append(f"void L_{start:08X}(CPU *c)")
         out.append("{")
@@ -1734,6 +1747,40 @@ def main():
     print(f"[*] wrote {out_c} and {list_h} ({len(done)} funcs)", file=sys.stderr)
 
 
+def switch_selftest():
+    # A separate shift before jmp cs:[ecx + table] (Watcom). Two local
+    # switch arms and one past the lifted extent. No game image needed.
+    start, table = IMAGE_BASE + 0x1000, IMAGE_BASE + 0x2000
+    targets = [start + 10, start + 12, start + 0x80]
+    words = b"".join(t.to_bytes(4, "little") for t in targets)
+
+    def read(a, n):
+        return words[a - table:a - table + n]
+
+    lifter = Lifter(None, 0x10000, read)
+    disp = table.to_bytes(4, "little")
+    body = b"\xc1\xe1\x02\x2e\xff\xa1" + disp + b"\x40\xc3\x48\xc3"
+    out = lifter.lift_function(body, start)
+    for t in targets[:2]:
+        assert f"goto L_{t:08X};" in out and f"L_{t:08X}:" in out, out
+    assert f"dispatch(c, 0x{targets[2]:08X}u);" in out, out
+    assert "dispatch_jmp(c, _jt)" in out, out
+    # Neither a fixed import slot nor a plain object field is a switch.
+    for jmp in (b"\xff\x25", b"\x2e\xff\x25", b"\xff\xa1"):
+        out = lifter.lift_function(jmp + disp, start)
+        assert not lifter.jumptables and "dispatch_jmp(" in out, out
+    # cmp edx, 1; ja default; jmp cs:[ecx + table]. Here the third
+    # dword starts a neighbouring table, even though it points at code.
+    for ja in (b"\x77\x07", b"\x0f\x87\x07\x00\x00\x00"):
+        head = b"\x83\xfa\x01" + ja
+        lifter.lift_function(head + body[3:], start + 3 - len(head))
+        assert lifter.jumptables[start + 3] == targets[:2], lifter.jumptables
+        # Leave ordinary scaled tables on the existing image-range walk.
+        lifter.lift_function(head + b"\xff\x24\x8d" + disp, start + 3 - len(head))
+        assert lifter.jumptables[start + 3] == targets, lifter.jumptables
+    print("lift32_cpu switch selftest: ok")
+
+
 def selftest():
     """The x87 forms where capstone's operand list is a trap.
 
@@ -1779,5 +1826,6 @@ def selftest():
 if __name__ == "__main__":
     if "--selftest" in sys.argv:
         selftest()
+        switch_selftest()
     else:
         main()
