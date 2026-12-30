@@ -1479,6 +1479,33 @@ def eh_entries(read, code_start, code_end):
     return out
 
 
+def seh_tables(text, code_start, early_frames=None):
+    """Table starts named by SEH3 prologues. Tables can be adjacent."""
+    tables = {int.from_bytes(m.group(1), "little")
+              for m in re.finditer(rb"\x6A\xFF\x68(.{4})\x68(.{4})\x64\xA1\x00\x00\x00\x00", text, re.S)}
+    # Some CRTs load the old head before saving ebp and may schedule
+    # a mov reg,[ebp+arg] between push eax and mov fs:[0],esp.
+    early = (rb"\x64\xA1\0\0\0\0\x55\x8B\xEC\x6A\xFF\x68(.{4})\x68.{4}\x50"
+             rb"(?:\x8B[\x45\x4D\x55\x5D\x75\x7D][\x08-\x7F])?\x64\x89\x25\0\0\0\0")
+    for m in re.finditer(early, text, re.S):
+        tables.add(int.from_bytes(m.group(1), "little"))
+        if early_frames is not None:
+            early_frames.add(code_start + m.start())
+    # XP's ntdll and kernel32 build the same frame in a shared __SEH_prolog
+    # (`push handler; mov eax, fs:[0]; push eax; mov eax, [esp+10h];
+    # mov [esp+10h], ebp; lea ebp, [esp+10h]`), called as `push locals;
+    # push scopetable; call __SEH_prolog`. LdrpGetProcedureAddress's
+    # __finally is named only there; unseeded, GetProcAddress on a DLL
+    # not yet initialised (comctl32 6.0 from user32) never returned.
+    prologs = {code_start + m.start() for m in re.finditer(
+        rb"\x68.{4}\x64\xA1\x00\x00\x00\x00\x50\x8B\x44\x24\x10\x89\x6C\x24\x10\x8D\x6C\x24\x10", text, re.S)}
+    if prologs:
+        for m in re.finditer(rb"(?:\x6A.|\x68.{4})\x68(.{4})\xE8(.{4})", text, re.S):
+            if (code_start + m.end() + int.from_bytes(m.group(2), "little", signed=True)) & 0xFFFFFFFF in prologs:
+                tables.add(int.from_bytes(m.group(1), "little"))
+    return tables
+
+
 def seh_entries(read, code_start, code_end, resume=None):
     """__try/__except/__finally code (_except_handler3) that only a scope
     table names: entries to seed.
@@ -1492,27 +1519,15 @@ def seh_entries(read, code_start, code_end, resume=None):
     nothing else names; unseeded, `cd` in cmd.exe failed with an unresolved
     indirect call.
     """
-    text = read(code_start, code_end - code_start) or b""
     def dword(va):
         raw = read(va, 4)
         return int.from_bytes(raw, "little") if raw and len(raw) == 4 else 0
     out = set()
-    tables = [int.from_bytes(m.group(1), "little")
-              for m in re.finditer(rb"\x6A\xFF\x68(.{4})\x68(.{4})\x64\xA1\x00\x00\x00\x00", text, re.S)]
-    # XP's ntdll and kernel32 build the same frame in a shared __SEH_prolog
-    # (`push handler; mov eax, fs:[0]; push eax; mov eax, [esp+10h];
-    # mov [esp+10h], ebp; lea ebp, [esp+10h]`), called as `push locals;
-    # push scopetable; call __SEH_prolog`. LdrpGetProcedureAddress's
-    # __finally is named only there; unseeded, GetProcAddress on a DLL
-    # not yet initialised (comctl32 6.0 from user32) never returned.
-    prologs = {code_start + m.start() for m in re.finditer(
-        rb"\x68.{4}\x64\xA1\x00\x00\x00\x00\x50\x8B\x44\x24\x10\x89\x6C\x24\x10\x8D\x6C\x24\x10", text, re.S)}
-    if prologs:
-        for m in re.finditer(rb"(?:\x6A.|\x68.{4})\x68(.{4})\xE8(.{4})", text, re.S):
-            if (code_start + m.end() + int.from_bytes(m.group(2), "little", signed=True)) & 0xFFFFFFFF in prologs:
-                tables.append(int.from_bytes(m.group(1), "little"))
+    tables = seh_tables(read(code_start, code_end - code_start) or b"", code_start)
     for table in tables:
         for k in range(64):
+            if k and table + 12 * k in tables:
+                break
             enclosing, flt, handler = dword(table + 12 * k), dword(table + 12 * k + 4), dword(table + 12 * k + 8)
             if not (enclosing == 0xFFFFFFFF or enclosing < k) or not code_start <= handler < code_end:
                 break
