@@ -39,6 +39,9 @@ versions follow [SemVer](https://semver.org/).
   as a string, as `push 0x42424242; push 0` does ("hBBBBj"). Flash MX 2004 lost eleven entries by it and drew half its
   window. The NUL decides now: in code it belongs to an instruction. In since November; relift a title built with a
   toolkit from then on. Begun by @CodaLilitari in #407.
+- The same for a NUL that reads as a ModRM byte or an empty jump, and UTF-16 text or a run of `push 0` in a code section
+  is no longer taken for a table of code pointers. Sim Theme Park lost some 5,200 static constructors by the two and
+  stopped at startup; Earth Siege 2, House of the Dead 2, Civilization III and KotOR lost a few entries each.
 
 ### The 32-bit lifter and its tests, by @CodaLilitari
 Relift a title together with the new `recomp_types.h`.
