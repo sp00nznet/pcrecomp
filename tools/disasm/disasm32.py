@@ -42,6 +42,10 @@ NOT_COMPILED = {"arpl", "bound", "into", "salc", "sldt", "str", "lsl", "lar", "u
 # body, and within those bytes.
 NOT_AFTER_TEXT = {"insb", "insd", "outsb", "outsd", "hlt", "les", "lds", "retf"}
 NOT_IN_TEXT = {"popal", "popfd", "in", "out", "cli", "sti"}
+# The printable opcodes an immediate follows directly: and, sub, xor and cmp
+# with al or eax, and push. After any other a NUL is a ModRM ("NUMPAD0" ends
+# `xor [eax], al`) or a jump to the next instruction ("help": `jo $+2`).
+IMM_OPS = b"$%,-45<=hj"
 
 
 def text_end(data: bytes) -> int:
@@ -494,8 +498,7 @@ class Disassembler:
         # end of an immediate; decoded from a name, an instruction starts on
         # it (`add [eax], al`), or one no compiler emits comes first (popal
         # is 'a', insb to outsd 'l' to 'o'). Of 14,683 strings in Flash MX's
-        # data 10 pass, and none of the 238 places its code reads as a name
-        # fails.
+        # data 6 pass, and no function whose code reads as a name fails.
         text = text_end(data)
 
         end = va
@@ -505,8 +508,12 @@ class Disassembler:
                 return True
             if insn.mnemonic in NOT_COMPILED:
                 return False
-            if text and (insn.mnemonic in NOT_AFTER_TEXT or insn.address - va < text
-                         and (insn.bytes[0] == 0 or insn.mnemonic in NOT_IN_TEXT)):
+            off = insn.address - va
+            if text and off >= text:      # a name can stand in a list of names
+                text = off + text_end(data[off:off + 256])
+            if text and (insn.mnemonic in NOT_AFTER_TEXT or off < text
+                         and (insn.bytes[0] == 0 or insn.mnemonic in NOT_IN_TEXT
+                              or insn.bytes[1:2] == b'\0' and insn.bytes[0] not in IMM_OPS)):
                 return False
             # Zero fill decodes as `add [eax], al` for as long as it lasts, so
             # a zeroed table passes the window test. No compiler emits four of
@@ -1030,7 +1037,18 @@ class Disassembler:
                                                          or data[off + 4:off + 28] == bytes(24)))):
                         continue
                     in_code += 1
-                table = s.is_code and run3
+                # Not on three that read as UTF-16: L"ABCDFG" in Sim Theme
+                # Park's .text names 0x00420041, one byte into the static
+                # constructor 0x00420040, and as a table target it outlived it.
+                # Aligned functions of an image at 0x00400000 read so as well.
+                # Nor on `push 0; push 0`, 0x006A006A: a run of them vouched
+                # for the 0x006AFF14 before it, and that cost 0x006AFE80.
+                def fake(o):
+                    t = data[o:o + 12]
+                    return b'j\0j\0' in t or (t[1::2] == bytes(6) and all(0x20 <= c < 0x7F for c in t[::2])
+                                              and any(c % 16 for c in t[::4]))
+                table = s.is_code and any(ptr(o) and ptr(o + 4) and ptr(o + 8) and not fake(o)
+                                          for o in (off - 8, off - 4, off))
                 if va in queued or va in found or va in getattr(self, 'seh_resume', ()):
                     continue
                 # A vtable slot is a start even where a body decoded from a
@@ -2114,7 +2132,7 @@ def demo():
              b"VhU'\0\0h:\x1a\0\0\x5e\x5e\x5e\xc3",              # push esi; push 0x2755; push 0x1a3a
              b'SVWj\0' + call(0xc5) + b'_^[\xc3',                # push ebx; push esi; push edi; push 0
              b'j\0j\0j\0h\0\0\0\x40' + call(0xeb) + b'\xc3']           # as UTF-16: "jjjh"
-    names = [b'GetLayout\0\xc3', b'CWnd\0\xc3', b'help\0save\0\xc3', b'0%s-%d\0\xc3', b'k\0e\0r\0n\0e\0l\0\0\0',
+    names = [b'GetLayout\0\xc3', b'CWnd\0\xc3', b'NUMPAD0\0\xc3', b'KEYUP\0\xc3', b'help\0save\0\xc3', b'NUMPAD4\0NUMPAD5\0DECIMAL\0\xc3', b'0%s-%d\0\xc3', b'k\0e\0r\0n\0e\0l\0\0\0',
              b'h00@\0\x0f\x0b\xc3']                              # ud2 before ret
     slots = [s.ljust(32, b'\xcc') for s in reads + names]
     # Another callback, that only code names: push callback; call; pop; ret.
@@ -2498,6 +2516,30 @@ def demo():
                         BASE, [_Sec(".text", 0x1000, 0x400, 0x200, True)])
     hf = hdis.find_functions(BASE + 0x1000, BASE + 0x1200, {}, seeds={BASE + 0x1030})
     assert BASE + 0x1010 in hf, sorted(map(hex, hf))
+
+    # L"ABCDEF" between functions is not a table of code pointers, though its
+    # dwords all land in the code: 0x00420041 is one byte into a constructor
+    # only .rdata names (Sim Theme Park).
+    text = bytearray(b"\xcc" * 0x60000)                       # 0x00401000 ..
+    text[0] = 0xC3                                            # 0x00401000: ret
+    text[0xF000:0xF00E] = "ABCDEF\0".encode("utf-16-le")     # 0x00410000
+    ctor = (b"\x68\xc0\x79\x44\x00\xb9\xf8\xd6\x44\x00"      # push imm32; mov ecx, imm32
+            + b"\xe8" + (0x401000 - 0x42004F).to_bytes(4, "little", signed=True) + b"\xc3")
+    text[0x1F040:0x1F040 + len(ctor)] = ctor                  # 0x00420040
+    rd = (0x420040).to_bytes(4, "little") + b"\0" * 0x1FC
+    wd = Disassembler(b"\0" * 0x400 + bytes(text) + rd, 0x400000,
+                      [_Sec(".text", 0x1000, 0x400, len(text), True),
+                       _Sec(".rdata", 0x70000, 0x400 + len(text), len(rd), False)])
+    wf = wd.find_functions(0x401000, 0x401000 + len(text), {}, seeds={0x401000})
+    assert 0x420040 in wf and 0x420041 not in wf, sorted(map(hex, wf))
+    # Nor is `mov byte ptr [esp+0x14], 0xff; push 0; push 0; ...`: 0x006AFF14.
+    code = b"\xc6\x44\x24\x14\xff" + b"\x6a\0" * 7 + b"\xc3"
+    text = bytearray(b"\xcc" * 0x1000)
+    text[1:1 + len(code)] = code
+    pd = Disassembler(b"\0" * 0x400 + bytes(text), 0x6AF000, [_Sec(".text", 0, 0x400, len(text), True)])
+    pd.table_targets = set()
+    pd.find_data_code_pointers(0x6A0000, 0x6B0000, set(), set(), bytearray(0x10000))
+    assert not pd.table_targets, sorted(map(hex, pd.table_targets))
 
     print("disasm32.py self-test OK")
 
