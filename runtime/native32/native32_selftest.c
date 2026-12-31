@@ -253,6 +253,29 @@ int main(int argc, char** argv) {
         mach_leave();
     }
 
+    /* native32_direct_calls: a constant pointer's call is redirected; the bytes
+     * of a `call` to the same function inside another instruction (the E8 of
+     * a shr eax, 1Fh) are not touched. */
+    {
+        uint8_t* d = VirtualAlloc(NULL, 0x2000, MEM_COMMIT, PAGE_READWRITE);
+        IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(d + 0x40);
+        ((IMAGE_DOS_HEADER*)d)->e_lfanew = 0x40;
+        nt->FileHeader.NumberOfSections = 1;
+        nt->FileHeader.SizeOfOptionalHeader = sizeof nt->OptionalHeader;
+        IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+        sec->Characteristics = IMAGE_SCN_MEM_EXECUTE;
+        sec->VirtualAddress = 0x1000; sec->Misc.VirtualSize = 0x100;
+        uint8_t* c = d + 0x1000;
+        const uint32_t va = 0x21001000u;      /* a function of the module mapped above */
+        native32_replace(va, seh_skip);
+        c[0] = 0xC1; c[1] = 0xE8; *(uint32_t*)(c + 2) = va - (uint32_t)(uintptr_t)(c + 6);
+        c[0x20] = 0xB9; *(uint32_t*)(c + 0x21) = va; c[0x25] = 0xFF; c[0x26] = 0xD1;
+        CHECK(native32_direct_calls(d) == 1);
+        CHECK(*(uint32_t*)(c + 2) == va - (uint32_t)(uintptr_t)(c + 6));
+        CHECK(*(uint32_t*)(c + 0x21) != va);
+        VirtualFree(d, 0, MEM_RELEASE);
+    }
+
     /* A DLL every one of whose imports the host shims is never loaded:
      * version.dll's first import descriptor renamed to a DLL this process
      * has not loaded, and all its imports shimmed. */

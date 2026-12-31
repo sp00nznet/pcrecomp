@@ -5,12 +5,19 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### native32: `native32_direct_calls` leaves other instructions alone
+- It also redirected `call rel32` found by its bytes. A DLL Windows can move never calls a fixed address that way, so
+  every match was the middle of another instruction, on a function by the luck of where the DLL was loaded. X-Wing
+  Alliance's Upgrade crashed at launch in runs where `hook_exterior.dll` landed on one. Only constant function pointers
+  are redirected now, which is every real one of XWAU's (678 in 47 DLLs). In `native32_selftest`.
+
 ### win32hle: the guest's clock starts with the program
 - `GetTickCount`, `timeGetTime`, message and DirectInput times and `QueryPerformanceCounter` counted from the host's
   boot, and a millisecond count is negative as an int after 24.8 days. Theme Park World compares it with the time of a
   last click it never had, so on a computer left on that long every click was half of a double click, and its menus did
   nothing. They are one clock now, and it starts at 10 to 80 minutes with the program (not the same each time: games
   seed their random numbers with it). Nothing to set.
+
 ### native32: running out of memory says so
 - A guest thread's TIB, TLS, stack or state, or the import shim table, that cannot be allocated ends the run with what
   was wanted and the error, where it was used unchecked. `native32_selftest --oom` covers it. Reported by
