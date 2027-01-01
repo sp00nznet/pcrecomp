@@ -265,7 +265,12 @@ line has a PSP of its own and no longer overwrites the program's data,
 `OF_PARSE` opens nothing, a destroyed window's timers are let go, `GetMessage`
 fills `MSG` for `WM_QUIT`, `KERNEL.DOS3Call` reaches the `INT 21h` handler, and
 far procedure pointers stored in data segments are bound. Each came with a test
-that fails without it.
+that fails without it. Then multiple-document windows (#439) and the stack sizes of
+20 imports (#437), both done a second time from Microsoft's SDK alone, to keep
+Wine's source out of an MIT toolkit.
+
+**DOS interrupts** (#449, #450): keys and timer ticks that arrive while a program
+has interrupts off are kept for its handlers, as Warcraft II needs.
 
 **The 32-bit lifter, disassembler and difftest** (#402, #403, #405, #406, #407,
 #409, #421, #422, #423, #424, #426): the x87 stack's TOP in `FNSTSW` and an

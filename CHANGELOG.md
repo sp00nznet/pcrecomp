@@ -5,6 +5,17 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### dos32: keys and timer ticks that come with interrupts off, by @CodaLilitari
+- A key pressed between `CLI` and `STI` waits for the program's own `INT 9` instead of going to the BIOS's buffer (#449).
+- A timer tick due there is delivered at the `STI`, up to four as before when more are due; it used to be lost (#450). Warcraft II's
+  wait loop missed them, and Wacky Wheels lost 271 in a race, where its timer now runs at 127 a second for 125.
+
+### win16: MDI windows, by @CodaLilitari
+- `MDICLIENT` is a window of Windows' own, and a program can make, activate, arrange and close its documents in it;
+  `DefMDIChildProc` is there too (#439). `DefFrameProc` and `TranslateMDISysAccel` are still stubs.
+- `win16.py`: the stack sizes of 20 more imports, and `WIN87EM.1` under the name the host has (#437). Both from Microsoft's
+  Windows 3.1 SDK.
+
 ### native32: `native32_direct_calls` leaves other instructions alone
 - It also redirected `call rel32` found by its bytes. A DLL Windows can move never calls a fixed address that way, so
   every match was the middle of another instruction, on a function by the luck of where the DLL was loaded. X-Wing
