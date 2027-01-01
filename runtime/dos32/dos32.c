@@ -998,7 +998,8 @@ static void dos32_poll(void) {
         while (t >= bios_next && k++ < 8) { bios_next += 65536 / 1193182.0; R32(0x46C)++; }
         if (t >= bios_next) bios_next = t;
     }
-    if (t >= pit_next) {
+    /* Leave unmasked ticks due for STI's bounded catch-up when IF is clear. */
+    if (t >= pit_next && (g_if || (pic_mask[0] & 1))) {
         int k = 0;
         while (t >= pit_next && k++ < 4) {
             tick_due = pit_next;
