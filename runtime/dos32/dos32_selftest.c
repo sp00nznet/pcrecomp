@@ -11,6 +11,7 @@
 #include "dos32.c"
 
 static int fails, runs, saw, reads;
+static uint16_t last_keys;
 static double key_due;
 static void a_key(void) { if (key_due && guest_time >= key_due) { key_due = 0; dos32_key(0x1C, 1); } }
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
@@ -18,7 +19,8 @@ static void a_key(void) { if (key_due && guest_time >= key_due) { key_due = 0; d
 static void key_isr(void) {            /* a program's int 9, with or without the read of port 60h */
     runs++;
     saw = in8(0x64) & 1;
-    if (reads) in8(0x60); else recomp_lookup_manual(DOS32_HOSTVEC_VA + 9)();
+    if (reads) last_keys = (uint16_t)((last_keys << 8) | in8(0x60));
+    else recomp_lookup_manual(DOS32_HOSTVEC_VA + 9)();
     if (reads) g_esp += 12;            /* iretd */
 }
 const recomp_dispatch_entry_t recomp_dispatch_table[] = { { 0x5000, key_isr } };
@@ -70,6 +72,19 @@ int main(void) {
     out8(0x60, 0xFF);
     poll_input();
     CHECK(runs == 4 && in8(0x60) == 0xAA);
+
+    /* A poll between CLI and STI must leave both bytes for the program's int 9. */
+    int written = kb_w;
+    dos32_virtual_clock = 1;
+    bios_next = pit_next = guest_time + 1;
+    recomp_cli();
+    dos32_key(0x1E, 1);
+    dos32_key(0x1E, 0);
+    poll_input();
+    CHECK(runs == 4 && kb_w == written);
+    recomp_sti();
+    CHECK(runs == 6 && last_keys == 0x1E9E && kb_w == written);
+    dos32_virtual_clock = 0;
 
     /* Mode X: the BIOS's CRTC is 320x200 at 70 Hz; the usual 320x240 is at 60. Chained, neither counts. */
     static const uint8_t x240[][2] = { { 6, 0x0D }, { 7, 0x3E }, { 0x12, 0xDF } };

@@ -919,7 +919,10 @@ static void poll_input(void) {
     uint16_t q[64];
     int n = 0;
     EnterCriticalSection(&input_lock);
-    while (scq_r != scq_w && n < 64) q[n++] = scq[scq_r++ & 255];
+    /* A hooked int 9 still owns the scan codes while interrupts are disabled. */
+    if (g_if || !vec_hooked(9)) {
+        while (scq_r != scq_w && n < 64) q[n++] = scq[scq_r++ & 255];
+    }
     int px = mouse.px, py = mouse.py, pb = mouse.pbuttons, rel = mouse.rel;
     double rdx = mouse.rdx, rdy = mouse.rdy;
     mouse.rdx = mouse.rdy = 0;
