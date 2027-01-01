@@ -97,7 +97,7 @@ static BOOL WINAPI joy_seen(const void* ddi, void* ref) {
 }
 
 /* --oom: a guest thread's first entry with no address space left. Exits 1 with
- * a message (native32.c's need), where it used to fault writing its TIB. */
+ * a message (native32.c's need). */
 static int oom(void) {
     for (SIZE_T n = 1u << 30; n >= 0x1000; n >>= 1) while (VirtualAlloc(NULL, n, MEM_RESERVE, PAGE_NOACCESS)) { }
     for (size_t n = 1u << 20; n; n >>= 1) while (malloc(n)) { }
