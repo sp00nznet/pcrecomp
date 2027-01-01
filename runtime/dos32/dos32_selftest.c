@@ -21,8 +21,11 @@ static void key_isr(void) {            /* a program's int 9, with or without the
     if (reads) in8(0x60); else recomp_lookup_manual(DOS32_HOSTVEC_VA + 9)();
     if (reads) g_esp += 12;            /* iretd */
 }
-const recomp_dispatch_entry_t recomp_dispatch_table[] = { { 0x5000, key_isr } };
-const uint32_t recomp_dispatch_count = 1;
+
+static int ticks;
+static void timer_isr(void) { ticks++; g_esp += 12; }
+const recomp_dispatch_entry_t recomp_dispatch_table[] = { { 0x5000, key_isr }, { 0x5100, timer_isr } };
+const uint32_t recomp_dispatch_count = 2;
 
 static uint32_t asked;
 static void own_code(void) { }
@@ -43,7 +46,7 @@ static void a_picture(void) { pics++; pic_pan = attr_pan; }
 int main(void) {
     static dos32_config cfg;
     C = &cfg;
-    dispatch = recomp_dispatch_table; dispatch_n = 1;
+    dispatch = recomp_dispatch_table; dispatch_n = recomp_dispatch_count;
     M = calloc(1, 0xB0000);          /* to the end of the video window */
     g_mem_base = (uintptr_t)M;
     InitializeCriticalSection(&input_lock);
@@ -276,7 +279,23 @@ int main(void) {
     kb_r = kb_w; key_due = guest_time + 0.5; dos32_on_poll = a_key;
     q.eax = 0; dos32_real_int(0x16, &q);
     CHECK((q.eax & 0xFFFF) == 0x1C0D && !key_due);
-    dos32_on_poll = NULL; dos32_virtual_clock = 0;
+    dos32_on_poll = NULL;
+
+    /* One PIT tick falls inside CLI/STI. Deliver it once and keep the next deadline. */
+    pmvec[8].off = 0x5100;
+    pit_div = 65536;
+    double period = pit_div / 1193182.0;
+    pit_next = guest_time + period;
+    recomp_cli();
+    dos32_advance(1.2 * period);
+    CHECK(ticks == 0);
+    recomp_sti();
+    CHECK(ticks == 1);
+    dos32_advance(0.5 * period);
+    CHECK(ticks == 1);
+    dos32_advance(0.4 * period);
+    CHECK(ticks == 2);
+    dos32_virtual_clock = 0;
 
     printf("dos32 selftest: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
