@@ -522,6 +522,11 @@ def get_import(module: str, ordinal: int, name: str = '') -> Win16Import:
         known = True
     elif idamap and ordinal in idamap:
         api = idamap[ordinal]
+        # The Windows 3.1 SDK's WIN87EM.LIB imports __fpmath at win87em.1
+        # (OMF IMPDEF). Normalize the one-underscore map spelling only here,
+        # since a by-name relocation uses ordinal as a string offset.
+        if mod == 'WIN87EM' and ordinal == 1 and (api or '').upper() == '_FPMATH':
+            api = '__fpmath'
         known = True
     elif mod in _SEED and ordinal in _SEED[mod]:
         api = _SEED[mod][ordinal]
@@ -733,6 +738,36 @@ PURGE.update({
 _W, _D = 2, 4   # WORD-sized / DWORD-sized argument
 
 _PROTO = {
+    # Microsoft Windows 3.1 SDK, WINDOWS.H. Page numbers are from the
+    # Microsoft Windows Programmer's Reference, vol. 2. See vol. 3, ch. 1,
+    # pp. 3-10 for widths (including 32-bit ABORTPROC and DLGPROC).
+    'GDI.CREATERECTRGNINDIRECT': [_D],            # p. 123  const RECT FAR*
+    'GDI.ENDDOC': [_W],                           # p. 260  HDC
+    'GDI.ENDPAGE': [_W],                          # p. 260  HDC
+    'GDI.GETVIEWPORTORG': [_W],                   # p. 471  HDC
+    'GDI.LPTODP': [_W,_D,_W],                     # p. 607  HDC, POINT FAR*, int
+    'GDI.SETABORTPROC': [_W,_D],                  # p. 815  HDC, ABORTPROC
+    'GDI.SETWINDOWEXT': [_W,_W,_W],               # p. 883  HDC, int, int
+    'GDI.STARTDOC': [_W,_D],                      # p. 914  HDC, DOCINFO FAR*
+    'GDI.STARTPAGE': [_W],                        # p. 915  HDC
+    'KERNEL.ISBADWRITEPTR': [_D,_W],              # p. 548  void FAR*, UINT
+    'USER.CREATEDIALOGINDIRECT': [_W,_D,_W,_D],   # p. 87  HINSTANCE, const void FAR*, HWND, DLGPROC
+    'USER.GETCURSOR': [],                         # p. 349
+    'USER.GETDIALOGBASEUNITS': [],                # p. 360
+    'USER.GETMESSAGETIME': [],                    # p. 400
+    'USER.SETRECTEMPTY': [_D],                    # p. 856  RECT FAR*
+
+    # Microsoft Windows 3.1 SDK, MMSYSTEM.H. HMMIO is a DECLARE_HANDLE
+    # (one word), HPSTR a char _huge * (two words). Ordinals identify the
+    # exports checked against RETF in the SDK's debug MMSYSTEM.DLL.
+    # See also Multimedia Programmer's Reference pp. 3-57 and 3-59
+    # for mmioClose and mmioDescend.
+    'MMSYSTEM.MCIGETERRORSTRING': [_D,_D,_W],     # @706   DWORD, LPSTR, UINT
+    'MMSYSTEM.MMIOCLOSE': [_W,_W],                # @1211  HMMIO, UINT
+    'MMSYSTEM.MMIODESCEND': [_W,_D,_D,_W],        # @1223  HMMIO, two MMCKINFO FAR*, UINT
+    'MMSYSTEM.MMIOOPEN': [_D,_D,_D],              # @1210  LPSTR, MMIOINFO FAR*, DWORD
+    'MMSYSTEM.MMIOREAD': [_W,_D,_D],              # @1212  HMMIO, HPSTR, LONG
+
     # ---- COMMDLG ---- each takes one far pointer to its struct
     'COMMDLG.CHOOSECOLOR': [_D],
     'COMMDLG.CHOOSEFONT': [_D],
