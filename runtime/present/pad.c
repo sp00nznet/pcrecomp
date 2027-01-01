@@ -35,6 +35,12 @@ typedef struct { WORD wButtons; BYTE bLeftTrigger, bRightTrigger; SHORT sThumbLX
 typedef struct { DWORD dwPacketNumber; XPAD Gamepad; } XSTATE;
 typedef DWORD (WINAPI *get_state_fn)(DWORD, XSTATE*);
 
+/* The title's window in front, or a dialog or message box it owns. */
+static int in_front(void) {
+    HWND w = (HWND)present_window(), f = GetForegroundWindow();
+    return w && f && (f == w || GetAncestor(f, GA_ROOTOWNER) == w);
+}
+
 static int scan_n(int n, present_pad* p) {
     static get_state_fn get;
     static int tried, users[PRESENT_PADS] = { -1, -1, -1, -1 };   /* pad n is XInput's users[n] */
@@ -47,7 +53,7 @@ static int scan_n(int n, present_pad* p) {
         if (x) get = (get_state_fn)GetProcAddress(x, "XInputGetState");
         tried = 1;
     }
-    if (n < 0 || n >= PRESENT_PADS || !get || !present_window() || GetForegroundWindow() != (HWND)present_window()) return 0;
+    if (n < 0 || n >= PRESENT_PADS || !get || !in_front()) return 0;
     if (users[n] >= 0 && get((DWORD)users[n], &st) != ERROR_SUCCESS) {
         fprintf(stderr, "[pad] controller %d disconnected\n", users[n] + 1);
         users[n] = -1;

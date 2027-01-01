@@ -138,8 +138,8 @@ otherwise Alt+Tab left the game holding Alt.
 ## The pad
 
 `present_pad_read` gives the first controller connected (XInput's four slots, or SDL's
-GameController), only while the window is in front: unplugged or in the background it reads as
-released, so nothing stays held. An empty XInput slot is asked once a second, as XInput enumerates
+GameController), only while the window, or a dialog it owns, is in front: unplugged or in the
+background it reads as released, so nothing stays held. An empty XInput slot is asked once a second, as XInput enumerates
 devices to answer it. A title maps the pad itself (Theme Park: the stick is the pointer) or hands it
 to `present_pad_keys(defaults)`: `controller.ini` beside the program, written with the title's
 defaults on the first run, where each input presses a key (`a = ENTER`, `stick_up = UPARROW`),
