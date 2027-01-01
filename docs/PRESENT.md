@@ -145,6 +145,9 @@ to `present_pad_keys(defaults)`: `controller.ini` beside the program, written wi
 defaults on the first run, where each input presses a key (`a = ENTER`, `stick_up = UPARROW`),
 posted to the window as the keyboard's would be. Two inputs on one key press it with the first and
 let it go with the last. The settings menu then has "Xbox controller" and "Edit controller.ini".
+In that menu, and in the game's own menus and dialogs if the title says when one is up
+(`present_pad_menu`), the pad has a menu's keys instead: the d-pad and the left stick are the arrows,
+A is Enter, B and Start are Escape, X is Space, Y and RB are Tab.
 
 A game played with the mouse needs more than keys: `pointer = left_stick` (or `right_stick`) makes
 that stick the mouse pointer, faster the further it is pushed (`pointer_speed`, 1 by default), and
