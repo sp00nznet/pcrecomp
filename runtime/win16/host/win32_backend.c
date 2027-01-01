@@ -456,8 +456,165 @@ static void popup_gone(HWND h) {
         if (c != h && is_popup(c) && IsWindowVisible(c)) { popup_activate(c, WA_ACTIVE); return; }
 }
 
+/* Microsoft Windows 3.1 Programmer's Reference, vol. 3, pp. 3-7,
+ * 145-154, 253, 261-262 and 314-315. These records use 16-bit handles
+ * and signed coordinates, and 32-bit far pointers, styles and LPARAMs.
+ * A record or string must fit in its selector without wrapping. */
+static int mdi_range(CPU *cpu, uint32_t p, uint32_t n) {
+    uint32_t limit, off = LOWORD(p), base = cpu->sel_base[HIWORD(p)];
+    return cpu_lsl32(cpu, HIWORD(p), &limit) && off + n <= limit + 1
+        && base <= cpu->mem_size && off + n <= cpu->mem_size - base;
+}
+
+static int mdi_string(CPU *cpu, uint32_t p, char *buf, int size) {
+    for (int i = 0; i < size && mdi_range(cpu, p, i + 1); i++) {
+        buf[i] = mem_read8(cpu, HIWORD(p), LOWORD(p) + i);
+        if (!buf[i]) return 1;
+    }
+    return 0;
+}
+
+static int mdi_coord(uint16_t v) { return v == 0x8000 ? CW_USEDEFAULT : (int16_t)v; }
+
+static GuestClass *mdi_class(const char *name) {
+    for (int i = 0; i < g_ncls; i++)
+        if (!_stricmp(g_cls[i].name, name)) return &g_cls[i];
+    return NULL;
+}
+
+/* The MDI client is a system window, with no guest WNDPROC. In particular
+ * it must never inherit the frame's WM_CREATE and create itself again. */
+static uint16_t mdi_client(CPU *cpu, HWND parent, DWORD style, int x, int y, int w, int h) {
+    uint32_t p = b_a32(cpu, 0);
+    if (!(style & WS_CHILD) || !IsWindow(parent) || !mdi_range(cpu, p, 4)) return 0;
+    uint16_t menu = mem_read16(cpu, HIWORD(p), LOWORD(p));
+    CLIENTCREATESTRUCT cs = { get_hmenu(menu), mem_read16(cpu, HIWORD(p), LOWORD(p) + 2) };
+    if (menu && !IsMenu(cs.hWindowMenu)) return 0;
+    HWND hw = CreateWindowExA(0, "MDICLIENT", NULL, style, mdi_coord(x), mdi_coord(y),
+                              mdi_coord(w), mdi_coord(h), parent, (HMENU)(UINT_PTR)b_a16(cpu, 6),
+                              GetModuleHandle(NULL), &cs);
+    if (!hw) return 0;
+    uint16_t g = put_hwnd(hw);
+    if (!g || !SetPropA(hw, "recomp.mdiclient", (HANDLE)1)) { DestroyWindow(hw); return 0; }
+    g_hwnd_proc_seg[g] = g_hwnd_proc_off[g] = 0;
+    memset(g_wextra[g], 0, sizeof g_wextra[g]);
+    return g;
+}
+
+/* One synchronous WM_MDICREATE at a time (vol. 3 p. 148). Only the guest
+ * record address crosses back into the document's WM_CREATE. */
+typedef struct { HWND client; GuestClass *cls; uint32_t record; } MdiCreate;
+static const MdiCreate *g_mdi;
+
+static LRESULT mdi_document(HWND h, const CREATESTRUCTA *cs) {
+    if (!g_mdi || !cs || cs->hwndParent != g_mdi->client) return -1;
+    uint16_t g = put_hwnd(h);
+    if (!g) return -1;
+    g_hwnd_proc_seg[g] = g_mdi->cls->seg;
+    g_hwnd_proc_off[g] = g_mdi->cls->off;
+    memset(g_wextra[g], 0, sizeof g_wextra[g]);
+    if (!recomp_game.create_message || getenv("RECOMP_NO_WNDPROC")) return 0;
+
+    CPU *cpu = g_cpu;
+    uint16_t s = HIWORD(g_mdi->record), o = LOWORD(g_mdi->record);
+    uint16_t words[17] = {
+        o, s, mem_read16(cpu, s, o + 8), (uint16_t)(UINT_PTR)cs->hMenu, hwnd_guest(cs->hwndParent),
+        (uint16_t)cs->cy, (uint16_t)cs->cx, (uint16_t)cs->y, (uint16_t)cs->x,
+        LOWORD(cs->style), HIWORD(cs->style),
+        mem_read16(cpu, s, o + 4), mem_read16(cpu, s, o + 6),
+        mem_read16(cpu, s, o), mem_read16(cpu, s, o + 2),
+        LOWORD(cs->dwExStyle), HIWORD(cs->dwExStyle)
+    };
+    /* The frame's WM_CREATE may still be using recomp_guest_scratch. */
+    uint16_t sp = cpu->sp;
+    /* SP == 0 also represents the free top of a full 64 KiB SS. */
+    if (sp && sp < sizeof words + 14) return -1;
+    cpu->sp = (uint16_t)(sp - sizeof words);
+    for (int i = 0; i < 17; i++) mem_write16(cpu, cpu->ss, cpu->sp + 2 * i, words[i]);
+    uint16_t r = call_guest_wndproc(g_hwnd_proc_seg[g], g_hwnd_proc_off[g], g,
+                                     WM_CREATE, 0, MAKELONG(cpu->sp, cpu->ss));
+    cpu->sp = sp;
+    return r == 0xffff ? -1 : 0;
+}
+
+static uint32_t mdi_send(CPU *cpu, HWND h, UINT msg, uint16_t wp, uint32_t lp) {
+    switch (msg) {
+    case WM_MDICREATE: {
+        if (g_mdi || wp || !mdi_range(cpu, lp, 26)) return 0;
+        uint16_t s = HIWORD(lp), o = LOWORD(lp);
+        char name[64], title[256] = "";
+        uint32_t text = mem_read32(cpu, s, o + 4);
+        if (!mdi_string(cpu, mem_read32(cpu, s, o), name, sizeof name)
+            || (text && !mdi_string(cpu, text, title, sizeof title))) return 0;
+        GuestClass *c = mdi_class(name);
+        if (!c || !c->seg || c->native) return 0;
+        MDICREATESTRUCTA m = {
+            c->name, title, GetModuleHandle(NULL),
+            mdi_coord(mem_read16(cpu, s, o + 10)), mdi_coord(mem_read16(cpu, s, o + 12)),
+            mdi_coord(mem_read16(cpu, s, o + 14)), mdi_coord(mem_read16(cpu, s, o + 16)),
+            mem_read32(cpu, s, o + 18), (LPARAM)(int32_t)mem_read32(cpu, s, o + 22)
+        };
+        const MdiCreate request = { h, c, lp };
+        g_mdi = &request;
+        HWND child = (HWND)SendMessageA(h, msg, 0, (LPARAM)&m);
+        g_mdi = NULL;
+        return hwnd_guest(child);
+    }
+    case WM_MDIGETACTIVE: {
+        BOOL zoom = FALSE;
+        HWND active = (HWND)SendMessageA(h, msg, 0, (LPARAM)&zoom);
+        return MAKELONG(hwnd_guest(active), !!zoom);
+    }
+    case WM_MDISETMENU: {
+        if (wp) return put_hmenu((HMENU)SendMessageA(h, WM_MDIREFRESHMENU, 0, 0));
+        HMENU frame = get_hmenu(LOWORD(lp)), window = get_hmenu(HIWORD(lp));
+        if ((LOWORD(lp) && !IsMenu(frame)) || (HIWORD(lp) && !IsMenu(window))) return 0;
+        return put_hmenu((HMENU)SendMessageA(h, msg, (WPARAM)frame, (LPARAM)window));
+    }
+    case WM_MDIACTIVATE: case WM_MDIDESTROY: case WM_MDIRESTORE:
+    case WM_MDIMAXIMIZE: case WM_MDINEXT: {
+        HWND child = get_hwnd(wp);
+        if ((msg == WM_MDINEXT && !wp) || (GetParent(child) == h
+            && (GetWindowLongA(child, GWL_EXSTYLE) & WS_EX_MDICHILD)))
+            SendMessageA(h, msg, (WPARAM)child, msg == WM_MDINEXT && lp);
+        break;
+    }
+    case WM_MDITILE: case WM_MDICASCADE: case WM_MDIICONARRANGE:
+        SendMessageA(h, msg, wp, 0);
+        break;
+    }
+    return 0;
+}
+
 static LRESULT CALLBACK host_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_NCDESTROY) tproc_forget_window(hWnd);
+    /* SetMenu on the frame and maximizing a document sent 0x0093 and
+     * 0x0094 here on Windows. Passing their LPARAM through a Win16
+     * callback truncates it and faults when the frame calls DefWindowProc. */
+    if (recomp_game.real_windows && (msg == 0x0093 || msg == 0x0094) && lParam && GetMenu(hWnd))
+        return DefWindowProcA(hWnd, msg, wParam, lParam);
+    int mdi = recomp_game.real_windows && (GetWindowLongA(hWnd, GWL_EXSTYLE) & WS_EX_MDICHILD)
+           && GetPropA(GetParent(hWnd), "recomp.mdiclient");
+    if (mdi) {
+        if (msg == WM_CREATE) return mdi_document(hWnd, (const CREATESTRUCTA *)lParam);
+        /* Keep native creation, layout and text buffers in USER32. Route
+         * messages before WM_CREATE to the system, never the last class. */
+        if (msg == WM_NCDESTROY) {
+            uint16_t g = hwnd_guest(hWnd);
+            if (g) { g_hwnd[g] = NULL; g_hwnd_proc_seg[g] = g_hwnd_proc_off[g] = 0; }
+        }
+        if (!hwnd_guest(hWnd) || msg == WM_SETTEXT || msg == WM_GETTEXT
+            || msg == WM_STYLECHANGING || msg == WM_STYLECHANGED
+            || (msg != WM_DESTROY && !forward_to_guest(msg)))
+            return DefMDIChildProcA(hWnd, msg, wParam, lParam);
+        if (msg == WM_MDIACTIVATE) {
+            HWND active = (HWND)lParam;
+            lParam = MAKELONG(hwnd_guest(active), hwnd_guest((HWND)wParam));
+            wParam = hWnd == active;
+        } else if (msg == WM_MENUCHAR) {
+            lParam = MAKELONG(HIWORD(wParam), put_hmenu((HMENU)lParam));
+        } else if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) wParam = hwnd_guest((HWND)wParam);
+    }
     LRESULT nr;
     if (recomp_game.real_windows && native_notify(hWnd, msg, wParam, lParam, &nr)) return nr;
     if (hWnd == g_main_hwnd && frame_deaf(msg, wParam)) return 0;
@@ -574,7 +731,7 @@ static LRESULT CALLBACK host_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
            DestroyWindow or PostQuitMessage, so the window stayed up and the
            title-bar X did nothing. Let the guest run (it saves the pet), then
            apply the default: destroy the window. */
-        if (msg == WM_CLOSE) return DefWindowProc(hWnd, msg, wParam, lParam);
+        if (!mdi && msg == WM_CLOSE) return DefWindowProc(hWnd, msg, wParam, lParam);
         return gr;
     }
     return DefWindowProc(hWnd, msg, wParam, lParam);
@@ -667,6 +824,14 @@ void USER_CREATEWINDOW(CPU *cpu) {
     if (tseg) b_asciiz(cpu, tseg, toff, title, sizeof title);
 
     GuestClass *c = cname[0] ? cls_find(cname) : NULL;
+    if (!c && recomp_game.real_windows && !_stricmp(cname, "MDICLIENT")) {
+        c = mdi_class(cname);
+        if (!c) {
+            cpu->ax = mdi_client(cpu, parent, style, x, y, w, h);
+            b_ret(cpu, 30);
+            return;
+        }
+    }
     if (!c && recomp_game.real_windows) c = native_class(cname);
     const char *hostcls = c ? c->name : (g_ncls ? g_cls[0].name : fallback_class());
 
@@ -785,7 +950,7 @@ void USER_CREATEWINDOW(CPU *cpu) {
  * DestroyWindow, so clicking the playpen's X did nothing at all. Hand the
  * message to the real DefWindowProc. Win16 window procs return a LONG in DX:AX.
  * Args are PASCAL: hwnd, msg, wParam, lParam. */
-void USER_DEFWINDOWPROC(CPU *cpu) {
+static void default_window_proc(CPU *cpu, WNDPROC proc) {
     uint16_t gh   = b_a16(cpu, 8);
     UINT     msg  = b_a16(cpu, 6);
     WPARAM   wp   = b_a16(cpu, 4);
@@ -798,13 +963,18 @@ void USER_DEFWINDOWPROC(CPU *cpu) {
        defaults without touching the structure. */
     uint16_t lo = (uint16_t)lp, ls = (uint16_t)((uint32_t)lp >> 16);
     if (!h) ;
+    else if (proc == DefMDIChildProcA && msg == WM_GETTEXT && !mdi_range(cpu, (uint32_t)lp, (uint16_t)wp)) r = 0;
     else if (msg == WM_SETTEXT) {
         char buf[256] = "";
-        if (ls) b_asciiz(cpu, ls, lo, buf, sizeof buf);
-        r = DefWindowProcA(h, msg, 0, (LPARAM)buf);
+        if (proc == DefMDIChildProcA) {
+            if (!lp || mdi_string(cpu, (uint32_t)lp, buf, sizeof buf)) r = proc(h, msg, 0, (LPARAM)buf);
+        } else {
+            if (ls) b_asciiz(cpu, ls, lo, buf, sizeof buf);
+            r = proc(h, msg, 0, (LPARAM)buf);
+        }
     } else if (msg == WM_GETTEXT) {
         char buf[256] = "";
-        int n = (int)DefWindowProcA(h, WM_GETTEXT, sizeof buf, (LPARAM)buf), nmax = (int)wp;
+        int n = (int)proc(h, WM_GETTEXT, sizeof buf, (LPARAM)buf), nmax = (int)wp;
         if (n >= nmax) n = nmax > 0 ? nmax - 1 : 0;
         for (int i = 0; i < n && ls; i++) mem_write8(cpu, ls, (uint16_t)(lo + i), (uint8_t)buf[i]);
         if (nmax > 0 && ls) mem_write8(cpu, ls, (uint16_t)(lo + n), 0);
@@ -814,11 +984,24 @@ void USER_DEFWINDOWPROC(CPU *cpu) {
           || msg == WM_WINDOWPOSCHANGING || msg == WM_WINDOWPOSCHANGED
           || msg == WM_DRAWITEM || msg == WM_MEASUREITEM || msg == WM_COMPAREITEM
           || msg == WM_DELETEITEM) r = 0;
-    else r = DefWindowProc(h, msg, wp, lp);
+    else {
+        if (proc == DefMDIChildProcA) {
+            if (msg == WM_MDIACTIVATE) { wp = (WPARAM)get_hwnd(ls); lp = (LPARAM)get_hwnd(lo); }
+            if (msg == WM_MENUCHAR) { wp = MAKEWPARAM(wp, lo); lp = (LPARAM)get_hmenu(ls); }
+            if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) wp = (WPARAM)get_hwnd((uint16_t)wp);
+        }
+        r = proc(h, msg, wp, lp);
+    }
     cpu->ax = (uint16_t)(r & 0xFFFF);
     cpu->dx = (uint16_t)((uint32_t)r >> 16);
     b_ret(cpu, 10);
 }
+
+void USER_DEFWINDOWPROC(CPU *cpu) { default_window_proc(cpu, DefWindowProcA); }
+
+/* Microsoft Windows 3.1 Programmer's Reference, vol. 2, pp. 208-209:
+ * the MDI default handles activation, sizing and system commands. */
+void USER_DEFMDICHILDPROC(CPU *cpu) { default_window_proc(cpu, DefMDIChildProcA); }
 
 /* Both of these were stubs, so nothing could ever close: the engine's WM_CLOSE
  * handler called DestroyWindow, it did nothing, and the window stayed up. */
@@ -2155,7 +2338,9 @@ void USER_POSTMESSAGE(CPU *cpu) {
     uint16_t msg  = b_a16(cpu, 6);             /* uMsg@6 */
     uint16_t wp   = b_a16(cpu, 4);             /* wParam@4 */
     uint32_t lp   = ((uint32_t)b_a16(cpu, 2) << 16) | b_a16(cpu, 0);  /* lParam@0/2 */
-    BOOL ok = h ? PostMessageA(h, msg, wp, (LPARAM)lp) : FALSE;
+    /* A posted WM_MDICREATE cannot borrow the sender's record. */
+    BOOL mdi_ptr = (msg == WM_MDICREATE || msg == WM_MDIGETACTIVE) && h && GetPropA(h, "recomp.mdiclient");
+    BOOL ok = h && !mdi_ptr ? PostMessageA(h, msg, wp, (LPARAM)lp) : FALSE;
     if (getenv("RECOMP_LOG_POST")) { static int n;
         int at = atoi(getenv("RECOMP_LOG_POST"));
         if (++n == at) {            /* dump who is driving the post at this point */
@@ -2360,7 +2545,11 @@ void USER_DISPATCHMESSAGE(CPU *cpu) {
     m.wParam  = mem_read16(cpu, mseg, (uint16_t)(moff + 4));
     m.lParam  = (uint32_t)mem_read16(cpu, mseg, (uint16_t)(moff + 6))
               | ((uint32_t)mem_read16(cpu, mseg, (uint16_t)(moff + 8)) << 16);
-    DispatchMessageA(&m);
+    /* Never dispatch a guest MDI record as a native pointer. */
+    if (m.hwnd && m.message >= WM_MDICREATE && m.message <= WM_MDISETMENU
+        && GetPropA(m.hwnd, "recomp.mdiclient")) {
+        if (m.message != WM_MDICREATE) mdi_send(cpu, m.hwnd, m.message, (uint16_t)m.wParam, (uint32_t)m.lParam);
+    } else DispatchMessageA(&m);
     cpu->ax = 0; b_ret(cpu, 4);
 }
 
@@ -2468,7 +2657,10 @@ void USER_SENDMESSAGE(CPU *cpu) {
     uint16_t ps = 0, po = 0;
     if (h) hwnd_proc(h, &ps, &po);
     b_ret(cpu, 10);                         /* pop first: the guest proc re-enters */
-    if (h && ps) {
+    if (h && !ps && GetPropA(h, "recomp.mdiclient")) {
+        uint32_t r = mdi_send(cpu, h, msg, wp, lp);
+        cpu->ax = LOWORD(r); cpu->dx = HIWORD(r);
+    } else if (h && ps) {
         cpu->ax = call_guest_wndproc(ps, po, g, (uint16_t)msg, wp, lp);
         cpu->dx = 0;
     } else {
