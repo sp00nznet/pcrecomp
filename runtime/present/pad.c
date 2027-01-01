@@ -268,7 +268,7 @@ unsigned present_pad_joy_buttons(const present_pad* g) {
 }
 
 static DWORD WINAPI keys_thread(LPVOID desk) {
-    int was[IN_COUNT] = { 0 };
+    int was[IN_COUNT] = { 0 }, held[IN_COUNT] = { 0 }, was_open = 0;
     /* The caller's desktop: a new thread starts on the process's, and the
      * window in front is looked for on the thread's (Road Rash's game runs on
      * a private desktop, its presenter's window on the player's). */
@@ -299,6 +299,13 @@ static DWORD WINAPI keys_thread(LPVOID desk) {
             }
         }
         for (int i = 0; i < IN_COUNT; i++) if (in[i] && present_pad_filter && !present_pad_filter(s_vk[i])) in[i] = 0;
+        /* The menu let go of what the game had; what stays held all through it goes down again when it closes. */
+        int open = present_menu_open;
+        for (int i = 0; i < IN_COUNT; i++) {
+            if (open) held[i] = (was_open ? held[i] : was[i]) && in[i];
+            else if (was_open && held[i] && in[i]) post(s_vk[i], 1);
+        }
+        was_open = open;
         for (int i = 0; i < IN_COUNT; i++)
             if (in[i] != was[i]) {
                 if (present_pad_press(s_vk[i], in[i])) post(s_vk[i], in[i]);
