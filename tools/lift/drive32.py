@@ -91,7 +91,10 @@ def mark_setjmps(body, setjmps):
     return re.sub(r'(RECOMP_CALL\w*\(sub_([0-9A-F]{8})\b[^;\n]*;)( /\* 0x([0-9A-F]{8}): call )', at, body)
 
 
-def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=True):
+def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=True,
+               computed_ret=(), patch_regs=()):
+    """computed_ret: (from, to) ranges of hand-written code whose `ret` may go to an address it
+    pushed, and patch_regs: ModRM bytes the program rewrites (both: lift32's Lifter)."""
     import json
     info = analyze_pe(img)
     iat = build_iat_map(info)
@@ -114,7 +117,8 @@ def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=
     read = lambda va, n: mapped[va - base:va - base + n] if 0 <= va - base < len(mapped) else None  # noqa: E731
     # precise carry: adc/sbb take their carry from the flag state that set it
     # (64-bit adds and subtracts; ra2's run_lift.py has the history).
-    lifter = Lifter(iat_map=iat, lifted=set(byaddr), precise_carry=precise_carry, precise_sbb=precise_carry)
+    lifter = Lifter(iat_map=iat, lifted=set(byaddr), precise_carry=precise_carry, precise_sbb=precise_carry,
+                    patch_regs=set(patch_regs))
 
     shutil.rmtree(out, ignore_errors=True)            # a smaller lift must not leave stale chunks
     os.makedirs(out)
@@ -193,6 +197,7 @@ def lift_image(img, catalog, out, seeds=(), split=400, log=print, precise_carry=
         name = 'sub_%08X' % addr
         end, clean, reached, _ = w
         st['no_terminator'] += not clean
+        lifter.computed_ret = any(lo <= addr < hi for lo, hi in computed_ret)
         if addr in local_lj:
             bodies[addr] = 'void recomp_eh_longjmp(void);\nvoid %s(void) { recomp_eh_longjmp(); }\n' % name
             st['lifted'] += 1

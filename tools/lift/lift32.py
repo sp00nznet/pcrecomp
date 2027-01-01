@@ -286,7 +286,7 @@ class Lifter:
                  lifted: set = None, precise_sbb: bool = False,
                  patch_sites: set = None, precise_carry: bool = False, patch_sites8: set = None,
                  reloc=None, dos: bool = False, call_pop: set = None,
-                 computed_ret: bool = False):
+                 computed_ret: bool = False, patch_regs: set = None):
         """
         iat_map: VA -> (dll, func_name) for import resolution
         func_names: VA -> name for known function names
@@ -318,6 +318,11 @@ class Lifter:
         # The same for a byte write: an imm8 the program rewrites (a shift
         # count, `adc ah, 1` in Driver's Ed's rmDGFX span routines).
         self.patch_sites8 = patch_sites8 or set()
+        # The same for a ModRM byte, which picks a register `mov`'s source: an
+        # Interplay movie decoder draws a block by patching 16 of them, each
+        # into one of the block's four colors. Destination, size and addressing
+        # mode are taken to stay as they are in the file.
+        self.patch_regs = patch_regs or set()
         # A DOS-extender program (LE, see tools/le/): int, port I/O, cli/sti,
         # hlt and iretd call into the host instead of being dropped.
         self.dos = dos
@@ -386,6 +391,27 @@ class Lifter:
         if op.type == X86_OP_REG and op.reg in MMX_REGS:
             return f"(_mm[{MMX_REGS[op.reg]}] > 63 ? 64 : (uint32_t)_mm[{MMX_REGS[op.reg]}])"
         return f"(uint32_t)({self._fmt_read(op)})"
+
+    def _patched_source(self, insn) -> str:
+        """The source of a register `mov` whose ModRM byte the program rewrites
+        (patch_regs), picked by that byte at run time, or '' for any other."""
+        raw = bytes(insn.bytes)
+        k = 1 if raw[0] == 0x66 else 0
+        site = insn.address + k + 1
+        if site not in self.patch_regs or raw[k] not in (0x88, 0x89, 0x8A, 0x8B):
+            return ''
+        if raw[k] & 2 and raw[k + 1] < 0xC0:
+            return ''                                # a load: its source is memory
+        n = f"(MEM8(0x{site:08X}u){'' if raw[k] & 2 else ' >> 3'} & 7)"
+        if raw[k] & 1:
+            regs = ('eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi')
+            last = 'edi'
+        else:
+            regs = tuple(f'LO8({x})' for x in ('eax', 'ecx', 'edx', 'ebx')) + \
+                   tuple(f'HI8({x})' for x in ('eax', 'ecx', 'edx'))
+            last = 'HI8(ebx)'
+        val = '(' + ''.join(f'{n} == {i} ? {x} : ' for i, x in enumerate(regs)) + last + ')'
+        return f'LO16({val})' if k else val
 
     def _fmt_read(self, op) -> str:
         """Format an operand for reading (rvalue)."""
@@ -945,7 +971,7 @@ class Lifter:
         # --- Data Movement ---
         if m == 'mov':
             if len(ops) == 2:
-                val = self._fmt_read(ops[1])
+                val = (self.patch_regs and self._patched_source(insn)) or self._fmt_read(ops[1])
                 if W9X and ops[0].type == X86_OP_REG and ops[0].reg == X86_REG_SP:
                     # `mov ss, dx; mov sp, si` (kernel32's 16->32 return,
                     # 0xBFF714AC): a 16-bit (B=0) stack uses sp alone, but
