@@ -311,6 +311,7 @@ void native32_input_synthetic(int on);
  * says nothing is held. */
 void native32_input_reacquire(int on);
 void native32_input_mouse(int dx, int dy, int dz);
+extern DWORD (*native32_input_clock)(void);   /* the events' time stamps, in place of GetTickCount */
 void native32_input_button(int b, int down);
 void native32_input_key(int dik, int down);
 void native32_input_cursor(int x, int y);   /* the virtual cursor, screen coordinates */

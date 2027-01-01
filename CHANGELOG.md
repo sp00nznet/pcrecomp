@@ -35,6 +35,11 @@ versions follow [SemVer](https://semver.org/).
   become plain far jumps. It also gives the program's real entry point, which is not the EXE's. Used by SimFarm (30
   sections, 137 vectors). Self-check: `python tools/drm/rtlink.py`.
 
+### native32: a host's clock for DirectInput's time stamps
+- `native32_input_clock`, a function pointer: buffered events carry its time. GetTickCount moves in steps of 16 ms,
+  and a game that takes the mouse's speed from the stamps (Virtual Pool's stroke) got it wrong by a step; a host
+  that runs the game on a clock of its own could not stamp them with it.
+
 ### lift32: code that rewrites which register a mov reads
 - `Lifter(patch_regs=...)`, and `drive32.lift_image(patch_regs=, computed_ret=)`: ModRM bytes the program writes over are
   read at run time, and `ret` as a computed jump can be asked for an address range only. Interplay's movie decoder draws each
