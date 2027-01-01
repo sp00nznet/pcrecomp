@@ -35,6 +35,9 @@ versions follow [SemVer](https://semver.org/).
   become plain far jumps. It also gives the program's real entry point, which is not the EXE's. Used by SimFarm (30
   sections, 137 vectors). Self-check: `python tools/drm/rtlink.py`.
 
+### present: a window with a menu bar gets the size it asked for
+- `present_resize` left the menu bar out of its sum, so the picture was 20 lines short.
+
 ### native32: a host's clock for DirectInput's time stamps
 - `native32_input_clock`, a function pointer: buffered events carry its time. GetTickCount moves in steps of 16 ms,
   and a game that takes the mouse's speed from the stamps (Virtual Pool's stroke) got it wrong by a step; a host

@@ -166,7 +166,7 @@ static void work_area(RECT* wa) {
 static RECT centered(int cw, int ch) {
     RECT wa, r = { 0, 0, cw, ch };
     work_area(&wa);
-    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, GetMenu(s_wnd) != NULL);
     OffsetRect(&r, -r.left, -r.top);
     OffsetRect(&r, wa.left + (wa.right - wa.left - r.right) / 2, wa.top + (wa.bottom - wa.top - r.bottom) / 2);
     return r;
