@@ -2067,9 +2067,14 @@ static __declspec(naked) void cb_tramp(void) {
 
 /* A native DLL that calls guest functions by their address (a game mod's
  * hooks) faults on every call, and the fault is the cost: XWA's per-vertex
- * hooks spent most of each frame in exception dispatch. Each `call rel32` in
- * the DLL's code that lands exactly on a lifted function is pointed at a thunk
- * instead, `mov eax, va; jmp cb_tramp`, which is the state the VEH sets up.
+ * hooks spent most of each frame in exception dispatch. Each `mov reg, va` in
+ * the DLL's code with a `call reg` in the next few bytes (MSVC's call through a
+ * constant function pointer) loads a thunk instead, `mov eax, va; jmp cb_tramp`,
+ * which is the state the VEH sets up.
+ * A `call rel32` is never one of these: Windows moves a DLL, and with it the
+ * distance to a fixed address. Its bytes landing on a function are the middle
+ * of some other instruction, by the luck of where the DLL was put: patching
+ * one crashed XWA's hook_exterior.dll in some runs and not in others.
  * Returns how many calls were redirected. */
 int native32_direct_calls(void* module) {
     uint8_t* b = (uint8_t*)module;
@@ -2086,17 +2091,12 @@ int native32_direct_calls(void* module) {
         DWORD old;
         if (!VirtualProtect(p, size, PAGE_EXECUTE_READWRITE, &old)) continue;
         for (uint32_t k = 0; k + 5 <= size; k++) {
-            /* `call rel32`, or `mov reg, imm32` with a `call reg` within the next
-             * few bytes (MSVC's call through a constant function pointer) */
-            int rel = p[k] == 0xE8, reg = p[k] >= 0xB8 && p[k] <= 0xBF;
-            if (!rel && !reg) continue;
-            uint32_t to = rel ? (uint32_t)(uintptr_t)(p + k + 5) + *(int32_t*)(p + k + 1) : *(uint32_t*)(p + k + 1);
-            if (reg) {
-                int called = 0;
-                for (uint32_t j = k + 5; j + 2 <= size && j < k + 5 + 16 && !called; j++)
-                    called = p[j] == 0xFF && p[j + 1] == (0xD0 | (p[k] & 7));
-                if (!called) continue;
-            }
+            if (p[k] < 0xB8 || p[k] > 0xBF) continue;
+            uint32_t to = *(uint32_t*)(p + k + 1);
+            int called = 0;
+            for (uint32_t j = k + 5; j + 2 <= size && j < k + 5 + 16 && !called; j++)
+                called = p[j] == 0xFF && p[j + 1] == (0xD0 | (p[k] & 7));
+            if (!called) continue;
             if (!native32_in_guest(to) || !recomp_lookup(to)) continue;
             if (!pool || used + THUNK > POOL) pool = VirtualAlloc(NULL, POOL, MEM_COMMIT, PAGE_EXECUTE_READWRITE), used = 0;
             if (!pool) break;
@@ -2104,7 +2104,7 @@ int native32_direct_calls(void* module) {
             used += THUNK;
             t[0] = 0xB8; *(uint32_t*)(t + 1) = to;                                       /* mov eax, va */
             t[5] = 0xE9; *(int32_t*)(t + 6) = (int32_t)((uint8_t*)cb_tramp - (t + 10));  /* jmp cb_tramp */
-            *(int32_t*)(p + k + 1) = rel ? (int32_t)(t - (p + k + 5)) : (int32_t)(uintptr_t)t;
+            *(uint32_t*)(p + k + 1) = (uint32_t)(uintptr_t)t;
             n++;
             k += 4;
         }
