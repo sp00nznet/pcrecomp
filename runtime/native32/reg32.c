@@ -95,7 +95,9 @@ static reg_value_t* reg_value(int key, const char* name, int create) {
 }
 
 static void reg_save(void) {
-    FILE* f = fopen(g_reg_file, "w");
+    char part[MAX_PATH + 8];                   /* whole or not at all: a program stopped here keeps the last one */
+    _snprintf_s(part, sizeof part, _TRUNCATE, "%s.part", g_reg_file);
+    FILE* f = fopen(part, "w");
     if (!f) return;
     fprintf(f, "REGEDIT4\n");
     for (int i = 0; i < g_reg_nroots; i++)      /* a subtree the game deleted whole stays private */
@@ -123,7 +125,9 @@ static void reg_save(void) {
             }
         }
     }
-    fclose(f);
+    int bad = ferror(f);
+    if (fclose(f) || bad) return;
+    MoveFileExA(part, g_reg_file, MOVEFILE_REPLACE_EXISTING);
 }
 
 static void reg_put(reg_value_t* v, DWORD type, const void* data, DWORD size) {
