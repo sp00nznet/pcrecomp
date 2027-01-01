@@ -35,6 +35,10 @@ versions follow [SemVer](https://semver.org/).
   become plain far jumps. It also gives the program's real entry point, which is not the EXE's. Used by SimFarm (30
   sections, 137 vectors). Self-check: `python tools/drm/rtlink.py`.
 
+### native32: the private registry is saved whole or not at all
+- `reg_save` wrote over the file in place, at every value: a program stopped in the middle left an empty one, and the
+  next start had no keys. It writes `<file>.part` and renames it.
+
 ### present: a window with a menu bar gets the size it asked for
 - `present_resize` left the menu bar out of its sum, so the picture was 20 lines short.
 
