@@ -35,10 +35,11 @@ static struct { void* dev; int kind; HANDLE ev; LONG seq; } g_di_devs[16];
 typedef struct { DWORD ofs, data, time, seq; } di_evt_t;
 static di_evt_t g_di_ring[3][256];
 static volatile LONG g_di_seq[3];
+DWORD (*native32_input_clock)(void);
 static void di_push(int kind, DWORD ofs, DWORD data) {
     LONG s = InterlockedIncrement(&g_di_seq[kind]);
     di_evt_t* e = &g_di_ring[kind][s & 255];
-    e->ofs = ofs; e->data = data; e->time = GetTickCount(); e->seq = (DWORD)s;
+    e->ofs = ofs; e->data = data; e->time = native32_input_clock ? native32_input_clock() : GetTickCount(); e->seq = (DWORD)s;
 }   /* kind 1 mouse, 2 keyboard */
 typedef HRESULT (WINAPI *di_event_t)(void*, HANDLE);
 static di_event_t g_di_event;
