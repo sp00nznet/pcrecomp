@@ -1876,6 +1876,10 @@ void dos32_joystick(int n, int connected, double x, double y, int buttons) {
 }
 static uint8_t joy_read(void) {
     if (!joy.used) return 0xF0;
+    /* A read took the ISA bus a microsecond, and a program that counts its reads has limits that go by it (ESPN
+     * Extreme Games: 100 more than the center is right, 50 less is left). A virtual clock's own read takes that. */
+    static double next_read;
+    if (!dos32_virtual_clock) { while (gtime() < next_read) {} next_read = gtime() + 1e-6; }
     double t = in_irq && in_tick ? tick_due - joy_fired - joy_lost : gtime() - joy_fired;
     uint8_t v = 0;
     for (int i = 0; i < 4; i++) if (!joy.on[i >> 1] || t < joy.x[i]) v |= (uint8_t)(1 << i);

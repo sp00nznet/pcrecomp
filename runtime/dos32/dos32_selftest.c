@@ -173,6 +173,15 @@ int main(void) {
         CHECK(t1 > want - 3e-6 && t1 < want + 3e-6);
         dos32_virtual_clock = 0;
     }
+    /* Counted, by the real clock: no more than a read a microsecond, as on the ISA bus. */
+    {
+        int n = 0;
+        joy_lost = 0;
+        dos32_joystick(0, 1, 0, 0, 0);
+        out8(0x201, 0);
+        while (in8(0x201) & 1) n++;
+        CHECK(n > 0 && n <= 576);
+    }
 
     /* The CD by sector: a file's directory entry (150Fh), then its second sector (request 80h). */
     {
