@@ -334,6 +334,31 @@ def table_va(m):
     return (-v if sign == '-' else v) & 0xFFFFFFFF
 
 
+# `and r32, mask; add r32, code; jmp r32`, with the mask one run of 1 bits
+_SLOT_JMP = re.compile(rb"(?:\x25|\x81([\xE0-\xE3\xE5-\xE7]))(.{4})(?:\x05|\x81([\xC0-\xC3\xC5-\xC7]))(.{4})\xFF([\xE0-\xE3\xE5-\xE7])\Z", re.S)
+
+
+def slot_targets(read, at, is_code):
+    """The arms of a `jmp r32` at `at` that computes its target: code laid out in
+    slots of equal size, and no table. Smacker's picture decoder for DOS
+    (unsmack.asm) paints a 4x4 block by `and eax, 0F0h; add eax, arms; jmp eax`
+    into sixteen arms 16 bytes apart."""
+    m = None
+    for n in (14, 13, 12):       # eax has shorter forms of both
+        m = m or _SLOT_JMP.match(read(at + 2 - n, n) or b'')
+    if not m:
+        return []
+    mask, first = int.from_bytes(m[2], 'little'), int.from_bytes(m[4], 'little')
+    reg = m[5][0] & 7
+    if (m[1][0] & 7 if m[1] else 0) != reg or (m[3][0] & 7 if m[3] else 0) != reg:
+        return []
+    step = mask & -mask
+    if step < 2 or mask // step > 255 or (mask // step) & (mask // step + 1):
+        return []
+    arms = list(range(first, first + mask + 1, step))
+    return arms if is_code(arms[0]) and is_code(arms[-1]) else []
+
+
 # Bytes decoded per linear scan inside a function. Straight-line code longer
 # than this continues from a new leader at the window's end (disassemble_function).
 SCAN_WINDOW = 8192
@@ -664,6 +689,8 @@ class Disassembler:
         if not insn.operands:
             return []
         op = insn.operands[0]
+        if op.type == X86_OP_REG:
+            return slot_targets(self.read_bytes, insn.address, self.is_code_address)
         if op.type != X86_OP_MEM:
             return []
         # A cs: table may take a byte offset, as in the interior and
@@ -732,7 +759,7 @@ class Disassembler:
                     elif target is None:
                         arms = self.jump_table_targets(insn)
                         func.jump_targets.update(arms)
-                        if arms:   # its extent: up to the last arm, past any bias slots
+                        if arms and insn.operands[0].type == X86_OP_MEM:   # its extent: up to the last arm, past any bias slots
                             t = insn.operands[0].mem.disp & 0xFFFFFFFF
                             while int.from_bytes(self.read_bytes(t, 4), 'little') != arms[0]:
                                 t += 4
@@ -1744,10 +1771,10 @@ def drop_mid_instruction_entries(read_va, functions, code_start, code_end,
                         op = ins.op_str.strip()
                         t = int(op, 16) if op.startswith("0x") else None
                         sw = _TABLE_JMP.search(op) if m == "jmp" and t is None else None
-                        if sw:
-                            for arm in table_entries(read_va, table_va(sw),
-                                                     lambda v: code_start <= v < code_end,
-                                                     table_limit(read_va, ins.address)):
+                        if m == "jmp" and t is None:
+                            in_code = lambda v: code_start <= v < code_end      # noqa: E731
+                            for arm in (table_entries(read_va, table_va(sw), in_code, table_limit(read_va, ins.address))
+                                        if sw else slot_targets(read_va, ins.address, in_code)):
                                 if addr <= arm < code_end and arm - addr < REACH \
                                    and arm not in seen:
                                     pending.append(arm)
@@ -1900,12 +1927,12 @@ def close_dispatch_targets(read_va, functions, code_start, code_end,
                 if ins.mnemonic.split()[-1] not in BRANCH:
                     continue
                 sw = _TABLE_JMP.search(ins.op_str) if ins.mnemonic == "jmp" else None
-                if sw:
+                if ins.mnemonic == "jmp" and (sw or ins.op_str[0] == 'e'):
                     # A switch arm past a clamp is a dispatch too (MFC's
                     # 0x004A4B70, cut by chunks it calls, lost 0x004A5025).
-                    for t in table_entries(read_va, table_va(sw),
-                                           lambda v: code_start <= v < code_end,
-                                           table_limit(read_va, ins.address)):
+                    in_code = lambda v: code_start <= v < code_end      # noqa: E731
+                    for t in (table_entries(read_va, table_va(sw), in_code, table_limit(read_va, ins.address))
+                              if sw else slot_targets(read_va, ins.address, in_code)):
                         if not (addr <= t < end or t in functions or (inside and inside(t))):
                             wanted.add(t)
                 for op in ins.operands:
@@ -2345,6 +2372,18 @@ def demo():
     assert n == 1 and 0x1004 in cat and 0x1004 in als, (n, cat, als)
     # ...and the new entry runs to the next one, not past it.
     assert cat[0x1004] == 1, cat
+
+    # slot_targets: `and eax, 0F0h; add eax, 1100h; jmp eax` has 16 arms (and with ecx, whose
+    # forms are longer); not when the registers differ, or the mask has a hole.
+    def _arms(raw):
+        return slot_targets(lambda va, n: raw[va - 0x1000:va - 0x1000 + n] if va >= 0x1000 else b'',
+                            0x1000 + len(raw) - 2, lambda v: 0x1000 <= v < 0x2000)
+    le4 = lambda v: v.to_bytes(4, 'little')     # noqa: E731
+    want = list(range(0x1100, 0x1200, 16))
+    assert _arms(b'\x90\x90\x25' + le4(0xF0) + b'\x05' + le4(0x1100) + b'\xFF\xE0') == want
+    assert _arms(b'\x81\xE1' + le4(0xF0) + b'\x81\xC1' + le4(0x1100) + b'\xFF\xE1') == want
+    assert _arms(b'\x81\xE1' + le4(0xF0) + b'\x81\xC1' + le4(0x1100) + b'\xFF\xE2') == []
+    assert _arms(b'\x25' + le4(0xB0) + b'\x05' + le4(0x1100) + b'\xFF\xE0') == []
 
     # interior_starts: a scan candidate that its neighbour's body falls into,
     # or branches to conditionally, is a label; one reached only by `jmp`
