@@ -120,6 +120,21 @@ void (*present_pad_joysticks)(int n, const present_pad* p, unsigned buttons);
 int present_pad_sendinput;
 int (*present_pad_filter)(int vk);
 int present_pad_ms = 8;
+int (*present_pad_menu)(void);
+
+/* In a menu or a dialog the pad's keys are these, whatever controller.ini has:
+ * a game's own (`dpad_up = B`, no arrows at all) would not work one. */
+int present_pad_menu_key(const char* input) {
+    static const struct { const char* n; int vk; } keys[] = {
+        { "dpad_up", VK_UP }, { "dpad_down", VK_DOWN }, { "dpad_left", VK_LEFT }, { "dpad_right", VK_RIGHT },
+        { "stick_up", VK_UP }, { "stick_down", VK_DOWN }, { "stick_left", VK_LEFT }, { "stick_right", VK_RIGHT },
+        { "a", VK_RETURN }, { "b", VK_ESCAPE }, { "start", VK_ESCAPE }, { "x", VK_SPACE }, { "y", VK_TAB }, { "rb", VK_TAB } };
+    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) if (!_stricmp(input, keys[i].n)) return keys[i].vk;
+    return 0;
+}
+static int key_of(int i, int menu) {
+    return menu ? present_pad_menu_key(i < NBUTTONS ? k_buttons[i].name : k_extra[i - NBUTTONS]) : s_vk[i];
+}
 
 /* A key's name in controller.ini: a letter or digit, F1-F12, or one of these. */
 int present_pad_key_vk(const char* v) {
@@ -274,7 +289,9 @@ unsigned present_pad_joy_buttons(const present_pad* g) {
 }
 
 static DWORD WINAPI keys_thread(LPVOID desk) {
-    int was[IN_COUNT] = { 0 }, held[IN_COUNT] = { 0 }, was_open = 0;
+    int was[IN_COUNT] = { 0 };          /* the key it holds down */
+    int stale[IN_COUNT] = { 0 }, kept[IN_COUNT] = { 0 }, was_menu = 0;
+    DWORD since[IN_COUNT] = { 0 };      /* when it was let go last */
     /* The caller's desktop: a new thread starts on the process's, and the
      * window in front is looked for on the thread's (Road Rash's game runs on
      * a private desktop, its presenter's window on the player's). */
@@ -304,20 +321,23 @@ static DWORD WINAPI keys_thread(LPVOID desk) {
                 }
             }
         }
-        for (int i = 0; i < IN_COUNT; i++) if (in[i] && present_pad_filter && !present_pad_filter(s_vk[i])) in[i] = 0;
-        /* The menu let go of what the game had; what stays held all through it goes down again when it closes. */
-        int open = present_menu_open;
+        int menu = present_menu_open, keys = menu || (present_pad_menu && present_pad_menu());
         for (int i = 0; i < IN_COUNT; i++) {
-            if (open) held[i] = (was_open ? held[i] : was[i]) && in[i];
-            else if (was_open && held[i] && in[i]) post(s_vk[i], 1);
+            /* What opened or closed the menu is not pressed on the other side too; what stays held all
+             * through it (a trigger) goes down again when it closes: if the game had it, and for longer
+             * than the press that opened the menu (Start held would open it again and again). */
+            if (!in[i]) since[i] = GetTickCount();
+            if (keys && !was_menu) kept[i] = in[i] && !stale[i] && GetTickCount() - since[i] > 250, stale[i] = in[i];
+            else if (was_menu && !keys) stale[i] = in[i] && !kept[i];
+            if (!in[i]) stale[i] = kept[i] = 0;
+            int vk = in[i] && !stale[i] ? key_of(i, keys) : 0;
+            if (vk && !keys && present_pad_filter && !present_pad_filter(vk)) vk = 0;
+            if (vk == was[i]) continue;
+            if (was[i] && present_pad_press(was[i], 0)) post(was[i], 0);
+            if (vk && present_pad_press(vk, 1)) post(vk, 1);
+            was[i] = vk;
         }
-        was_open = open;
-        for (int i = 0; i < IN_COUNT; i++)
-            if (in[i] != was[i]) {
-                if (present_pad_press(s_vk[i], in[i])) post(s_vk[i], in[i]);
-                was[i] = in[i];
-            }
-        int menu = present_menu_open;
+        was_menu = keys;
         if (!present_pad_on || menu) memset(&g, 0, sizeof g);
         if (present_pad_joystick) present_pad_joystick(&g, menu ? 0 : s_joy);
         if (present_pad_joysticks)

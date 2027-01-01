@@ -226,6 +226,10 @@ extern int present_pad_sendinput;
 /* Windows: 0 keeps the pad from pressing this key now, and lets it go if it is down. For a game with
  * the pad as a second player's joystick: its keys would drive the first player too. */
 extern int (*present_pad_filter)(int vk);
+/* Windows: 1 while a menu or dialog of the game's own is up. There, as in the settings menu, the pad
+ * has the keys of a menu instead of controller.ini's: d-pad and left stick the arrows, A Enter, B and
+ * Start Escape, X Space, Y and RB Tab. */
+extern int (*present_pad_menu)(void);
 /* How often the mapper reads the pad, in ms (8). A game where a press must
  * count at once (pinball) sets less, and timeBeginPeriod(1), or Windows makes
  * it 16; the pointer keeps its speed. 1 to 100: anything else is the nearest. */
