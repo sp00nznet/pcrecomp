@@ -16,6 +16,10 @@ versions follow [SemVer](https://semver.org/).
 - `win16.py`: the stack sizes of 20 more imports, and `WIN87EM.1` under the name the host has (#437). Both from Microsoft's
   Windows 3.1 SDK.
 
+### present: a pad on a PC that has been on for 25 days
+- No controller was ever found when Windows had been up between 24.9 and 49.7 days: the time of the next look started
+  at 0, which is "later" once the tick count passes 2^31. Seen on a test VM 27 days up, with ESPN Extreme Games.
+
 ### present: the keypad's 5 on a pad
 - `KP5` is a key name in `controller.ini`. The rest of the keypad already had names (`HOME`, `UPARROW`, `PGUP`...); ESPN
   Extreme Games brakes with this one.
