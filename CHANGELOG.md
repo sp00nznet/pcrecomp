@@ -11,6 +11,11 @@ versions follow [SemVer](https://semver.org/).
   Alliance's Upgrade crashed at launch in runs where `hook_exterior.dll` landed on one. Only constant function pointers
   are redirected now, which is every real one of XWAU's (678 in 47 DLLs). In `native32_selftest`.
 
+### present: attaching a window does not activate it
+- `present_attach` gave the game's window its place with a `SetWindowPos` that also activated it, so the game was told
+  it had the focus before it had finished starting: Knights of the Old Republic stopped there. The place and the style are
+  set without activating; showing the window activates it as before.
+
 ### win32hle: the guest's clock starts with the program
 - `GetTickCount`, `timeGetTime`, message and DirectInput times and `QueryPerformanceCounter` counted from the host's
   boot, and a millisecond count is negative as an int after 24.8 days. Theme Park World compares it with the time of a

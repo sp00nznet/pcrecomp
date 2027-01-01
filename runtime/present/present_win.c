@@ -670,7 +670,8 @@ void present_attach(void* hwnd) {
     SetWindowLongA(h, GWL_EXSTYLE, GetWindowLongA(h, GWL_EXSTYLE) & ~WS_EX_TOPMOST);
     SetWindowLongA(h, GWL_STYLE, WS_OVERLAPPEDWINDOW | (GetWindowLongA(h, GWL_STYLE) & WS_VISIBLE));
     RECT r = first_place(cr.right, cr.bottom);   /* its last place, else its own size, centered */
-    SetWindowPos(h, HWND_NOTOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
+    /* Not activated: the game may attach its window before it is ready to be told so. */
+    SetWindowPos(h, HWND_NOTOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOACTIVATE);
     s_game_proc = (WNDPROC)SetWindowLongPtrA(h, GWLP_WNDPROC, (LONG_PTR)adopted_proc);
     fprintf(stderr, "[present] the game's window, drawn by the game (%s settings, F11 fullscreen)\n", settings_key());
     if (g_present.fullscreen) present_set_fullscreen(1);
