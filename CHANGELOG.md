@@ -11,6 +11,10 @@ versions follow [SemVer](https://semver.org/).
   last click it never had, so on a computer left on that long every click was half of a double click, and its menus did
   nothing. They are one clock now, and it starts at 10 to 80 minutes with the program (not the same each time: games
   seed their random numbers with it). Nothing to set.
+### native32: running out of memory says so
+- A guest thread's TIB, TLS, stack or state, or the import shim table, that cannot be allocated ends the run with what
+  was wanted and the error, where it was used unchecked. `native32_selftest --oom` covers it. Reported by
+  @Firestorm808 (kotor-recomp#6), #446.
 
 ### win32hle screen: `hle_screen_host_cursor`, the host's pointer for a guest's cursors
 - 1: a cursor from the guest's own resources is shown as the host's pointer, as a system cursor already is: Red Alert
