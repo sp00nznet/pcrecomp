@@ -335,3 +335,8 @@ objects never destroyed, SSE state lost on a thread switch, `fistp` of values th
 not fit, exception frames the lifter missed, throws from a C runtime in the exe, jump
 tables past 256 entries, the ring options in difftest, and missing SSE/MMX packs and
 min/max.
+
+### Firestorm808 ([@Firestorm808](https://github.com/Firestorm808))
+**native32's unchecked allocations** (kotor-recomp#6): read the runtime and
+reported the allocations whose failure would fault at a low address, far from
+its cause. native32 now ends the run naming what it could not get.
