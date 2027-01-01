@@ -120,12 +120,23 @@ static volatile LONG g_stack0_taken;
 static struct { uint32_t start, end, zero; } g_tls[MAX_TLS];
 static int g_tls_n;
 
+/* Memory a guest thread or the import table cannot do without: when there is
+ * none left, the run ends saying what it was for, not with a fault at a low
+ * address. */
+static void* need(void* p, const char* what) {
+    if (!p) {
+        fprintf(stderr, "[native32] out of memory: %s (error %lu)\n", what, GetLastError());
+        TerminateProcess(GetCurrentProcess(), 1);
+    }
+    return p;
+}
+
 /* A guest thread's TIB. Lifted code reads fs:[n] as MEM32(g_fs_base + n); the
  * real TEB stays the host's, so a guest SEH frame never lands on a chain
  * Windows walks. The PEB is the real one: code that reads fs:[30h] wants it. */
 uint32_t native32_guest_peb;   /* syscall32.c: a lifted ntdll's own PEB */
 static uint32_t make_tib(uint32_t lo, uint32_t hi) {
-    uint32_t* t = (uint32_t*)VirtualAlloc(NULL, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    uint32_t* t = (uint32_t*)need(VirtualAlloc(NULL, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE), "a guest TIB");
     t[0] = 0xFFFFFFFFu;                          /* ExceptionList: end of chain */
     t[1] = hi;                                   /* StackBase                   */
     t[2] = lo;                                   /* StackLimit                  */
@@ -149,10 +160,10 @@ static uint32_t make_tib(uint32_t lo, uint32_t hi) {
         }
     }
     if (g_tls_n) {
-        uint32_t* slots = (uint32_t*)calloc(MAX_TLS, 4);
+        uint32_t* slots = (uint32_t*)need(calloc(MAX_TLS, 4), "TLS slots");
         for (int i = 0; i < g_tls_n; i++) {
             uint32_t n = g_tls[i].end - g_tls[i].start;
-            uint8_t* blk = (uint8_t*)calloc(1, n + g_tls[i].zero + 16);
+            uint8_t* blk = (uint8_t*)need(calloc(1, n + g_tls[i].zero + 16), "a TLS block");
             memcpy(blk, (void*)(uintptr_t)g_tls[i].start, n);
             slots[i] = (uint32_t)(uintptr_t)blk;
         }
@@ -284,7 +295,7 @@ void mach_enter(void) {
          * report itself overflows and the process just vanishes. */
         ULONG guarantee = 64 * 1024;
         SetThreadStackGuarantee(&guarantee);
-        m = (mstate*)calloc(1, sizeof *m);
+        m = (mstate*)need(calloc(1, sizeof *m), "a thread's state");
         uint32_t size = GUEST_STACK, lo = 0;
         if (g_stack0_size && !InterlockedExchange(&g_stack0_taken, 1)) {
             if (g_stack0_at)
@@ -302,7 +313,7 @@ void mach_enter(void) {
             else fprintf(stderr, "[native32] no 0x%X bytes free below 0x%08X for the guest stack: placed anywhere\n",
                          g_stack0_size, g_stack0_below);
         }
-        if (!lo) lo = (uint32_t)(uintptr_t)VirtualAlloc(NULL, GUEST_STACK, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!lo) lo = (uint32_t)(uintptr_t)need(VirtualAlloc(NULL, GUEST_STACK, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE), "a guest stack");
         /* The bridge copies BRIDGE_SLOTS words up from esp whatever the
          * callee takes, so the first call made from an empty stack must not
          * read off the end of it. With 64 bytes of headroom it did, and faulted
@@ -1809,7 +1820,7 @@ int native32_bind(uint32_t base, native32_shim_t* shims, int nshims) {
     int native = 0, shimmed = 0, guested = 0, missing = 0;
     /* The host's shims, then every built-in the host did not replace. */
     int nb = (int)(sizeof g_builtin / sizeof g_builtin[0]);
-    native32_shim_t* all = (native32_shim_t*)calloc(nshims + nb, sizeof *all);
+    native32_shim_t* all = (native32_shim_t*)need(calloc(nshims + nb, sizeof *all), "the shim table");
     int n = 0;
     for (int i = 0; i < nshims; i++) all[n++] = shims[i];
     for (int i = 0; i < nb; i++) {

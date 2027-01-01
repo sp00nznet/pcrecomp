@@ -2,13 +2,14 @@
  * native32 selftest: the bridge's purge measurement and st(0) transfer,
  * without a game. Build from an x86 prompt (vcvarsall x86):
  *
- *   cl /nologo /I. /I..\recomp32 native32_selftest.c native32.c ..\recomp32\image_loader.c ..\recomp32\recomp_trace.c
+ *   cl /nologo /I. /I..\recomp32 native32_selftest.c native32.c ..\recomp32\image_loader.c ..\recomp32\recomp_trace.c user32.lib gdi32.lib advapi32.lib
  *   native32_selftest.exe
  */
 #define WIN32_LEAN_AND_MEAN
 #define _CRT_SECURE_NO_WARNINGS
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "native32.h"
 
@@ -95,8 +96,23 @@ static BOOL WINAPI joy_seen(const void* ddi, void* ref) {
     return TRUE;
 }
 
-int main(void) {
+/* --oom: a guest thread's first entry with no address space left. Exits 1 with
+ * a message (native32.c's need), where it used to fault writing its TIB. */
+static int oom(void) {
+    for (SIZE_T n = 1u << 30; n >= 0x1000; n >>= 1) while (VirtualAlloc(NULL, n, MEM_RESERVE, PAGE_NOACCESS)) { }
+    for (size_t n = 1u << 20; n; n >>= 1) while (malloc(n)) { }
+    mach_enter();
+    return 2;
+}
+
+int main(int argc, char** argv) {
     native32_init();
+    if (argc > 1 && !strcmp(argv[1], "--oom")) return oom();
+    {
+        char cmd[MAX_PATH + 16];
+        _snprintf(cmd, sizeof cmd, "\"%s\" --oom", argv[0]);
+        CHECK(system(cmd) == 1);
+    }
     mach_enter();                       /* a guest stack and TIB for this thread */
     uint32_t esp0 = g_esp, after, eax = 0;
 
