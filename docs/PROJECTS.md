@@ -67,6 +67,7 @@ repo is a scar from one specific binary, and the entry below names it.
 | `drm/steamstub.py` | Knights of the Old Republic; Shadows of the Empire (3.x), Unreal Tournament (2.0) | Steam's wrapper, undone without Steam |
 | `drm/unexepack.py` | Microsoft Space Simulator | 19 programs its installer runs, all EXEPACKed |
 | `drm/vroomm.py` | Mario Is Missing | Borland overlays that share one address |
+| `drm/rtlink.py` | SimFarm | .RTLink/Plus overlays that share one address |
 | `drm/popcapdrm.py` | Peggle | The game sits whole behind its launcher |
 | `ne/ne_link.py` | Catz | A game split over several NE modules that call each other by ordinal |
 | `ne/mapsym.py` | SimAnt | It shipped its symbol table |

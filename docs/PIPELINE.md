@@ -681,6 +681,7 @@ Without running anything:
 - **SteamStub** (a `.bind` section): `steamstub.py`
 - **LZEXE, EXEPACK** (DOS): `unlzexe.py`, `unexepack.py`
 - **Borland overlays** (DOS): `vroomm.py`
+- **.RTLink/Plus overlays** (DOS): `rtlink.py`
 - **PopCap's wrapper**: `popcapdrm.py`
 
 By letting it unpack itself:

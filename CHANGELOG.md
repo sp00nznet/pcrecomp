@@ -29,6 +29,12 @@ versions follow [SemVer](https://semver.org/).
   and the jump stopped the program. Smacker's picture decoder for DOS does it for every 4x4 block: ESPN Extreme Games'
   films played nothing. In `--selftest`.
 
+### rtlink: .RTLink/Plus overlays made resident
+- `tools/drm/rtlink.py` reads the section table of a DOS program linked with .RTLink/Plus (Pocket Soft), whose sections
+  share one address, and lays each out at a fixed place of its own: every one can be lifted, and the manager's vectors
+  become plain far jumps. It also gives the program's real entry point, which is not the EXE's. Used by SimFarm (30
+  sections, 137 vectors). Self-check: `python tools/drm/rtlink.py`.
+
 ### native32: `native32_direct_calls` leaves other instructions alone
 - It also redirected `call rel32` found by its bytes. A DLL Windows can move never calls a fixed address that way, so
   every match was the middle of another instruction, on a function by the luck of where the DLL was loaded. X-Wing

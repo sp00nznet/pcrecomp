@@ -215,6 +215,7 @@ or IDA, whatever the architecture.
 | `drm/unlzexe.py` | Undo LZEXE 0.90/0.91 on a DOS MZ executable -- decoded directly, nothing is run; `test_unlzexe.py` packs a file to check it |
 | `drm/unexepack.py` | Undo Microsoft's EXEPACK (LINK /EXEPACK) on a DOS MZ executable, statically; `test_unexepack.py` |
 | `drm/vroomm.py` | A Borland program's VROOMM overlays made resident, so every one can be lifted |
+| `drm/rtlink.py` | The same for a program linked with .RTLink/Plus (Microsoft C and others) |
 | `drm/popcapdrm.py` | The game out of PopCap's 2006-2008 wrapper, unchanged and still signed |
 | `drm/emu_unpack.py` | Unpack a compressed PE32 (PECompact 2.x, and Valve's Steam2 wrapper built on it) by running its stub under Unicorn to the OEP, then rebuild the import table. Headless: nothing is launched |
 | `assets/extract_wise.py`, `extract_clickteam.py`, `extract_nsis.py`, `extract_vise.py`, `isextract.py`, `is3extract.py`, `extract_cab.sh`, `pk3_inspect.py`, `bin2iso.js` | Wise, Clickteam Install Maker, early NSIS 2 betas, Installer VISE and InstallShield (3, 5, 6+) installers, CABs, PK3/ZIP, BIN/CUE -> ISO |
