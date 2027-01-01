@@ -31,7 +31,7 @@ static void ok(const char *what, int cond) {
     RECOMP_ENTER(va)
 
 /* Resolved shim VAs, filled in main() before any guest runs. */
-static uint32_t VA_HeapAlloc, VA_lstrlenA, VA_GetTickCount;
+static uint32_t VA_HeapAlloc, VA_lstrlenA, VA_GetTickCount, VA_timeGetTime, VA_QueryPerformanceCounter;
 static uint32_t VA_CreateDIBSection, VA_StretchDIBits;
 #define VA_ADD 0x00401000u   /* guest_add's dispatch VA (callback target) */
 
@@ -46,6 +46,16 @@ void hle_gdi_set_target(uint32_t *pixels, int w, int h);
 static uint8_t  *g_bmi;          /* BITMAPINFOHEADER: 4x4, top-down, 32bpp */
 static uint32_t *g_dibbits_slot; /* CreateDIBSection writes the pixel ptr here */
 static uint32_t src_pixel(int x, int y) { return 0xFF000000u | (uint32_t)((x << 4) | y); }
+
+/* guest: the three clocks, one after the other. */
+static uint32_t g_tick, g_timer, *g_qpc;
+static void guest_clocks(void) {
+    GUEST_PROLOGUE(0x00405000u);
+    RECOMP_ICALL(VA_GetTickCount); g_tick = eax;
+    RECOMP_ICALL(VA_timeGetTime);  g_timer = eax;
+    PUSH32(esp, hle_va(g_qpc));
+    RECOMP_ICALL(VA_QueryPerformanceCounter);
+}
 
 /* guest: p = HeapAlloc(heap, 0, 64); for (i<16) p[i]=i*i; return p;
  * stdcall args pushed right-to-left, then RECOMP_ICALL pushes the ret addr. */
@@ -119,9 +129,12 @@ const uint32_t recomp_dispatch_count = 1;
 int main(void) {
     win32hle_register(win32hle_kernel32);
     win32hle_register(win32hle_gdi32);
+    win32hle_register(win32hle_winmm);
     VA_HeapAlloc       = hle_resolve("HeapAlloc");
     VA_lstrlenA        = hle_resolve("lstrlenA");
     VA_GetTickCount    = hle_resolve("GetTickCount");
+    VA_timeGetTime     = hle_resolve("timeGetTime");
+    VA_QueryPerformanceCounter = hle_resolve("QueryPerformanceCounter");
     VA_CreateDIBSection= hle_resolve("CreateDIBSection");
     VA_StretchDIBits   = hle_resolve("StretchDIBits");
     ok("HeapAlloc resolves",    VA_HeapAlloc != 0);
@@ -156,6 +169,14 @@ int main(void) {
     esi = hle_guest_strdup(msg);
     guest_strlen();
     ok("lstrlenA counted the string", eax == strlen(msg));
+
+    /* the clock starts at 10 to 80 minutes with the program, however long the
+     * computer has been on, and it is the same one in all three */
+    g_qpc = (uint32_t *)hle_alloc(8);
+    guest_clocks();
+    ok("GetTickCount counts from the program's start", g_tick >= 600000u && g_tick < 600000u + 0x400000u + 60000u);
+    ok("timeGetTime is the same clock", g_timer - g_tick < 1000u);
+    ok("QueryPerformanceCounter is too", (uint32_t)((g_qpc[0] | (uint64_t)g_qpc[1] << 32) / 1000u) - g_tick < 1000u);
 
     /* 3. the register file is serialised and fs: points at a TIB. */
     ok("TIB self at fs:[0x18]", MEM32(FS_BASE + 0x18) == FS_BASE && FS_BASE != 0);

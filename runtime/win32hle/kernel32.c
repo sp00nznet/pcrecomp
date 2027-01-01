@@ -388,17 +388,26 @@ static void k_FlushInstructionCache(void) { RET(1, 3); }
  * same either way, so the oldest paths. */
 static void k_IsProcessorFeaturePresent(void) { RET(0, 1); }
 
-/* --- time --- */
-static uint32_t ticks_ms(void) {
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint32_t)((uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u);
+/* --- time ---
+ * One clock for the guest: GetTickCount, timeGetTime, message and DirectInput
+ * times, and QueryPerformanceCounter. It starts with the program at 10 to 80
+ * minutes, not at the host's boot: after 24.8 days a millisecond count is
+ * negative as an int, and a game that compares it with a time it never set
+ * (Theme Park World: now - 0 < 500, a double click) goes wrong on a computer
+ * left on that long. Not near 0, which games keep for "never"; and not the
+ * same every time, for they seed their random numbers with it: the host's
+ * count gives the low 22 bits. */
+static uint64_t g_clock_base;                            /* ns */
+__attribute__((constructor)) static void clock_start(void) {
+    uint64_t now = hle_mono_ns();
+    g_clock_base = now - (600000u + (now / 1000000u & 0x3FFFFFu)) * 1000000ull;
 }
-uint32_t hle_ticks_ms(void) { return ticks_ms(); }
-static void k_GetTickCount(void) { RET(ticks_ms(), 0); }
+static uint64_t ticks_us(void) { return (hle_mono_ns() - g_clock_base) / 1000u; }
+uint32_t hle_ticks_ms(void) { return (uint32_t)(ticks_us() / 1000u); }
+static void k_GetTickCount(void) { RET(hle_ticks_ms(), 0); }
 static void k_QueryPerformanceFrequency(void) { if (A32(0)) MEM32(A32(0)) = 1000000u, MEM32(A32(0) + 4) = 0; RET(1, 1); }
 static void k_QueryPerformanceCounter(void) {
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-    uint64_t us = (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+    uint64_t us = ticks_us();
     if (A32(0)) MEM32(A32(0)) = (uint32_t)us, MEM32(A32(0) + 4) = (uint32_t)(us >> 32);
     RET(1, 1);
 }
@@ -590,7 +599,7 @@ static int try_take(uint32_t h) {
  * handle is seen on a later poll, so it counts as signalled then. Invalid on
  * the first poll is invalid. */
 uint32_t hle_wait(int n, const uint32_t *h, int all, uint32_t timeout) {
-    uint32_t start = ticks_ms();
+    uint32_t start = hle_ticks_ms();
     for (int first = 1;; first = 0) {
         if (all) {
             int ready = 1;
@@ -603,7 +612,7 @@ uint32_t hle_wait(int n, const uint32_t *h, int all, uint32_t timeout) {
                 if (r) return WAIT_OBJECT_0 + (uint32_t)i;
             }
         }
-        if (timeout != INFINITE && ticks_ms() - start >= timeout) return WAIT_TIMEOUT;
+        if (timeout != INFINITE && hle_ticks_ms() - start >= timeout) return WAIT_TIMEOUT;
         hle_block_begin();
         usleep(timeout == 0 ? 0 : 200);
         hle_block_end();

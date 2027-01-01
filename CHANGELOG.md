@@ -5,6 +5,12 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### win32hle: the guest's clock starts with the program
+- `GetTickCount`, `timeGetTime`, message and DirectInput times and `QueryPerformanceCounter` counted from the host's
+  boot, and a millisecond count is negative as an int after 24.8 days. Theme Park World compares it with the time of a
+  last click it never had, so on a computer left on that long every click was half of a double click, and its menus did
+  nothing. They are one clock now, and it starts at 10 to 80 minutes with the program (not the same each time: games
+  seed their random numbers with it). Nothing to set.
 ### native32: running out of memory says so
 - A guest thread's TIB, TLS, stack or state, or the import shim table, that cannot be allocated ends the run with what
   was wanted and the error, where it was used unchecked. `native32_selftest --oom` covers it. Reported by
