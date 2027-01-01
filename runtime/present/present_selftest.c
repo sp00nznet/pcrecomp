@@ -235,6 +235,7 @@ int main(int argc, char** argv) {
         char l1[] = "b = SEMICOLON   ; a comment", l2[] = "y = nonsense";
         check("a comment, and a bad key refused", present_pad_line(l1, 1) && present_pad_mapped("b") == VK_OEM_1 &&
               !present_pad_line(l2, 2));
+        check("KP5 is the keypad's 5", present_pad_key_vk("KP5") == VK_CLEAR && MapVirtualKeyA(VK_CLEAR, MAPVK_VK_TO_VSC) == 0x4C);
         int a = present_pad_press(VK_UP, 1), b = present_pad_press(VK_UP, 1), c = present_pad_press(VK_UP, 0),
             d = present_pad_press(VK_UP, 0);
         check("two inputs on one key: down with the first, up with the last", a && !b && !c && d);

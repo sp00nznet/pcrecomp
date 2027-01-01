@@ -124,7 +124,7 @@ int present_pad_key_vk(const char* v) {
         { "INS", VK_INSERT }, { "DEL", VK_DELETE }, { "HOME", VK_HOME }, { "END", VK_END }, { "PGUP", VK_PRIOR },
         { "PGDN", VK_NEXT }, { "[", VK_OEM_4 }, { "]", VK_OEM_6 }, { "SEMICOLON", VK_OEM_1 }, { "'", VK_OEM_7 },
         { ",", VK_OEM_COMMA }, { ".", VK_OEM_PERIOD }, { "/", VK_OEM_2 }, { "-", VK_OEM_MINUS }, { "=", VK_OEM_PLUS },
-        { "`", VK_OEM_3 },
+        { "`", VK_OEM_3 }, { "KP5", VK_CLEAR },   /* the keypad's 5; its other keys are HOME, UPARROW... */
     };
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
         if (!_stricmp(v, names[i].n)) return names[i].vk;

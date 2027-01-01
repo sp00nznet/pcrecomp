@@ -16,6 +16,10 @@ versions follow [SemVer](https://semver.org/).
 - `win16.py`: the stack sizes of 20 more imports, and `WIN87EM.1` under the name the host has (#437). Both from Microsoft's
   Windows 3.1 SDK.
 
+### present: the keypad's 5 on a pad
+- `KP5` is a key name in `controller.ini`. The rest of the keypad already had names (`HOME`, `UPARROW`, `PGUP`...); ESPN
+  Extreme Games brakes with this one.
+
 ### disasm32: a jump into equal-sized code slots
 - `and reg, mask; add reg, arms; jmp reg` has arms of one size laid side by side and no table, so they were never found
   and the jump stopped the program. Smacker's picture decoder for DOS does it for every 4x4 block: ESPN Extreme Games'
