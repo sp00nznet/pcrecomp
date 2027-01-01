@@ -35,6 +35,12 @@ versions follow [SemVer](https://semver.org/).
   become plain far jumps. It also gives the program's real entry point, which is not the EXE's. Used by SimFarm (30
   sections, 137 vectors). Self-check: `python tools/drm/rtlink.py`.
 
+### lift32: code that rewrites which register a mov reads
+- `Lifter(patch_regs=...)`, and `drive32.lift_image(patch_regs=, computed_ret=)`: ModRM bytes the program writes over are
+  read at run time, and `ret` as a computed jump can be asked for an address range only. Interplay's movie decoder draws each
+  block by patching the sources of up to 64 `mov`s, and chains its handlers through the stack (Virtual Pool). Off by
+  default. `tools/lift/test_patch_regs.py`.
+
 ### native32: `native32_direct_calls` leaves other instructions alone
 - It also redirected `call rel32` found by its bytes. A DLL Windows can move never calls a fixed address that way, so
   every match was the middle of another instruction, on a function by the luck of where the DLL was loaded. X-Wing
