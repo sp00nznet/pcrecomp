@@ -5,6 +5,13 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### win32hle: the guest's clock starts with the program
+- `GetTickCount`, `timeGetTime`, message and DirectInput times and `QueryPerformanceCounter` counted from the host's
+  boot, and a millisecond count is negative as an int after 24.8 days. Theme Park World compares it with the time of a
+  last click it never had, so on a computer left on that long every click was half of a double click, and its menus did
+  nothing. They are one clock now, and it starts at 10 to 80 minutes with the program (not the same each time: games
+  seed their random numbers with it). Nothing to set.
+
 ### win32hle screen: `hle_screen_host_cursor`, the host's pointer for a guest's cursors
 - 1: a cursor from the guest's own resources is shown as the host's pointer, as a system cursor already is: Red Alert
   2's menu arrow, a copy of Windows 95's, becomes the desktop's arrow. 0 (the default): nothing changes. By @GatoHusmeador (#400).

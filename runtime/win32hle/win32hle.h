@@ -296,7 +296,7 @@ uint32_t hle_thread_id(void);                      /* GetCurrentThreadId's answe
 int   hle_thread_done(uint32_t h);                 /* a CreateThread handle's thread has ended */
 uint32_t hle_thread_id_new(void);                  /* an id for a thread about to start (CreateThread's) */
 void     hle_thread_id_adopt(uint32_t tid);        /* that thread, first thing: this is its id */
-uint32_t hle_ticks_ms(void);                       /* GetTickCount */
+uint32_t hle_ticks_ms(void);                       /* GetTickCount, timeGetTime: 10 to 80 minutes at the start */
 void *hle_alloc(uint32_t n);                       /* a zeroed heap block (HeapFree-able), in guest memory */
 void  hle_free(void *p);
 void  hle_enter_cs(uint32_t cs);                   /* a guest CRITICAL_SECTION */
