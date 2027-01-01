@@ -53,7 +53,7 @@ static int scan_n(int n, present_pad* p) {
         users[n] = -1;
     }
     if (users[n] < 0) {
-        if ((int)(GetTickCount() - next_scan[n]) < 0) return 0;
+        if (next_scan[n] && (int)(GetTickCount() - next_scan[n]) < 0) return 0;   /* 0: never looked; not a time, and "later" on a PC up 25 days */
         next_scan[n] = GetTickCount() + 1000;
         for (int u = 0; u < 4 && users[n] < 0; u++) {
             int taken = 0;
