@@ -174,6 +174,17 @@ static uint32_t make_tib(uint32_t lo, uint32_t hi) {
 
 typedef struct { regs_t r; int depth; } mstate;
 
+/* Whose registers the globals hold. Most native calls come back before any
+ * other thread has run guest code, so a thread that lets go of the machine
+ * leaves them there, and the next one to take it puts them away, if it is
+ * another: copying all of them out and in at every call was a tenth of a
+ * game's time (KotOR makes its GL calls one vertex at a time). */
+static mstate* g_regs_of;
+static void regs_own(mstate* m) {
+    if (g_regs_of && g_regs_of != m) regs_save(&g_regs_of->r);
+    g_regs_of = m;
+}
+
 /* TerminateThread and the machine lock. A thread killed while it waits for
  * the lock leaves its wait block linked into the lock, on a stack that no
  * longer exists, and the next thread to wait on the lock faults inside ntdll
@@ -319,6 +330,7 @@ void mach_enter(void) {
          * read off the end of it. With 64 bytes of headroom it did, and faulted
          * whenever ASLR left the next page unmapped: the selftest crashed on
          * about two runs in three. */
+        regs_own(NULL);
         regs_save(&m->r);                 /* selectors as they stood (a new thread used to inherit them) */
         m->r.esp = lo + size - BRIDGE_SLOTS * 4 - 64;
         m->r.fs = make_tib(lo, lo + size);
@@ -326,13 +338,17 @@ void mach_enter(void) {
         m->r.mxcsr = 0x1F80;              /* exceptions masked, round to nearest */
         TlsSetValue(g_mach_tls, m);
     }
-    if (m->depth++ == 0) { mach_count_turn(); regs_load(&m->r); if (native32_on_enter) native32_on_enter(); }
+    if (m->depth++ == 0) {
+        mach_count_turn();
+        if (g_regs_of != m) { regs_own(m); regs_load(&m->r); }
+        if (native32_on_enter) native32_on_enter();
+    }
 }
 
 void (*native32_on_enter)(void);
 void mach_leave(void) {
     mstate* m = (mstate*)TlsGetValue(g_mach_tls);
-    if (--m->depth == 0) regs_save(&m->r);
+    --m->depth;                                    /* the registers stay: g_regs_of */
     LeaveCriticalSection(&g_mach);
 }
 
@@ -343,7 +359,6 @@ void mach_leave(void) {
 int mach_release(void) {
     mstate* m = (mstate*)TlsGetValue(g_mach_tls);
     int n = m->depth;
-    regs_save(&m->r);
     m->depth = 0;
     for (int i = 0; i < n; i++) LeaveCriticalSection(&g_mach);
     return n;
@@ -365,6 +380,7 @@ DWORD native32_wait(HANDLE h, DWORD ms) {
     DWORD rc = WaitForSingleObject(h, ms);
     for (int i = 0; i < depth; i++) i ? EnterCriticalSection(&g_mach) : mach_lock();
     if (depth) mach_count_turn();
+    if (m) regs_own(m);
     regs_load(&r);
     g_flag_k = fk; g_flag_a = fa; g_flag_b = fb; g_flag_cf = fc;
     return rc;
@@ -709,9 +725,19 @@ uint32_t native32_export(uint32_t base, const char* name) {
 static struct { uint32_t va; char name[60]; } g_names[MAX_NAMES];
 static int g_name_n;
 
+/* native_bridge asks at every call, so: where each was last found, and what was
+ * last found to have none (a GL driver's functions, a COM method). */
+static uint16_t g_name_seen[1024];
+static uint32_t g_name_none[1024];
+#define NAME_SLOT(va) (((va) ^ (va) >> 10) & 1023)
+
 const char* native32_name(uint32_t va) {
+    uint32_t h = NAME_SLOT(va);
+    if (va && g_names[g_name_seen[h]].va == va) return g_names[g_name_seen[h]].name;
+    if (va && g_name_none[h] == va) return NULL;
     for (int i = 0; i < g_name_n; i++)
-        if (g_names[i].va == va) return g_names[i].name;
+        if (g_names[i].va == va) { g_name_seen[h] = (uint16_t)i; return g_names[i].name; }
+    g_name_none[h] = va;
     return NULL;
 }
 
@@ -719,6 +745,7 @@ static void add_name(uint32_t va, const char* dll, const char* fn) {
     if (g_name_n < MAX_NAMES && !native32_name(va)) {
         _snprintf(g_names[g_name_n].name, sizeof g_names[0].name - 1, "%s!%s", dll, fn);
         g_names[g_name_n++].va = va;
+        g_name_none[NAME_SLOT(va)] = 0;
     }
 }
 
