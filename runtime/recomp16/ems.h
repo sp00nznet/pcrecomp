@@ -5,6 +5,9 @@
  *
  *   ems_int67(mem, &ax, &bx, &dx)   INT 67h functions 40h-4Ch; AH comes back as the status
  *   ems_physical_pages(pairs)       5800h segment/page pairs, or pass NULL for 5801h
+ *   ems_handle_name(h, name, set)   53h: the eight bytes at ES:DI (AL=0) or from DS:SI (AL=1);
+ *                                   returns AH. Programs that start each other find the
+ *                                   other's pages by it (Master of Orion)
  *
  * The windows are plain guest memory, so DOS reads into the frame and the lifted code's own
  * stores need nothing special: mapping a page copies it into its window. On every INT 67h the
@@ -63,9 +66,16 @@ static struct {
     int16_t owner[EMS_PAGES];           /* handle owning each page, -1 free */
     int16_t list[EMS_HANDLES][EMS_PAGES]; /* handle -> its pages, in order */
     uint16_t count[EMS_HANDLES];
-    uint8_t used[EMS_HANDLES];
+    uint8_t used[EMS_HANDLES], name[EMS_HANDLES][8];
     int16_t map[4], saved[4];           /* window -> pool page, -1 none */
 } ems_s;
+
+static inline uint8_t ems_handle_name(unsigned h, uint8_t *name, int set)
+{
+    if (h >= EMS_HANDLES || !ems_s.used[h]) return 0x83;
+    memcpy(set ? ems_s.name[h] : name, set ? name : ems_s.name[h], 8);
+    return 0;
+}
 
 static uint8_t *ems_win(uint8_t *mem, int w) { return mem + EMS_FRAME * 16 + w * 0x4000; }
 
@@ -115,7 +125,7 @@ static void ems_int67(uint8_t *mem, uint16_t *ax, uint16_t *bx, uint16_t *dx)
         int nh = 1;                                               /* 0 is the OS handle */
         while (nh < EMS_HANDLES && ems_s.used[nh]) nh++;
         if (nh == EMS_HANDLES) { st = 0x85; break; }
-        ems_s.used[nh] = 1; ems_s.count[nh] = 0;
+        ems_s.used[nh] = 1; ems_s.count[nh] = 0; memset(ems_s.name[nh], 0, 8);
         for (int i = 0; i < EMS_PAGES && ems_s.count[nh] < *bx; i++)
             if (ems_s.owner[i] < 0) { ems_s.owner[i] = (int16_t)nh; ems_s.list[nh][ems_s.count[nh]++] = (int16_t)i; }
         *dx = (uint16_t)nh;
@@ -172,6 +182,10 @@ int main(void)
     ems_call(m, 0x4200, 0, 0, &f, &total); assert(f == EMS_PAGES && total == EMS_PAGES);
     ems_call(m, 0x4300, 4, 0, NULL, &h);
     ems_call(m, 0x4200, 0, 0, &f, &total); assert(f == EMS_PAGES - 4 && total == EMS_PAGES);
+    uint8_t name[8];
+    assert(ems_handle_name(h, name, 0) == 0 && !name[0]);
+    assert(ems_handle_name(h, (uint8_t *)"ORION\0\0", 1) == 0 && ems_handle_name(h, name, 0) == 0 && !memcmp(name, "ORION\0\0", 8));
+    assert(ems_handle_name(h + 1, name, 0) == 0x83);
     ems_call(m, 0x4401, 1, h, NULL, NULL);          /* page 1 in window 1, written */
     w1[5] = 0xAA;
     ems_call(m, 0x4400, 1, h, NULL, NULL);          /* the same page in window 0: the write is there */
