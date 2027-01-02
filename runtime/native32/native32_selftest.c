@@ -230,6 +230,30 @@ int main(int argc, char** argv) {
     }
     g_esp = joy_esp;
 
+    /* Synthetic input reaches a DirectInput 8 mouse. */
+    {
+        static const GUID di8w = { 0xBF798031, 0x483A, 0x4DA2, { 0xAA, 0x99, 0x5D, 0x64, 0xED, 0x36, 0x97, 0x00 } };
+        static const GUID mouse = { 0x6f1d2b60, 0xd5a0, 0x11cf, { 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
+        LONG st[4] = { 0 };
+        di = dev = NULL;
+        g_esp -= 24;
+        MEM32(g_esp + 4) = (uint32_t)(uintptr_t)GetModuleHandleA(NULL);
+        MEM32(g_esp + 8) = 0x800;
+        MEM32(g_esp + 12) = (uint32_t)(uintptr_t)&di8w;
+        MEM32(g_esp + 16) = (uint32_t)(uintptr_t)&di;
+        MEM32(g_esp + 20) = 0;
+        native32_shim("DirectInput8Create")();
+        CHECK(g_eax == 0 && di);
+        if (di) ((HRESULT (WINAPI*)(void*, const GUID*, void***, void*))(*(void***)di)[3])(di, &mouse, &dev, NULL);
+        if (!dev) printf("no mouse in this session: the DirectInput 8 check is skipped\n");
+        native32_input_synthetic(1);
+        native32_input_mouse(7, -9, 0);
+        if (dev) CHECK(((HRESULT (WINAPI*)(void*, DWORD, void*))(*(void***)dev)[9])(dev, sizeof st, st) == 0);
+        CHECK(!dev || (st[0] == 7 && st[1] == -9));
+        native32_input_synthetic(0);
+        g_esp = joy_esp;
+    }
+
     mach_leave();
 
     /* Guest modules by name, and their exports by name and ordinal. Any DLL
