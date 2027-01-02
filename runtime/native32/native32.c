@@ -1540,6 +1540,10 @@ static void dinput_create(const char* name, int nargs) {
         void*** di = (void***)(uintptr_t)MEM32(a[3]);
         di_wrap(di, w), di_wrap_devices(di, w), di_wrap_ex(di, w);
     }
+    if (k == 3 && g_eax == 0 && a[3])                 /* IDirectInput8: its mouse and keyboard, for native32_input_* */
+        /* ponytail: the real calls are kept once (dd_patch), so in a game that
+         * makes both 7 and 8 only the first's devices are wrapped. */
+        di_wrap_devices((void***)(uintptr_t)MEM32(a[3]), MEM32(a[2]) == 0xBF798031u);   /* IID_IDirectInput8W */
     g_esp += 4 + 4 * nargs;
 }
 static void shim_DirectInputCreateA(void) { dinput_create("DirectInputCreateA", 4); }

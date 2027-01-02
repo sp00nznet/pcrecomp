@@ -9,6 +9,9 @@ versions follow [SemVer](https://semver.org/).
 - The SSE shuffle on the MMX registers, which was left out as unimplemented. A 2001 game's palette matcher uses it without asking
   for SSE.
 
+### native32: the host's input for DirectInput 8
+- `native32_input_*` reaches a game's DirectInput 8 mouse and keyboard; only those made through DirectInput 1-7 were wrapped.
+
 ### native32: less work at every native call
 - `RECOMP_RESOLVE_CACHE` and `RECOMP_ICALL_SITE_CACHE` can be used with native32: call `native32_cached_lookup()` after
   `native32_init()`. Without it the cache would also keep imports, and run the wrong one.
