@@ -983,6 +983,13 @@ recomp_func_t recomp_lookup(uint32_t va) {
     return dispatch_find(va);
 }
 
+/* See the header. Not cached: what is outside the lifted modules, and a call
+ * out of __local_unwind2, whose answer depends on the caller. */
+static int not_cached(uint32_t va) {
+    return IS_SHIM_VA(va) || !native32_in_guest(va) || (lu2_is(g_cur_func) && va != g_cur_func && !lu2_own(va));
+}
+void native32_cached_lookup(void) { recomp_is_import = not_cached; }
+
 /* ------------------------------------------------ code the guest generates
  *
  * A guest that writes machine code at run time (SimCity 4's software
@@ -1221,6 +1228,7 @@ static void gen_bridge(void) {
 /* Anything that is neither a shim nor inside a guest module is native: an
  * import, a GetProcAddress result, a COM method. */
 recomp_func_t recomp_lookup_import(uint32_t va) {
+    if (recomp_is_import && lu2_is(g_cur_func) && va != g_cur_func && !lu2_own(va)) return lu2_funclet;
     if (IS_SHIM_VA(va)) {
         for (int i = 0; i < g_nshims; i++)
             if (g_shims[i].va == va) return g_shims[i].fn;

@@ -279,6 +279,10 @@ void native32_rpc_fail(uint32_t exception_record, uint32_t context);
 void native32_co_register_guard(uint32_t co_register_class_object);   /* XP: no local server registration (native32.c) */
 void native32_netapi_refuse(void);   /* a lifted netapi32's wkssvc calls refused before the RPC (native32.c) */
 int native32_local_unwind2(void);   /* MSVC __local_unwind2 copies in the guest modules: a finally that exits its function (native32.c) */
+/* Call it before running when the host is built with RECOMP_RESOLVE_CACHE (or
+ * the site cache): it says which lookups may not be kept. The host's manual
+ * overrides (recomp_lookup_manual) must then lie inside the guest. */
+void native32_cached_lookup(void);
 extern int native32_guest_seh;   /* 1: RaiseException goes to the guest chain */
 /* A Visual Basic 5/6 guest on the real MSVBVM60/50 (vb6rt.c): the runtime is
  * entered with the guest's registers and stack, and its runtime errors go to
