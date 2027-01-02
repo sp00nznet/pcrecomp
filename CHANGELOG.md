@@ -5,6 +5,13 @@ versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### native32: less work at every native call
+- `RECOMP_RESOLVE_CACHE` and `RECOMP_ICALL_SITE_CACHE` can be used with native32: call `native32_cached_lookup()` after
+  `native32_init()`. Without it the cache would also keep imports, and run the wrong one.
+- A thread that lets go of the machine for a native call leaves its registers in the globals; they are put away only when
+  another thread takes the machine. `native32_name`, asked at every call, remembers where each name was. KotOR, which
+  draws some things one GL call a vertex, is the title measured.
+
 ### dos32: keys and timer ticks that come with interrupts off, by @CodaLilitari
 - A key pressed between `CLI` and `STI` waits for the program's own `INT 9` instead of going to the BIOS's buffer (#449).
 - A timer tick due there is delivered at the `STI`, up to four as before when more are due; it used to be lost (#450). Warcraft II's

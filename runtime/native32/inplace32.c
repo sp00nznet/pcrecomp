@@ -21,7 +21,10 @@
 #define INPLACE32_SELF 0x24u   /* std::function: the inline storage, then the pointer to it */
 
 static int native32_in_place_args(const uint32_t* src, int slots) {
-    uint32_t base = (uint32_t)(uintptr_t)src;
+    uint32_t base = (uint32_t)(uintptr_t)src, any = 0;
+    for (int k = INPLACE32_SELF / 4; k < slots; k++)      /* asked at every native call: no branch in it */
+        any |= src[k] == base + 4u * (uint32_t)k - INPLACE32_SELF;
+    if (!any) return 0;
     for (int k = INPLACE32_SELF / 4; k < slots; k++) {
         uint32_t at = base + 4u * (uint32_t)k - INPLACE32_SELF;
         if (src[k] == at && src[k] != 0 && src[(at - base) / 4] - base >= (uint32_t)slots * 4u) return 1;

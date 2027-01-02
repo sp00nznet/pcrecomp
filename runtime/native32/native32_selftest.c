@@ -88,6 +88,58 @@ static uint32_t call(void* fn, int n, const uint32_t* args, uint32_t* esp_after)
     return g_eax;
 }
 
+/* A thread's own registers across hand-overs: every file filled from k, and read back. */
+static void own_fill(uint32_t k) {
+    g_ebx = k; g_esi = k + 1; g_edi = k + 2; g_ebp = k + 3;
+    for (int i = 0; i < 8; i++) {
+        X87_ST[i] = k + i * 0.25; g_st_i64[i] = ((int64_t)k << 32) + i;
+        g_mm[i] = ((uint64_t)k << 32) + 16 + i;
+        memset(&g_xmm[i], (int)(k * 8 + i), sizeof g_xmm[i]);
+    }
+}
+static int own_same(uint32_t k) {
+    int ok = g_ebx == k && g_esi == k + 1 && g_edi == k + 2 && g_ebp == k + 3;
+    for (int i = 0; i < 8; i++) {
+        xmm_t x;
+        memset(&x, (int)(k * 8 + i), sizeof x);
+        ok &= X87_ST[i] == k + i * 0.25 && g_st_i64[i] == ((int64_t)k << 32) + i;
+        ok &= g_mm[i] == ((uint64_t)k << 32) + 16 + i && !memcmp(&x, &g_xmm[i], sizeof x);
+    }
+    return ok;
+}
+#define OWN_TURNS 2000
+typedef struct { HANDLE mine, other; uint32_t k; int second, bad, late; } own_t;
+static DWORD __stdcall own_turn(HANDLE mine, HANDLE other) { SetEvent(other); return WaitForSingleObject(mine, 10000); }
+/* Two of these pass the machine to and fro: in a native call, and in native32_wait. */
+static DWORD WINAPI own_thread(LPVOID u) {
+    own_t* o = (own_t*)u;
+    uint32_t a[] = {(uint32_t)(uintptr_t)o->mine, (uint32_t)(uintptr_t)o->other}, after;
+    if (o->second) WaitForSingleObject(o->mine, 10000);     /* one of the two at a time */
+    mach_enter();
+    uint32_t esp = g_esp;
+    for (uint32_t i = 0; i < (o->k & 3); i++) X87_PUSH(0);      /* another depth each */
+    int top = x87_depth();
+    for (int i = 0; i < OWN_TURNS && !o->late; i++) {
+        uint32_t k = o->k + i * 4;
+        own_fill(k);
+        if (i & 1) o->late = call(own_turn, 2, a, &after) != 0;
+        else { SetEvent(o->other); o->late = native32_wait(o->mine, 10000) != 0; }
+        if (!own_same(k) || g_esp != esp || x87_depth() != top) o->bad++;
+    }
+    mach_leave();
+    SetEvent(o->other);
+    return 0;
+}
+/* Ends with its registers still in the machine; with an event, sleeps in a native call until it is killed. */
+static DWORD WINAPI own_last(LPVOID ev) {
+    uint32_t a[] = {(uint32_t)(uintptr_t)GetCurrentThread(), (uint32_t)(uintptr_t)ev}, after;
+    mach_enter();
+    own_fill(77);
+    if (ev) for (;;) call(own_turn, 2, a, &after);
+    mach_leave();
+    return 0;
+}
+
 static GUID joy_id;                    /* the last joystick EnumDevices listed */
 static int joy_n;
 static BOOL WINAPI joy_seen(const void* ddi, void* ref) {
@@ -106,6 +158,7 @@ static int oom(void) {
 }
 
 int main(int argc, char** argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);       /* a hang keeps what it printed */
     native32_init();
     if (argc > 1 && !strcmp(argv[1], "--oom")) return oom();
     {
@@ -482,7 +535,39 @@ int main(int argc, char** argv) {
         }
         printf("mean wait for the machine lock: %.2f ms\n", all * 5.0 / f.QuadPart);
         CHECK(all * 5 / f.QuadPart < 3);
-        mach_reacquire(held);
+        if (held) mach_reacquire(held);
+    }
+
+    /* Registers stay in the machine until another thread takes it: each
+     * thread finds its own after any number of hand-overs, and after a thread
+     * that ended, or was killed, with its registers still there. */
+    {
+        mach_enter();
+        uint32_t esp = g_esp, ebx = g_ebx, esi = g_esi, edi = g_edi, ebp = g_ebp;
+        int top0 = x87_depth();
+        HANDLE ev[2] = { CreateEventA(NULL, 0, 0, NULL), CreateEventA(NULL, 0, 0, NULL) }, t[2];
+        own_t o[2] = { { ev[0], ev[1], 0x10001, 0, 0, 0 }, { ev[1], ev[0], 0x20002, 1, 0, 0 } };
+        own_fill(5);
+        DWORD t0 = GetTickCount();
+        for (int i = 0; i < 2; i++) t[i] = CreateThread(NULL, 0, own_thread, &o[i], 0, NULL);
+        for (int i = 0; i < 2; i++) CHECK(native32_wait(t[i], 60000) == 0 && !o[i].bad && !o[i].late);
+        printf("%d hand-overs of the registers: %lu ms\n", 2 * OWN_TURNS, GetTickCount() - t0);
+        CHECK(own_same(5) && g_esp == esp && x87_depth() == top0);
+        ResetEvent(ev[0]);
+        for (uint32_t i = 0; i < 40; i++) {
+            own_fill(i);
+            HANDLE e = CreateThread(NULL, 0, own_last, i % 4 == 3 ? ev[0] : NULL, 0, NULL);
+            if (i % 4 == 3) {
+                CHECK(native32_wait(ev[0], 10000) == 0);
+                CHECK(own_same(i) && shim2("TerminateThread", e, 7) == 1);
+            }
+            uint32_t a[] = {(uint32_t)(uintptr_t)e, (uint32_t)(uintptr_t)ev[1]};
+            CHECK((i & 1 ? native32_wait(e, 10000) : call(own_turn, 2, a, &after)) == 0);
+            CHECK(own_same(i) && g_esp == esp && x87_depth() == top0);
+            CloseHandle(e);
+        }
+        g_ebx = ebx, g_esi = esi, g_edi = edi, g_ebp = ebp;
+        mach_leave();
     }
 
     /* An MSVC exception frame's landing pad (RECOMP_EH_FRAME): a guest
