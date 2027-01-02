@@ -2543,6 +2543,10 @@ class Lifter:
             expr = MMX_BINOPS[m].format(a=self._mm_read(ops[0]), b=self._mm_read(ops[1]))
             lines.append(f"{self._mm_write(ops[0], expr)}; {comment}")
 
+        elif m == 'pshufw':                 # SSE's, on the MMX registers
+            expr = f"mmx_pshufw({self._mm_read(ops[1])}, 0x{ops[2].imm & 0xFF:02X})"
+            lines.append(f"{self._mm_write(ops[0], expr)}; {comment}")
+
         elif m in MMX_SHIFTS:
             expr = f"{MMX_SHIFTS[m]}({self._mm_read(ops[0])}, {self._mm_count(ops[1])})"
             lines.append(f"{self._mm_write(ops[0], expr)}; {comment}")

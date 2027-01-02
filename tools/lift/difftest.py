@@ -877,7 +877,7 @@ def _sse_forms():
                             regs={'eax': 0xFFFFFF85, 'ecx': 0x12345678}, mem={SCRATCH: data + extra}))
     # the same on mm: movq mm0, [esi]; movq mm1, [esi+8]; op mm0, mm1; movq [edi], mm0; emms
     for name, op in {'pmaxsw': '0feec1', 'pminsw': '0feac1', 'pmaxub': '0fdec1', 'pminub': '0fdac1',
-                     'packssdw': '0f6bc1', 'packsswb': '0f63c1', 'packuswb': '0f67c1'}.items():
+                     'packssdw': '0f6bc1', 'packsswb': '0f63c1', 'packuswb': '0f67c1', 'pshufw': '0f70c14e'}.items():
         for tag, data in (('', ps), ('.int', ints)):
             out.append(Case('mmx.%s%s' % (name, tag), bytes.fromhex('0f6f06' '0f6f4e08' + op + '0f7f07' '0f77'),
                             mem={SCRATCH: data + extra}))

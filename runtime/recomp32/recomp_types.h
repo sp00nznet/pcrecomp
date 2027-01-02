@@ -971,6 +971,11 @@ static inline uint64_t mmx_punpckhdq(uint64_t a, uint64_t b) {
  * logical forms produce zero and the arithmetic ones produce the sign. */
 static inline uint64_t mmx_psllq(uint64_t a, uint32_t c) { return c > 63 ? 0 : a << c; }
 static inline uint64_t mmx_psrlq(uint64_t a, uint32_t c) { return c > 63 ? 0 : a >> c; }
+static inline uint64_t mmx_pshufw(uint64_t a, int order) {
+    uint64_t r = 0;
+    for (int i = 0; i < 4; i++) r |= MM_PUT_W(i, MM_W(a, order >> (2 * i) & 3));
+    return r;
+}
 static inline uint64_t mmx_psllw(uint64_t a, uint32_t c) {
     uint64_t r = 0;
     if (c > 15) return 0;
